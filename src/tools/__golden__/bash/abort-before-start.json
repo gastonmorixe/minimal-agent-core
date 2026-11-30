@@ -1,0 +1,35 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "abort-before-start",
+  "about": "the signal is already aborted: nothing runs",
+  "steps": [
+    {
+      "input": {
+        "command": "echo never"
+      },
+      "abort": {
+        "kind": "before-start"
+      },
+      "result": {
+        "content": "tool aborted by user",
+        "isError": true,
+        "aborted": true,
+        "outcome": {
+          "body": {
+            "text": "tool aborted by user"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": true
+        },
+        "truncInfo": null,
+        "truncParts": null,
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

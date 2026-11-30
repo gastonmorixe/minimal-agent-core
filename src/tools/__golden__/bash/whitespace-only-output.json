@@ -1,0 +1,131 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "whitespace-only-output",
+  "about": "the joined output is trimmed, both ends",
+  "steps": [
+    {
+      "input": {
+        "command": "printf '  \\n\\n'"
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "  \n\n",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "printf '\\n\\n  padded  \\n\\n'"
+      },
+      "abort": null,
+      "result": {
+        "content": "padded",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "padded"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 6,
+            "shownLines": 1,
+            "totalBytes": 6,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 6,
+          "shownLines": 1,
+          "totalBytes": 6,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 6,
+            "totalBytes": 6,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 6,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "\n\n  padded  \n\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

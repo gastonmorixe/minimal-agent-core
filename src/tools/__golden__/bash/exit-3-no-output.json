@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "exit-3-no-output",
+  "about": "exit code text",
+  "steps": [
+    {
+      "input": {
+        "command": "exit 3"
+      },
+      "abort": null,
+      "result": {
+        "content": "Exit code 3",
+        "isError": true,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "Exit code 3"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 11,
+            "shownLines": 1,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 11,
+          "shownLines": 1,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 11,
+            "totalBytes": 0,
+            "shownLines": 1,
+            "totalLines": 0,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 0,
+            "cutLine": 1,
+            "cutByte": 11,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

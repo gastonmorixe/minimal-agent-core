@@ -1,0 +1,379 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "cd-quoted",
+  "about": "single and double quotes around a path with a space",
+  "steps": [
+    {
+      "input": {
+        "command": "cd <TMP>"
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "cd '<TMP>/with space'"
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "pwd"
+      },
+      "abort": null,
+      "result": {
+        "content": "<TMP>/with space",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "<TMP>/with space"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 16,
+            "shownLines": 1,
+            "totalBytes": 16,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 16,
+          "shownLines": 1,
+          "totalBytes": 16,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 16,
+            "totalBytes": 16,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 16,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "<TMP>/with space\n",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "cd <TMP>"
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "cd \"<TMP>/with space\""
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "pwd"
+      },
+      "abort": null,
+      "result": {
+        "content": "<TMP>/with space",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "<TMP>/with space"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 16,
+            "shownLines": 1,
+            "totalBytes": 16,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 16,
+          "shownLines": 1,
+          "totalBytes": 16,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 16,
+            "totalBytes": 16,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 16,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "<TMP>/with space\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

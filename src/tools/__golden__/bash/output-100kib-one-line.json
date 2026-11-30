@@ -1,0 +1,117 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "output-100kib-one-line",
+  "about": "100 KiB in one line: the per-line clamp cuts it",
+  "steps": [
+    {
+      "input": {
+        "command": "head -c 102400 /dev/zero | tr '\\0' x"
+      },
+      "abort": null,
+      "result": {
+        "content": {
+          "bytes": 8668,
+          "sha256": "5d8a6507340e33526c34f468493abf772001bb048e91fb6588643c131a470d93",
+          "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "utput blob. The path of that blob is below, and the blob holds the full output.]"
+        },
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": {
+              "bytes": 8205,
+              "sha256": "97b7a82180b4eb820eaaf251a9622daeef1cc4cc8a554eac0b44b3dbb7fd29af",
+              "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...(+94208ch)"
+            }
+          },
+          "annotations": [
+            {
+              "kind": "output-truncated",
+              "text": "[truncated: shown 8205 of 102400 bytes, 1/1 lines, cut at byte 8205, line 1. output exceeded 64000 bytes. The harness kept the start of the output, so errors or build failures at the end can be missing. Run the command again and send only the tail to the output (for example, `... 2>&1 | tail -n 100`). Or filter the output (`grep -nE 'error:|FAIL'`). Or Read the tail of the raw-output blob. The path of that blob is below, and the blob holds the full output.]",
+              "join": "\n\n",
+              "owner": "core",
+              "attrs": {
+                "tool": "Bash",
+                "shownBytes": 8205,
+                "totalBytes": 102400,
+                "shownLines": 1,
+                "totalLines": 1,
+                "totalLinesKnown": true,
+                "cutLine": 1,
+                "cutByte": 8205,
+                "cutMidLine": true,
+                "longLines": 1,
+                "lineCharCap": 8192,
+                "lastLinePartial": false,
+                "nextOffset": 1
+              }
+            }
+          ],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": true,
+            "shownBytes": 8205,
+            "shownLines": 1,
+            "totalBytes": 102400,
+            "totalLines": 1,
+            "cutLine": 1
+          },
+          "rawForBlob": {
+            "bytes": 102400,
+            "sha256": "8b77ec70310a4f694fff9ad0bf5f1e9da39b97ec5ccb3ced6a6261ac4effee4c",
+            "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": true,
+          "shownBytes": 8205,
+          "shownLines": 1,
+          "totalBytes": 102400,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "[truncated: shown 8205 of 102400 bytes, 1/1 lines, cut at byte 8205, line 1. output exceeded 64000 bytes. The harness kept the start of the output, so errors or build failures at the end can be missing. Run the command again and send only the tail to the output (for example, `... 2>&1 | tail -n 100`). Or filter the output (`grep -nE 'error:|FAIL'`). Or Read the tail of the raw-output blob. The path of that blob is below, and the blob holds the full output.]",
+          "facts": {
+            "truncated": true,
+            "tool": "Bash",
+            "shownBytes": 8205,
+            "totalBytes": 102400,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 8205,
+            "cutMidLine": true,
+            "longLines": 1,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": {
+          "bytes": 102400,
+          "sha256": "8b77ec70310a4f694fff9ad0bf5f1e9da39b97ec5ccb3ced6a6261ac4effee4c",
+          "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "stream": {
+          "stdout": {
+            "bytes": 102400,
+            "sha256": "8b77ec70310a4f694fff9ad0bf5f1e9da39b97ec5ccb3ced6a6261ac4effee4c",
+            "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

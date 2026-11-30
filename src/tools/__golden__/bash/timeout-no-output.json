@@ -1,0 +1,70 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "timeout-no-output",
+  "about": "the timer fires with no output",
+  "steps": [
+    {
+      "input": {
+        "command": "sleep 30",
+        "timeout": 500
+      },
+      "abort": null,
+      "result": {
+        "content": "[timed out after 500ms]",
+        "isError": true,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "[timed out after 500ms]"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 23,
+            "shownLines": 1,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 23,
+          "shownLines": 1,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 23,
+            "totalBytes": 0,
+            "shownLines": 1,
+            "totalLines": 0,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 0,
+            "cutLine": 1,
+            "cutByte": 23,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

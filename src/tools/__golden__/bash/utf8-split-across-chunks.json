@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "utf8-split-across-chunks",
+  "about": "a 3-byte and a 4-byte character, each split over two or more chunks",
+  "steps": [
+    {
+      "input": {
+        "command": "printf '\\342\\202'; sleep 0.15; printf '\\254 \\360\\237'; sleep 0.15; printf '\\230\\200'"
+      },
+      "abort": null,
+      "result": {
+        "content": "€ 😀",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "€ 😀"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 8,
+            "shownLines": 1,
+            "totalBytes": 8,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 8,
+          "shownLines": 1,
+          "totalBytes": 8,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 8,
+            "totalBytes": 8,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 8,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "€ 😀",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

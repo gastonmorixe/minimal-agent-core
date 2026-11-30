@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "kill-9-null-exit",
+  "about": "the shell dies by a signal: the exit code is null",
+  "steps": [
+    {
+      "input": {
+        "command": "kill -9 $$"
+      },
+      "abort": null,
+      "result": {
+        "content": "Exit code null",
+        "isError": true,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "Exit code null"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 14,
+            "shownLines": 1,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 14,
+          "shownLines": 1,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 14,
+            "totalBytes": 0,
+            "shownLines": 1,
+            "totalLines": 0,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 0,
+            "cutLine": 1,
+            "cutByte": 14,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "both-streams-order",
+  "about": "stdout first, then stderr, whatever the write order was",
+  "steps": [
+    {
+      "input": {
+        "command": "echo out1; echo err1 >&2; echo out2"
+      },
+      "abort": null,
+      "result": {
+        "content": "out1\nout2\n\nerr1",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "out1\nout2\n\nerr1"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 15,
+            "shownLines": 4,
+            "totalBytes": 15,
+            "totalLines": 4,
+            "cutLine": 4
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 15,
+          "shownLines": 4,
+          "totalBytes": 15,
+          "totalLines": 4,
+          "cutLine": 4
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 15,
+            "totalBytes": 15,
+            "shownLines": 4,
+            "totalLines": 4,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 4,
+            "cutLine": 4,
+            "cutByte": 15,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 4
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "out1\nout2\n",
+          "stderr": "err1\n"
+        }
+      }
+    }
+  ]
+}

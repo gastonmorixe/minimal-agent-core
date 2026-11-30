@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "echo-hi",
+  "about": "plain stdout",
+  "steps": [
+    {
+      "input": {
+        "command": "echo hi"
+      },
+      "abort": null,
+      "result": {
+        "content": "hi",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "hi"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 2,
+            "shownLines": 1,
+            "totalBytes": 2,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 2,
+          "shownLines": 1,
+          "totalBytes": 2,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 2,
+            "totalBytes": 2,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 2,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "hi\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

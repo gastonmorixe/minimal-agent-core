@@ -1,0 +1,72 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "abort-no-output",
+  "about": "abort with no output: the canned text",
+  "steps": [
+    {
+      "input": {
+        "command": "sleep 30"
+      },
+      "abort": {
+        "kind": "after-ms",
+        "ms": 100
+      },
+      "result": {
+        "content": "tool aborted by user",
+        "isError": true,
+        "aborted": true,
+        "outcome": {
+          "body": {
+            "text": "tool aborted by user"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": true,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 20,
+            "shownLines": 1,
+            "totalBytes": 20,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 20,
+          "shownLines": 1,
+          "totalBytes": 20,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 20,
+            "totalBytes": 20,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 20,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

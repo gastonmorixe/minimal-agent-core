@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "stderr-only",
+  "about": "only stderr, exit 0",
+  "steps": [
+    {
+      "input": {
+        "command": "echo oops >&2"
+      },
+      "abort": null,
+      "result": {
+        "content": "oops",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "oops"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 4,
+            "shownLines": 1,
+            "totalBytes": 4,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 4,
+          "shownLines": 1,
+          "totalBytes": 4,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 4,
+            "totalBytes": 4,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 4,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": "oops\n"
+        }
+      }
+    }
+  ]
+}

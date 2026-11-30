@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "printf-no-newline",
+  "about": "output with no trailing newline",
+  "steps": [
+    {
+      "input": {
+        "command": "printf 'no newline'"
+      },
+      "abort": null,
+      "result": {
+        "content": "no newline",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "no newline"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 10,
+            "shownLines": 1,
+            "totalBytes": 10,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 10,
+          "shownLines": 1,
+          "totalBytes": 10,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 10,
+            "totalBytes": 10,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 10,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "no newline",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

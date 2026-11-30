@@ -1,0 +1,72 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "abort-partial-output",
+  "about": "abort after the first line: the partial output and the marker, also on the stream",
+  "steps": [
+    {
+      "input": {
+        "command": "echo partial; sleep 30"
+      },
+      "abort": {
+        "kind": "on-stdout",
+        "includes": "partial"
+      },
+      "result": {
+        "content": "partial\n[aborted by user]",
+        "isError": true,
+        "aborted": true,
+        "outcome": {
+          "body": {
+            "text": "partial\n[aborted by user]"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": true,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 25,
+            "shownLines": 2,
+            "totalBytes": 25,
+            "totalLines": 2,
+            "cutLine": 2
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 25,
+          "shownLines": 2,
+          "totalBytes": 25,
+          "totalLines": 2,
+          "cutLine": 2
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 25,
+            "totalBytes": 25,
+            "shownLines": 2,
+            "totalLines": 2,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 2,
+            "cutLine": 2,
+            "cutByte": 25,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 2
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "partial\n\n[aborted by user]\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

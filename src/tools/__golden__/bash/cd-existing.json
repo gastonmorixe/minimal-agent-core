@@ -1,0 +1,255 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "cd-existing",
+  "about": "bare cd moves the sticky cwd: no process, empty content",
+  "steps": [
+    {
+      "input": {
+        "command": "cd <TMP>/child"
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "pwd"
+      },
+      "abort": null,
+      "result": {
+        "content": "<TMP>/child",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "<TMP>/child"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 11,
+            "shownLines": 1,
+            "totalBytes": 11,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 11,
+          "shownLines": 1,
+          "totalBytes": 11,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 11,
+            "totalBytes": 11,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 11,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "<TMP>/child\n",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "cd <TMP>   "
+      },
+      "abort": null,
+      "result": {
+        "content": "",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": ""
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 0,
+            "shownLines": 0,
+            "totalBytes": 0,
+            "totalLines": 0,
+            "cutLine": 0
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 0,
+          "shownLines": 0,
+          "totalBytes": 0,
+          "totalLines": 0,
+          "cutLine": 0
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 0,
+            "totalBytes": 0,
+            "shownLines": 0,
+            "totalLines": 0,
+            "totalLinesKnown": false,
+            "noticeTotalLines": 0,
+            "cutLine": 0,
+            "cutByte": 0,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 0
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "input": {
+        "command": "pwd"
+      },
+      "abort": null,
+      "result": {
+        "content": "<TMP>",
+        "isError": false,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "<TMP>"
+          },
+          "annotations": [],
+          "isError": false,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 5,
+            "shownLines": 1,
+            "totalBytes": 5,
+            "totalLines": 1,
+            "cutLine": 1
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 5,
+          "shownLines": 1,
+          "totalBytes": 5,
+          "totalLines": 1,
+          "cutLine": 1
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 5,
+            "totalBytes": 5,
+            "shownLines": 1,
+            "totalLines": 1,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 1,
+            "cutLine": 1,
+            "cutByte": 5,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 1
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "<TMP>\n",
+          "stderr": ""
+        }
+      }
+    }
+  ]
+}

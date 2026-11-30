@@ -1,0 +1,69 @@
+{
+  "contract": "Parity contract for ma-shell-plugin (ADR 0002). Do not update without a reason in the commit.",
+  "row": "exit-3-with-output",
+  "about": "output wins over the exit code text",
+  "steps": [
+    {
+      "input": {
+        "command": "echo boom; echo err >&2; exit 3"
+      },
+      "abort": null,
+      "result": {
+        "content": "boom\n\nerr",
+        "isError": true,
+        "aborted": false,
+        "outcome": {
+          "body": {
+            "text": "boom\n\nerr"
+          },
+          "annotations": [],
+          "isError": true,
+          "aborted": false,
+          "truncInfo": {
+            "tool": "Bash",
+            "truncated": false,
+            "shownBytes": 9,
+            "shownLines": 3,
+            "totalBytes": 9,
+            "totalLines": 3,
+            "cutLine": 3
+          }
+        },
+        "truncInfo": {
+          "tool": "Bash",
+          "truncated": false,
+          "shownBytes": 9,
+          "shownLines": 3,
+          "totalBytes": 9,
+          "totalLines": 3,
+          "cutLine": 3
+        },
+        "truncParts": {
+          "notice": "",
+          "facts": {
+            "truncated": false,
+            "tool": "Bash",
+            "shownBytes": 9,
+            "totalBytes": 9,
+            "shownLines": 3,
+            "totalLines": 3,
+            "totalLinesKnown": true,
+            "noticeTotalLines": 3,
+            "cutLine": 3,
+            "cutByte": 9,
+            "cutMidLine": false,
+            "longLines": 0,
+            "lineCharCap": 8192,
+            "lastLinePartial": false,
+            "nextOffset": 3
+          }
+        },
+        "raw": null,
+        "stream": {
+          "stdout": "boom\n",
+          "stderr": "err\n"
+        }
+      }
+    }
+  ]
+}
