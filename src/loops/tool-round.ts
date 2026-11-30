@@ -50,6 +50,7 @@ import {
 } from "../sdk/lifecycle.ts"
 import { PolicyHookFailedError } from "../sdk/policy-hook-failed.ts"
 import type { ToolCallGates } from "../sdk/ports.ts"
+import { callControlOf } from "../sdk/tool-call-control.ts"
 import type { ToolEnvPort } from "../sdk/tool-env.ts"
 import { type Finding, makeToolDidInvokePayload } from "../sdk/tool-lifecycle.ts"
 import { attachPersistedOutcome } from "../sdk/tool-outcome-record.ts"
@@ -84,6 +85,7 @@ import {
 import { truncateToolOutputParts } from "../tools/truncation-parts.ts"
 
 import { type ToolHookFacts, toolHookFacts } from "./tool-hook-facts.ts"
+import { changedInputKeys, cloneToolInput, policyKeyFacts } from "./tool-input-diff.ts"
 import {
   appendAnnotations,
   cancelWhenEmpty,
@@ -98,6 +100,7 @@ import {
 } from "./tool-outcome-annotations.ts"
 import { finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
 import { liftBuiltIn, liftClamped, liftText } from "./tool-outcome-lift.ts"
+import { BUILT_IN_SHAPE, pluginShape, raceRun } from "./tool-promote.ts"
 import type { TextRenderer, ToolResultChainEntry } from "./tool-result-chain.ts"
 import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-glue.ts"
 
@@ -284,90 +287,6 @@ async function runToolDidInvokeChain(
   return { findings, notes, scope: findings.find((f) => f.scope)?.scope, context }
 }
 
-/**
- * Sorted key names whose value differs between two tool inputs (added,
- * removed, or changed). Used for the policy-rewrite note: key names only,
- * values never leave this function.
- */
-function changedInputKeys(
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
-): string[] {
-  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])
-  const changed: string[] = []
-  for (const key of keys) {
-    // A throw while comparing (exotic values) counts as "changed": the
-    // diff must never break the tool round.
-    let same: boolean
-    try {
-      const inBefore = before != null && Object.hasOwn(before, key)
-      const inAfter = after != null && Object.hasOwn(after, key)
-      same = inBefore === inAfter && deepEqual(before?.[key], after?.[key])
-    } catch {
-      same = false
-    }
-    if (!same) changed.push(key)
-  }
-  return changed.sort()
-}
-
-/**
- * Structural equality, insensitive to object key order. Cycle-safe: a
- * pair already on the compare stack counts as equal.
- */
-function deepEqual(a: unknown, b: unknown, seen: [object, object][] = []): boolean {
-  if (Object.is(a, b)) return true
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-  if (seen.some(([x, y]) => x === a && y === b)) return true
-  const ka = Object.keys(a).sort()
-  const kb = Object.keys(b).sort()
-  if (ka.length !== kb.length) return false
-  const next: [object, object][] = [...seen, [a, b]]
-  for (let i = 0; i < ka.length; i++) {
-    const k = ka[i] as string
-    if (k !== kb[i]) return false
-    if (!deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], next)) {
-      return false
-    }
-  }
-  return true
-}
-
-/**
- * Deep copy of a tool input so no handler can reach history through a
- * nested reference. Falls back to a JSON round trip, then to a shallow
- * copy, when the value cannot be cloned.
- */
-function cloneToolInput<T>(input: T): T {
-  if (input === null || typeof input !== "object") return input
-  try {
-    return structuredClone(input)
-  } catch {
-    try {
-      return JSON.parse(JSON.stringify(input)) as T
-    } catch {
-      // Shallow copy: nested objects stay shared, so the no-mutation
-      // guarantee is lost here. Reachable only for inputs with a function
-      // or a cycle that JSON cannot encode, never for model JSON.
-      return (Array.isArray(input) ? [...input] : { ...input }) as T
-    }
-  }
-}
-
-const POLICY_KEY_NAME = /^[A-Za-z0-9_.-]{1,64}$/
-const POLICY_KEY_CAP = 16
-
-/**
- * Key names for the policy note. Hook keys are untrusted text inside a
- * tag, so keep only safe names, cap the list, and count the rest.
- */
-function policyKeyFacts(keys: string[]): { keys: string; dropped: number } {
-  const shown = keys.filter((k) => POLICY_KEY_NAME.test(k)).slice(0, POLICY_KEY_CAP)
-  return { keys: shown.join(", "), dropped: keys.length - shown.length }
-}
-
 /** Emit observation-only permission-checked (best-effort). */
 function emitPermissionChecked(
   loader: PluginLoader | null,
@@ -409,6 +328,8 @@ export async function executeToolRound(
 ): Promise<ToolResultBlock> {
   // `sb`: the sideband API of the session. The core tags of this round render here.
   const { signal, sidebandApi: sb = NO_SIDEBAND } = ctx
+  // The per-call control (design 7.1): the promote race after admission.
+  const control = callControlOf(signal)
   const view = ctx.toolView ?? null
   /** The tool block with the input the round runs with at this moment. */
   const viewTool = (): ToolUseBlock => ({ ...tool, input: execInput })
@@ -682,6 +603,7 @@ export async function executeToolRound(
       // Admission is complete. With gates, the scheduler can make the call
       // wait here for a slot or for the earlier calls (a serial call).
       const inWave = await admit(execInput)
+      control?.markRunning()
       // Tell the host the call starts now. The host decides when to show
       // the header: a built-in tool or a plugin tool with a header key
       // can show it at once. Other plugin tools can wait for the plugin
@@ -727,7 +649,7 @@ export async function executeToolRound(
           // Plugin-provided tool: delegate to the loader dispatcher. Plugin
           // handlers may draw their own interactive UI; we do not preview
           // their stdout here.
-          const pluginResult = await ctx.loader.dispatch(
+          const dispatched = ctx.loader.dispatch(
             {
               type: "tool",
               name: tool.name,
@@ -741,6 +663,9 @@ export async function executeToolRound(
             // fires — see loader.test.ts "dispatch external AbortSignal".
             signal,
           )
+          // A promote wins the race: the handle goes on as the plugin result.
+          const shape = pluginShape(ctx, tool)
+          const pluginResult = await raceRun(control, dispatched, shape, execInput)
           let pluginView: PluginToolView = { suppressToolTime: false }
           if (pluginResult.kind === "tool_result") {
             isError = pluginResult.is_error
@@ -835,6 +760,8 @@ export async function executeToolRound(
           // `tail -N` or `head -N` that holds all output until EOF).
           let recvBytes = 0
           const onChunk = (s: string) => {
+            // After a promote the job log has the output, not the host view.
+            if (control?.isPromoted) return
             recvBytes += Buffer.byteLength(s, "utf8")
             toolStatus.updateActivity({
               direction: "down",
@@ -852,7 +779,7 @@ export async function executeToolRound(
             }
           }
 
-          const result = await (ctx.executeTool ?? executeTool)(tool.name, execInput, {
+          const run = (ctx.executeTool ?? executeTool)(tool.name, execInput, {
             signal,
             // Active-model media capability context : lets `Read` hand back
             // an image block for a screenshot the model can actually see
@@ -866,6 +793,7 @@ export async function executeToolRound(
             toolEnv: ctx.toolEnv,
             ...(ctx.text ? { text: ctx.text } : {}),
           })
+          const result = await raceRun(control, run, BUILT_IN_SHAPE, execInput)
           // The lift reads `_truncParts`, `_raw` (pre-clamp body for the
           // blob), `_displayPatch`, `blocks` and `_aborted`. A lift that
           // cannot use the clamp parts keeps `content` as the body and
@@ -1115,7 +1043,9 @@ export async function executeToolRound(
       // handles them without an explicit guard here.
       //
       // See `src/blob-store.ts`.
-      if (ctx.blobStore !== null && !ctx.blobSkipTools.has(tool.name) && !o.aborted) {
+      // A promoted call has no output here: the job owns its raw blob.
+      const blobOk = !ctx.blobSkipTools.has(tool.name) && !control?.adopted
+      if (ctx.blobStore !== null && blobOk && !o.aborted) {
         // The blob body is `rawForBlob`, else the finalize prefix (E7).
         const rawBody = o.rawForBlob ?? joinOutcome(o)
         // Async write: keeps the (potentially multi-MB) body's fs write
@@ -1307,15 +1237,18 @@ export async function executeToolRound(
     rec = undefined
   }
   // Persist the result. New records carry no presentation fields (spec
-  // S29): a host replay derives its own view from the stored record.
-  ctx.store?.appendToolResult(
-    resultBlock,
-    undefined,
-    blobWrite
-      ? { path: blobWrite.path, bytes: blobWrite.bytes, sha256: blobWrite.sha256 }
-      : undefined,
-    rec,
-  )
+  // S29): a host replay derives its own view from the stored record. A
+  // promoted call has its handle record from the promote (design 7.1).
+  if (!control?.adopted) {
+    ctx.store?.appendToolResult(
+      resultBlock,
+      undefined,
+      blobWrite
+        ? { path: blobWrite.path, bytes: blobWrite.bytes, sha256: blobWrite.sha256 }
+        : undefined,
+      rec,
+    )
+  }
   return resultBlock
 }
 

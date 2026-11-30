@@ -21,7 +21,7 @@ import {
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import type { ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 
-import type { AgentEvent } from "./events.ts"
+import type { AgentEvent, ToolResultEventAnnotation } from "./events.ts"
 import type {
   SessionPersistence,
   ToolConcurrencyPolicy,
@@ -29,6 +29,7 @@ import type {
   ToolExecResult,
   ToolExecutor,
 } from "./ports.ts"
+import { type CallControl, type CallRegistry, registerCallSignal } from "./tool-call-control.ts"
 import {
   summarizeToolInput,
   summarizeToolOutput,
@@ -61,6 +62,25 @@ export interface ToolCallHost {
    * Omitted: `DEFAULT_MAX_CONCURRENT_TOOL_CALLS` (10). 1: the serial path.
    */
   maxConcurrentToolCalls?: number
+  /**
+   * The per-call controls of the batch (background promotion design 7.1).
+   * Omitted: no control, no promote, the executor gets the turn signal.
+   */
+  calls?: CallRegistry
+}
+
+/**
+ * Open the control of one call and give the signal the executor gets: the
+ * per-call signal (linked to `parent` until a promote), or `parent` when the
+ * host has no registry.
+ */
+export function openCallControl(
+  host: ToolCallHost,
+  tool: ToolUseBlock,
+  parent: AbortSignal | undefined,
+): { control: CallControl | undefined; signal: AbortSignal | undefined } {
+  const control = host.calls?.open(tool, parent)
+  return { control, signal: control ? registerCallSignal(control) : parent }
 }
 
 /**
@@ -98,11 +118,16 @@ export async function runToolCalls(
     normalizeMaxConcurrentToolCalls(host.maxConcurrentToolCalls) ??
     DEFAULT_MAX_CONCURRENT_TOOL_CALLS
   const policy = host.executor.concurrency
-  if (cap > 1 && policy && hasWave(policy, toolBlocks)) {
-    const { runToolCallsInWaves } = await import("./tool-call-waves.ts")
-    return runToolCallsInWaves(host, toolBlocks, signal, { cap, policy })
+  host.calls?.beginBatch(host)
+  try {
+    if (cap > 1 && policy && hasWave(policy, toolBlocks)) {
+      const { runToolCallsInWaves } = await import("./tool-call-waves.ts")
+      return await runToolCallsInWaves(host, toolBlocks, signal, { cap, policy })
+    }
+    return await runToolCallsSerially(host, toolBlocks, signal)
+  } finally {
+    host.calls?.endBatch()
   }
-  return runToolCallsSerially(host, toolBlocks, signal)
 }
 
 /**
@@ -146,9 +171,15 @@ async function runToolCallsSerially(
     }
     host.emit({ type: "status", phase: "running_tool", toolName: tool.name })
     const startedAt = host.now()
-    const result = await host.executor.execute(tool, signal, host.context?.() ?? {})
+    const call = openCallControl(host, tool, signal)
+    let result: ToolExecResult
+    try {
+      result = await host.executor.execute(tool, call.signal, host.context?.() ?? {})
+    } finally {
+      call.control?.settle()
+    }
     const durationMs = Math.max(0, host.now() - startedAt)
-    results.push(deliverToolResult(host, tool, inputSummary, result, durationMs))
+    results.push(deliverToolResult(host, tool, inputSummary, result, durationMs, call.control))
   }
   return results
 }
@@ -164,6 +195,7 @@ export function deliverToolResult(
   inputSummary: string,
   result: ToolExecResult,
   durationMs: number,
+  control?: CallControl,
 ): ToolResultBlock {
   // Spec v6.1 D8 rule 8: only core's own executor gives an outcome, through
   // the internal channel. An `outcome` key from a host executor is not read.
@@ -181,8 +213,14 @@ export function deliverToolResult(
   // Review W2 M2: core's own `SessionStorePersistence` reads the record of
   // this block through a private channel (not through the `outcome` key).
   withBlockOutcome(toolResult, outcome)
-  host.persistence?.appendToolResult(toolResult)
+  // A promoted call: its handle record was written at promote (design 7.1).
+  const promoted = control?.promotionFacts
+  if (!promoted) host.persistence?.appendToolResult(toolResult)
   if (host.wantsToolOutput) host.emit(toolOutputEvent(tool, result.content))
+  const annotations: ToolResultEventAnnotation[] = (outcome?.annotations ?? []).map(
+    ({ kind, attrs }) => (attrs === undefined ? { kind } : { kind, attrs }),
+  )
+  if (promoted) annotations.push({ kind: "promoted", attrs: { ...promoted } })
   // The tool result joins back to its item_started on the SAME id (the
   // tool_use block id), per the frozen correlation contract.
   host.emit({
@@ -194,13 +232,7 @@ export function deliverToolResult(
     outputSummary: summarizeToolOutput(result.content),
     // Metadata for the host. The keys are absent (not undefined) when empty.
     ...(outcome?.data !== undefined ? { data: outcome.data } : {}),
-    ...(outcome !== undefined && outcome.annotations.length > 0
-      ? {
-          annotations: outcome.annotations.map(({ kind, attrs }) =>
-            attrs === undefined ? { kind } : { kind, attrs },
-          ),
-        }
-      : {}),
+    ...(annotations.length > 0 ? { annotations } : {}),
     durationMs,
   })
   return toolResult

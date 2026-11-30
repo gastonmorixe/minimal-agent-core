@@ -27,6 +27,7 @@
  * @module adapters/session-persistence-adapter
  */
 
+import type { ToolPromotion } from "../../plugin-api/src/types/background.ts"
 import type { ContentBlock, ToolResultBlock } from "../llm/messages.ts"
 import type { SessionPersistence } from "../sdk/ports.ts"
 import type { SessionStore } from "../session/session-store.ts"
@@ -74,10 +75,12 @@ export class SessionPersistenceAdapter implements SessionPersistence {
 
   /**
    * Write a tool result that core made itself, with no tool run. No executor
-   * writes it, so this is its only write. See the module doc.
+   * writes it, so this is its only write. See the module doc. `promoted`
+   * marks the handle of a promoted call, on the same record line.
    */
-  appendSyntheticToolResult(result: ToolResultBlock): void {
-    this.store.appendToolResult(result)
+  appendSyntheticToolResult(result: ToolResultBlock, promoted?: ToolPromotion): void {
+    if (promoted) this.store.appendToolResult(result, new Date(), undefined, undefined, promoted)
+    else this.store.appendToolResult(result)
   }
 
   /** Append a free-form note record. */

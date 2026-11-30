@@ -12,6 +12,7 @@ import type { NetworkClient } from "../network/index.ts"
 
 import { deniedError, type HookContextEntry, isDenied, type LifecyclePort } from "./lifecycle.ts"
 import type { SyntheticTextResolverLike } from "./ports.ts"
+import { enforceToolPairing } from "./tool-pairing.ts"
 
 export interface CompactWithLifecycleInput {
   messages: Message[]
@@ -109,6 +110,9 @@ export async function compactWithLifecycle(
   }
   // A user abort (the job signal) while the hook ran: stop before any work.
   input.signal?.throwIfAborted()
+  // The pairing check of the summary request (design 7.2), always in warn
+  // mode: a compaction never fails on it, and the request goes unchanged.
+  enforceToolPairing(input.messages, "warn", input.diagnostics)
   const { runCompact } = await import("../agent/run-compact.ts")
   const stats = await runCompact({
     messages: input.messages,

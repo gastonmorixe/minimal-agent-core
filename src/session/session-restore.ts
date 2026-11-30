@@ -466,6 +466,7 @@ function isCutOffToolTurn(input: Message[], i: number): boolean {
  *    records that survive in the append-only log after a resume.
  *    `opts.keepCutOffToolCalls` keeps the last tool round a kill cut off
  *    (see {@link isCutOffToolTurn}). Use it only for a turn that resumes.
+ *    `opts.keepCutOffWithIds` keeps that round when it has a promoted call.
  *
  * 2. `tool_result` blocks in user messages whose `tool_use_id` does not
  *    refer to a kept preceding assistant `tool_use`. These are dropped
@@ -510,6 +511,13 @@ export function repairMessages(
   opts?: {
     keepCutOffToolCalls?: boolean
     /**
+     * Keep the last tool round a kill cut off when one of its `tool_use` ids
+     * is in this set, also with no round checkpoint (background promotion
+     * design 7.1). Pass the ids of the promoted calls on disk: a crash in
+     * round 1 then keeps the handle, and the next run closes the siblings.
+     */
+    keepCutOffWithIds?: ReadonlySet<string>
+    /**
      * The sideband reader that finds a compaction checkpoint in old history
      * (design step 8). A checkpoint that this fold made is known without
      * it. Default `NO_SIDEBAND`: an old checkpoint text is not detected, so
@@ -538,7 +546,10 @@ export function repairMessages(
       }
     }
     const allMatched = toolUseIds.every((id) => nextResultIds.has(id))
-    if (!allMatched && !(opts?.keepCutOffToolCalls && isCutOffToolTurn(input, i))) {
+    const keep =
+      opts?.keepCutOffToolCalls === true ||
+      toolUseIds.some((id) => opts?.keepCutOffWithIds?.has(id) === true)
+    if (!allMatched && !(keep && isCutOffToolTurn(input, i))) {
       dropAssistantAt.add(i)
     }
   }
@@ -893,6 +904,16 @@ export function extractPendingDraft(
 }
 
 /**
+ * The call ids of the promoted calls on disk: each `tool_result` record with
+ * a `promoted` field (a handle, background promotion design 7.7).
+ */
+export function promotedCallIds(records: readonly SessionRecord[]): Set<string> {
+  const ids = new Set<string>()
+  for (const r of records) if (r.kind === "tool_result" && r.promoted) ids.add(r.tool_use_id)
+  return ids
+}
+
+/**
  * Parses raw JSONL transcript text into a resumable session: folds records
  * into messages, repairs structural damage from crashes (orphan tool_use /
  * tool_result pairs), and extracts any pending draft the user typed but never
@@ -917,9 +938,12 @@ export function loadSessionFromText(
     diagnostics,
   )
   // Decision 31: a turn with a mid-turn round checkpoint resumes. Keep the
-  // tool calls a kill cut off, so resume can close them with a note.
+  // tool calls a kill cut off, so resume can close them with a note. A round
+  // with a promoted call keeps them too, also in round 1 (no checkpoint):
+  // its handle is the one result of a running job (design 7.1).
   const messages = repairMessages(folded, {
     keepCutOffToolCalls: lastTurnRoundCheckpoint(records) !== null,
+    keepCutOffWithIds: promotedCallIds(records),
     sideband: sb,
   })
   // "repaired" = anything changed: a message was dropped OR a message's

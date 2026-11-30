@@ -15,6 +15,7 @@
  * @module runtime/session-persistence-store
  */
 
+import type { ToolPromotion } from "../../plugin-api/src/types/background.ts"
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolResultBlock } from "../llm/messages.ts"
 import type { SessionPersistence } from "../sdk/ports.ts"
@@ -76,6 +77,16 @@ export class SessionStorePersistence implements SessionPersistence {
       diagnostics.warn(TOOL_OUTCOME_RECORD_DROPPED, "", { reason: "persist-check" })
     }
     this.store.appendToolResult(result, new Date(), rawBlob, outcome)
+  }
+
+  /**
+   * Write a tool result that core made itself (no tool run). The same
+   * record as {@link appendToolResult}. `promoted` marks the handle of a
+   * promoted call on that one record line (background promotion design 7.7).
+   */
+  appendSyntheticToolResult(result: ToolResultBlock, promoted?: ToolPromotion): void {
+    if (!promoted) return this.appendToolResult(result)
+    this.store.appendToolResult(result, new Date(), undefined, undefined, promoted)
   }
 
   appendNote(text: string): void {

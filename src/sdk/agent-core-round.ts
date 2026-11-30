@@ -1,11 +1,18 @@
 /**
  * Round steps extracted from {@link AgentCore} so that file stays under the
- * 810-line gate: append the first user message of a turn, record a model
- * response, and list the tools one turn advertises. Pure moves: the core passes its state in as deps.
+ * 810-line gate: close the open tool calls at a run start, append the first
+ * user message of a turn, record a model response, and list the tools one
+ * turn advertises. Pure moves: the core passes its state in as deps.
  *
  * @module sdk/agent-core-round
  */
 
+import {
+  closeInterruptedToolCalls,
+  type PromotedHandles,
+  repairOrphanedToolUse,
+} from "../agent/history-repair.ts"
+import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import { appendInitialTurnContent } from "../agent/turn-content.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { Message, ToolResultBlock } from "../llm/messages.ts"
@@ -28,9 +35,50 @@ import type {
 } from "./ports.ts"
 import type { RoundRequest } from "./send-attempt.ts"
 import type { SessionContextTake } from "./session-context.ts"
+import { persistSyntheticToolResult } from "./tool-calls.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
 type RoundTools = NonNullable<RoundRequest["tools"]>
+
+/** What {@link closeOpenToolCalls} needs from the core. */
+export interface OpenToolCallDeps {
+  readonly messages: Message[]
+  readonly text: SyntheticTextResolver
+  readonly persistence: SessionPersistence | null
+  /** The handles of the promoted calls (design 7.8). */
+  readonly handles: PromotedHandles
+}
+
+/**
+ * Close the tool calls of the last assistant message that have no result,
+ * at the start of a run.
+ *
+ * - `resuming` (decision 31): each open call gets the "interrupted" note in
+ *   history and on disk. Returns `[]`.
+ * - A new turn: returns the orphan results that the caller puts first in
+ *   the new user message. They go to disk only for a cut-off round that a
+ *   load kept (history ends in a user message of results) or a round with a
+ *   promoted call, so a later load keeps that round and its handle (design
+ *   7.1). In every other case nothing is written, as before.
+ *
+ * A promoted call gets its stored handle, never a note, and no second
+ * record: the handle is on disk since the promote.
+ */
+export function closeOpenToolCalls(deps: OpenToolCallDeps, resuming: boolean): ToolResultBlock[] {
+  const { messages, text, persistence, handles } = deps
+  const persist = (blocks: readonly ToolResultBlock[]) => {
+    for (const b of blocks)
+      if (!handles.has(b.tool_use_id)) persistSyntheticToolResult(persistence, b)
+  }
+  if (resuming) {
+    persist(closeInterruptedToolCalls(messages, text, handles))
+    return []
+  }
+  const tail = messages.at(-1)?.role === "user"
+  const blocks = repairOrphanedToolUse(messages, null, text, handles)
+  if (tail || blocks.some((b) => handles.has(b.tool_use_id))) persist(blocks)
+  return blocks
+}
 
 /** What {@link recordModelResponse} needs from the core. */
 export interface ResponseRecordDeps {

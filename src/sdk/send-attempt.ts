@@ -208,3 +208,30 @@ async function* sendOnce(
     return { kind: "error", err, yielded }
   }
 }
+
+/**
+ * One round trip with no tools (`AgentCore.send`): append the user text,
+ * stream one reply, and append it to history. It does not loop and does not
+ * retry; a failure throws.
+ *
+ * @yields Cleaned text deltas.
+ */
+export async function* sendOneRound(
+  messages: Message[],
+  attempt: (req: RoundRequest) => AsyncGenerator<string, AttemptSend, undefined>,
+  userText: string,
+  opts: Partial<SendOptions> | undefined,
+): AsyncGenerator<string, StreamedResponse, undefined> {
+  messages.push({ role: "user", content: [{ type: "text", text: userText }] })
+  const sent = yield* attempt({ sendOpts: opts ?? {} })
+  if (sent.kind === "error") throw sent.err
+  if (sent.response.blocks.length > 0) {
+    const id = sent.response.providerMessageId
+    messages.push(
+      id
+        ? { role: "assistant", content: sent.response.blocks, providerMessageId: id }
+        : { role: "assistant", content: sent.response.blocks },
+    )
+  }
+  return sent.response
+}

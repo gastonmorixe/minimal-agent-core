@@ -9,6 +9,8 @@
 import { describe, expect, it } from "bun:test"
 
 import type { Message, ToolResultBlock } from "../client/types.ts"
+import { appendUserTurn } from "../sdk/conversation-history.ts"
+import { findToolPairingViolations } from "../sdk/tool-pairing.ts"
 
 import {
   repairOrphanedToolUse,
@@ -82,6 +84,65 @@ describe("repairOrphanedToolUse", () => {
     expect(
       repairOrphanedToolUse([{ role: "user", content: [{ type: "text", text: "x" }] }], null),
     ).toEqual([])
+  })
+
+  describe("the tail fix (background promotion review M3 b)", () => {
+    /** A kill cut off round 1: k1 has its result on disk, k2 has none. */
+    const cutOff = (): Message[] => [
+      { role: "user", content: [{ type: "text", text: "go" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "k1", name: "Read", input: {} },
+          { type: "tool_use", id: "k2", name: "Read", input: {} },
+        ],
+      },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "k1", content: "ok" }] },
+    ]
+    /** The first user turn of a new prompt, as `appendInitialUserTurn` builds it. */
+    const withPrompt = (messages: Message[], repaired: ToolResultBlock[]): Message[] => {
+      const copy = structuredClone(messages)
+      appendUserTurn(copy, [...repaired, { type: "text", text: "next" }])
+      return copy
+    }
+
+    it("old behavior: no repair, so the next request has no result for k2", () => {
+      // Before the fix, the helper returned [] when the history ended in a
+      // user message. The new prompt then joined that message.
+      expect(findToolPairingViolations(withPrompt(cutOff(), []))).toEqual([
+        { kind: "missing-result", toolUseId: "k2", at: 2 },
+      ])
+    })
+
+    it("new behavior: k2 gets the aborted result, persisted, and the request pairs", () => {
+      const messages = cutOff()
+      const sunk: ToolResultBlock[] = []
+      const blocks = repairOrphanedToolUse(messages, { appendToolResult: (b) => sunk.push(b) })
+      expect(blocks).toMatchObject([{ type: "tool_result", tool_use_id: "k2", is_error: true }])
+      expect(sunk).toEqual(blocks)
+      // History is not mutated. The caller adds the blocks to the user turn.
+      expect(messages).toEqual(cutOff())
+      const sent = withPrompt(messages, blocks)
+      expect(findToolPairingViolations(sent)).toEqual([])
+      expect(sent[2]?.content).toMatchObject([
+        { tool_use_id: "k1" },
+        { tool_use_id: "k2" },
+        { type: "text", text: "next" },
+      ])
+    })
+
+    it("unchanged: a tail user message with text, or with every result, gets []", () => {
+      const text = cutOff()
+      ;(text[2]?.content as unknown[] | undefined)?.push({ type: "text", text: "draft" })
+      expect(repairOrphanedToolUse(text, null)).toEqual([])
+      const full = cutOff()
+      ;(full[2]?.content as unknown[] | undefined)?.push({
+        type: "tool_result",
+        tool_use_id: "k2",
+        content: "x",
+      })
+      expect(repairOrphanedToolUse(full, null)).toEqual([])
+    })
   })
 
   it("tolerates a null store (no persistence, still returns blocks)", () => {

@@ -26,6 +26,29 @@ export interface ToolResultSink {
 }
 
 /**
+ * The handles of promoted tool calls, by call id (background promotion
+ * design 7.8). A promoted call already has its one result (the handle) on
+ * disk. A repair path that finds such a call with no result in history uses
+ * the stored handle and writes no second record for it.
+ */
+export type PromotedHandles = ReadonlyMap<string, ToolResultBlock>
+
+/**
+ * The mode of the tool pairing check (`sdk/tool-pairing.ts`): `throw` when
+ * `MINIMAL_AGENT_DEBUG_PAIRING` is `1`, else `warn`. It reads no other
+ * variable (no `NODE_ENV`, no `BUN_ENV`), so the tests of a downstream repo
+ * run in warn mode like production. Core's test preload
+ * (`src/test-utils/debug-pairing.ts`) sets the flag for core tests only.
+ *
+ * @param env - The environment to read. Default: `process.env`.
+ */
+export function toolPairingMode(
+  env: Record<string, string | undefined> = process.env,
+): "throw" | "warn" {
+  return env.MINIMAL_AGENT_DEBUG_PAIRING === "1" ? "throw" : "warn"
+}
+
+/**
  * Pop trailing non-assistant messages that represent an unsent pending turn,
  * stopping at (and preserving) any message that carries `tool_result` blocks.
  *
@@ -76,57 +99,67 @@ export function rollbackPendingTurn(messages: Message[]): boolean {
  *
  * Returns `[]` when:
  *   - history is empty,
- *   - trailing message is not assistant,
+ *   - trailing message is not assistant (or a user message of only
+ *     tool_result blocks right after one),
  *   - trailing assistant has no `tool_use` blocks,
  *   - all `tool_use` blocks already have matching tool_results in the next user
  *     message (clean state).
+ *
+ * A promoted call (design 7.8) gets its stored handle from `handles`
+ * instead of the "aborted" text, and no record: the handle is already on
+ * disk.
  *
  * @param messages - The conversation history (not mutated).
  * @param store - Optional session store to persist the synthetic results into.
  * @param text - The core's synthetic text resolver (kind `tool_result.aborted`,
  *   site `orphan`). Omitted: "" (no provider).
+ * @param handles - The handles of the promoted calls of the turn. Omitted: none.
  * @returns The synthetic `tool_result` blocks the caller must prepend.
  */
 export function repairOrphanedToolUse(
   messages: Message[],
   store: ToolResultSink | null,
   text?: SyntheticTextResolver,
+  handles?: PromotedHandles,
 ): ToolResultBlock[] {
-  const last = messages[messages.length - 1]
+  // The last assistant message is the last message, or the one before a
+  // user message of only tool_result blocks: the calls that ended before a
+  // kill or a promote, restored from disk. Each missing id is an orphan.
+  // The caller's blocks then join that user message after its results.
+  let at = messages.length - 1
+  const tail = messages[at]
+  const pairedIds = new Set<string>()
+  if (tail?.role === "user") {
+    if (!Array.isArray(tail.content) || tail.content.some((b) => b.type !== "tool_result"))
+      return []
+    for (const b of tail.content) if (b.type === "tool_result") pairedIds.add(b.tool_use_id)
+    at--
+  }
+  const last = messages[at]
   if (!last || last.role !== "assistant") return []
   if (!Array.isArray(last.content)) return []
   const toolUses = last.content.filter((b): b is ToolUseBlock => b.type === "tool_use")
   if (toolUses.length === 0) return []
-
-  // Defensive: if the message AFTER the assistant already has
-  // tool_results, walk those ids to identify the still-orphaned
-  // subset. In the current run() flow this branch never fires
-  // (orphans only happen when the for-loop's user message was
-  // never pushed), but we keep the check so this helper is safe
-  // to call from session-restore-style repair flows later.
-  const next = messages[messages.length] // undefined by construction
-  const pairedIds = new Set<string>()
-  if (next && next.role === "user" && Array.isArray(next.content)) {
-    for (const b of next.content) {
-      if (b.type === "tool_result") pairedIds.add(b.tool_use_id)
-    }
-  }
   const orphans = toolUses.filter((t) => !pairedIds.has(t.id))
   if (orphans.length === 0) return []
 
-  const blocks: ToolResultBlock[] = orphans.map((tu) => ({
-    type: "tool_result" as const,
-    tool_use_id: tu.id,
-    content: orphanAbortedText(text),
-    is_error: true,
-  }))
+  const blocks: ToolResultBlock[] = orphans.map(
+    (tu) =>
+      handles?.get(tu.id) ?? {
+        type: "tool_result" as const,
+        tool_use_id: tu.id,
+        content: orphanAbortedText(text),
+        is_error: true,
+      },
+  )
   // Persist each synthetic result so the on-disk JSONL contains the
   // same pairing the in-memory `messages` is about to send. On
   // resume, `session-restore.ts`'s `repairMessages` would have done
   // this anyway by dropping the orphan; ours is non-destructive
   // (model sees "this was aborted" instead of the turn vanishing).
+  // A stored handle is already on disk (persisted at promote).
   if (store) {
-    for (const b of blocks) store.appendToolResult(b)
+    for (const b of blocks) if (!handles?.has(b.tool_use_id)) store.appendToolResult(b)
   }
   return blocks
 }
@@ -145,13 +178,19 @@ export function repairOrphanedToolUse(
  * Mutates `messages` in place: it appends the results to the user message,
  * or pushes a new user message.
  *
+ * A promoted call (design 7.8) gets its stored handle from `handles`, not
+ * the note. The caller must not persist a block whose id is in `handles`:
+ * the handle is already on disk.
+ *
  * @param messages - The conversation history (mutated).
  * @param text - The core's synthetic text resolver. Omitted: "" (no provider).
+ * @param handles - The handles of the promoted calls of the turn. Omitted: none.
  * @returns The synthetic `tool_result` blocks it added, for the caller to persist.
  */
 export function closeInterruptedToolCalls(
   messages: Message[],
   text?: SyntheticTextResolver,
+  handles?: PromotedHandles,
 ): ToolResultBlock[] {
   let at = messages.length - 1
   let results: Message | undefined
@@ -170,12 +209,15 @@ export function closeInterruptedToolCalls(
   }
   const blocks: ToolResultBlock[] = asst.content
     .filter((b): b is ToolUseBlock => b.type === "tool_use" && !done.has(b.id))
-    .map((tu) => ({
-      type: "tool_result" as const,
-      tool_use_id: tu.id,
-      content: interruptedByStopText(text),
-      is_error: true,
-    }))
+    .map(
+      (tu) =>
+        handles?.get(tu.id) ?? {
+          type: "tool_result" as const,
+          tool_use_id: tu.id,
+          content: interruptedByStopText(text),
+          is_error: true,
+        },
+    )
   if (blocks.length === 0) return []
   if (results && Array.isArray(results.content)) results.content = [...results.content, ...blocks]
   else messages.push({ role: "user", content: blocks })

@@ -13,6 +13,7 @@
  * @module sdk/ports
  */
 
+import type { ToolPromotion } from "../../plugin-api/src/types/background.ts"
 import type { SidebandApi } from "../../plugin-api/src/types/sideband.ts"
 import type {
   SyntheticFacts,
@@ -281,8 +282,14 @@ export interface SessionPersistence {
    * {@link SessionPersistence.appendToolResult} does nothing) must write them
    * here, or a later load loses them. Without this method, core calls
    * `appendToolResult`.
+   *
+   * `promoted` marks the handle result of a promoted call (background
+   * promotion design 7.7). The adapter writes it on the same record, as the
+   * `promoted` field, so the handle and the mark are one atomic line. A
+   * resume reads the mark. Without this method the handle goes through
+   * `appendToolResult` and has no mark.
    */
-  appendSyntheticToolResult?(result: ToolResultBlock): void
+  appendSyntheticToolResult?(result: ToolResultBlock, promoted?: ToolPromotion): void
   /** Append a free-form note. */
   appendNote(text: string): void
   /** Append a rewind marker. */

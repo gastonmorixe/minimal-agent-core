@@ -14,13 +14,13 @@
  * @module sdk/agent-core
  */
 
+import type * as Bg from "../../plugin-api/src/types/background.ts"
 import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import {
-  closeInterruptedToolCalls,
   repairOrphanedToolUse as repairOrphanedToolUseImpl,
   rollbackPendingTurn as rollbackPendingTurnImpl,
+  toolPairingMode,
 } from "../agent/history-repair.ts"
-import type { AskUserFn } from "../agent/preflight-pipeline.ts"
 import { appendRoundTurnContent } from "../agent/turn-content.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
@@ -58,9 +58,11 @@ import {
 import {
   advertisedToolSchemas,
   appendInitialUserTurn,
+  closeOpenToolCalls,
   type ResponseRecordDeps,
   recordModelResponse,
 } from "./agent-core-round.ts"
+import type { AgentRunOptions } from "./agent-core-run-options.ts"
 import { type CacheSendState, createCacheSendState } from "./cache-send-policy.ts"
 import { CompactJob } from "./compact-job.ts"
 import {
@@ -96,7 +98,12 @@ import {
   type RunTemperatureState,
   startRunTemperature,
 } from "./run-temperature.ts"
-import { type AttemptSend, type RoundRequest, sendAttemptInto } from "./send-attempt.ts"
+import {
+  type AttemptSend,
+  type RoundRequest,
+  sendAttemptInto,
+  sendOneRound,
+} from "./send-attempt.ts"
 import { insertSessionTake, SessionContextQueue, sessionTakeBlocks } from "./session-context.ts"
 import { createSinkGuard, reportSinkError } from "./sink-guard.ts"
 import { decideNext, type Streaks, type TurnOutcome } from "./stop-policy.ts"
@@ -112,7 +119,9 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
-import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import { bindCallRegistry, CallRegistry } from "./tool-call-control.ts"
+import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import { enforceToolPairing } from "./tool-pairing.ts"
 import { settleTurn } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
 import { withSessionSideband, wrapTransportWithLifecycle } from "./with-lifecycle-send.ts"
@@ -221,6 +230,10 @@ export class AgentCore {
   private readonly maxConcurrentToolCalls: number | undefined
   /** Host facts for the loop hook payloads (`AgentCoreConfig.sessionFacts`). */
   private readonly sessionFacts: AgentCoreConfig["sessionFacts"]
+  /** The pairing check of each request (design 7.2): throw in core tests and debug, else warn. */
+  private readonly pairingMode = toolPairingMode()
+  /** The per-call controls of the batch and the handles of promoted calls (design 7.1, 7.8). */
+  private readonly calls = new CallRegistry()
   /** What a change of the live target does (version, wait wake, listeners, thinking). */
   private readonly targetChange = new TargetChange({
     persist: (entry) => this.sessionPersistence?.appendTargetSwitch?.(entry),
@@ -274,6 +287,7 @@ export class AgentCore {
     this.cacheTtl = config.cacheTtl ?? DEFAULT_CACHE_TTL
     this.cacheSend = createCacheSendState(config)
     this.systemPromptOverrides = config.systemPromptOverrides
+    bindCallRegistry(this, this.calls)
     if (config.initialMessages && config.initialMessages.length > 0) {
       for (const m of config.initialMessages) this.messages.push(m)
     }
@@ -536,7 +550,31 @@ export class AgentCore {
   }
 
   repairOrphanedToolUse(): ToolResultBlock[] {
-    return repairOrphanedToolUseImpl(this.messages, null, this.syntheticText)
+    // A promoted call gets its stored handle, never "aborted" (design 7.8).
+    return repairOrphanedToolUseImpl(this.messages, null, this.syntheticText, this.calls.handles)
+  }
+
+  /** The open tool calls of the current batch, in call order (design 7.3). */
+  runningCalls(): readonly Bg.RunningCallInfo[] {
+    return this.calls.running()
+  }
+
+  /**
+   * Promote a running tool call to the background (design 7.3): the turn
+   * stops waiting for it, and the call gets one handle result. Every trigger
+   * (a key, `/bg`, a policy timer, the model flag) uses this one path.
+   *
+   * Async. A refusal (`unknown-call`, `not-running`, `not-promotable`,
+   * `no-background-port`, `already-settled`) settles at once. An accepted
+   * request settles when the race of the call ends: `{ ok: true, jobId }`
+   * after the adopter took the call and its handle is on disk,
+   * `already-settled` when the run ended first, or `no-background-port` when
+   * the adopter failed (the call then ends in the foreground). Phase 1a has
+   * no `BackgroundPort` yet, so the answer is `no-background-port` for a
+   * running call. A second request for one call gets the same promise.
+   */
+  promoteToolCall(callId: string, req?: Partial<Bg.PromoteRequest>): Promise<Bg.PromoteOutcome> {
+    return this.calls.promote(callId, req)
   }
 
   /** What the retry and recovery steps need from this core. */
@@ -561,6 +599,7 @@ export class AgentCore {
       now: () => (this.retryPolicy.clock ?? SYSTEM_CLOCK).now(),
       context: () => ({ ...toolExecContext(this.sessionFacts), text: this.syntheticText }),
       maxConcurrentToolCalls: this.maxConcurrentToolCalls,
+      calls: this.calls,
     }
   }
 
@@ -626,6 +665,9 @@ export class AgentCore {
     req: RoundRequest,
     round: number,
   ): AsyncGenerator<string, AttemptSend, undefined> {
+    // The pairing invariant (design 7.2), after history repair, before the
+    // model port. Warn mode never changes the request.
+    enforceToolPairing(this.messages, this.pairingMode, this.diagnostics)
     return yield* sendAttemptInto(
       {
         runOutputSchema: this.runOutputSchema,
@@ -708,56 +750,7 @@ export class AgentCore {
    */
   async *run(
     userText: string,
-    opts?: Partial<SendOptions> & {
-      signal?: AbortSignal
-      askUser?: AskUserFn
-      /**
-       * Opt in to realtime token-delta events (`text_delta` / `thinking_delta`)
-       * and their `block_started` / `block_stopped` edges on the
-       * {@link EventSink}. OFF by default so the buffered `json` mode and
-       * the frozen SDK golden (which do not opt in) see no deltas — only the
-       * live `stream-json` path passes `true`. Additive: when off, the emitted
-       * event stream is byte-identical to before Phase 3.
-       */
-      emitDeltas?: boolean
-      /**
-       * Continue the turn a permanent error paused (outcome `waiting`), or
-       * that a crash or a restart left unfinished, from its last completed
-       * round checkpoint (S50) instead of starting a new turn. `userText`
-       * is ignored when the checkpoint has rounds already: the host fixed
-       * the cause and nothing new was typed.
-       */
-      resume?: boolean
-      /**
-       * JSON Schema for structured output, for THIS run only (D1). Every
-       * model request of the run sends it (`outputConfig.format`) instead
-       * of the session-level `outputSchema`. The session value comes back
-       * after the run, also on an error or an abort.
-       */
-      outputSchema?: object
-      /**
-       * Sampling temperature for THIS run only (D4). Sent on every model
-       * request of the run whose model accepts temperature. A model with
-       * `acceptsTemperature: false` gets no temperature, and the run reports
-       * it once as an `agent.temperature-ignored` warn diagnostic. The run
-       * goes on. Gone after the run, also on an error or an abort.
-       */
-      temperature?: number
-      /**
-       * Strict structured output for THIS run only (R2). No effect without a
-       * schema. A model with `structuredOutputs: false` gets one
-       * `llm.strict-unsupported` warn per run. Gone after the run, also on
-       * an error or an abort.
-       */
-      outputStrict?: boolean
-      /**
-       * Hook context entries (for example from `turn.willStart`) for THIS
-       * turn. They go into the first user message: "before" entries before
-       * the prompt, the rest after it, wrapped like the other hook context.
-       * Ignored on a `resume`.
-       */
-      additionalContext?: readonly HookContextEntry[]
-    },
+    opts?: AgentRunOptions,
   ): AsyncGenerator<string, TurnResult, undefined> {
     let aborted = false
     this.runOutputSchema = opts?.outputSchema ?? this.pendingRunOutputSchema
@@ -857,15 +850,14 @@ export class AgentCore {
     if (resuming && this.pendingTurnMarker === "resumed") this.pendingTurnMarker = null
     // Decision 31: a tool call that ran at a kill gets a synthetic error
     // result. It never runs again by itself. The model checks its effects.
-    if (resuming) {
-      for (const b of closeInterruptedToolCalls(this.messages, this.syntheticText))
-        persistSyntheticToolResult(this.sessionPersistence, b)
-    }
+    // A promoted call gets its stored handle and no second record (design 7.8).
+    const { messages, syntheticText: text, sessionPersistence: persistence } = this
+    const handles = this.calls.handles
+    const orphanRepair = closeOpenToolCalls({ messages, text, persistence, handles }, resuming)
 
     if (!resuming) {
       // Runtime markers follow orphan-repair results because tool_result
       // blocks must be immediately after their matching tool_use.
-      const orphanRepair = this.repairOrphanedToolUse()
       const turnMarker = this.pendingTurnMarker
       this.pendingTurnMarker = null
       const session = this.sessionContext.take(this.sideband, this.messages)
@@ -886,6 +878,8 @@ export class AgentCore {
         { userText, orphanRepair, turnMarker, session, turnContext: additionalContext },
       )
     }
+    // The handles are in history now: the next turn starts with none.
+    handles.clear()
 
     // Built for the live target. A target change builds it again (see the attempt loop).
     const buildSystem = () =>
@@ -1174,17 +1168,6 @@ export class AgentCore {
     userText: string,
     opts?: Partial<SendOptions>,
   ): AsyncGenerator<string, StreamedResponse, undefined> {
-    this.messages.push({ role: "user", content: [{ type: "text", text: userText }] })
-    const sent = yield* this.sendAttempt({ sendOpts: opts ?? {} }, 0)
-    if (sent.kind === "error") throw sent.err
-    if (sent.response.blocks.length > 0) {
-      const id = sent.response.providerMessageId
-      this.messages.push(
-        id
-          ? { role: "assistant", content: sent.response.blocks, providerMessageId: id }
-          : { role: "assistant", content: sent.response.blocks },
-      )
-    }
-    return sent.response
+    return yield* sendOneRound(this.messages, (req) => this.sendAttempt(req, 0), userText, opts)
   }
 }

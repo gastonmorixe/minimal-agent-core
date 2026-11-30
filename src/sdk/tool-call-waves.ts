@@ -42,7 +42,14 @@
 import type { ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 
 import type { ToolCallGates, ToolConcurrencyPolicy, ToolExecResult } from "./ports.ts"
-import { deliverToolResult, skipAbortedTool, type ToolCallHost, toolFlagOf } from "./tool-calls.ts"
+import type { CallControl } from "./tool-call-control.ts"
+import {
+  deliverToolResult,
+  openCallControl,
+  skipAbortedTool,
+  type ToolCallHost,
+  toolFlagOf,
+} from "./tool-calls.ts"
 import { summarizeToolInput, toolCallEvent } from "./tool-facts.ts"
 
 /** The scheduler options. */
@@ -107,10 +114,28 @@ class RunSlots {
     return new Promise<void>((resolve) => this.waiters.push(resolve))
   }
 
+  /**
+   * Give a slot back. The next waiter gets it, but only while the count is
+   * at or below the cap: after a {@link force} the count first goes back
+   * down to the cap.
+   */
   release(): void {
+    if (this.running > this.cap) {
+      this.running--
+      return
+    }
     const next = this.waiters.shift()
     if (next) next()
     else this.running--
+  }
+
+  /**
+   * Take a slot at once, also above the cap (a failed promote takes its
+   * slot back). The next releases do not hand a slot on until the count is
+   * at the cap again.
+   */
+  force(): void {
+    this.running++
   }
 }
 
@@ -145,10 +170,14 @@ class PostRunSection {
     next?.enter()
   }
 
-  /** The waiters of call `from` and later leave the queue: `enter` rejects. */
-  drop(from: number, error: () => unknown): void {
-    const dropped = this.waiters.filter((w) => w.k >= from)
-    const kept = this.waiters.filter((w) => w.k < from)
+  /**
+   * The waiters of call `from` and later leave the queue: `enter` rejects.
+   * A waiter that `keep` names stays (a promoted call keeps its handle).
+   */
+  drop(from: number, error: () => unknown, keep: (k: number) => boolean = () => false): void {
+    const out = (w: { k: number }) => w.k >= from && !keep(w.k)
+    const dropped = this.waiters.filter(out)
+    const kept = this.waiters.filter((w) => !out(w))
     this.waiters.splice(0, this.waiters.length, ...kept)
     for (const w of dropped) w.drop(error())
   }
@@ -205,6 +234,10 @@ export async function runToolCallsInWaves(
   else signal?.addEventListener("abort", onAbort, { once: true })
   const runSignal = controller.signal
   const section = new PostRunSection()
+  /** The per-call controls, by call index (set when a call starts). */
+  const controls: (CallControl | undefined)[] = toolBlocks.map(() => undefined)
+  /** A promoted call keeps its handle on a user abort (design 7.8). */
+  const adopted = (k: number): boolean => controls[k]?.adopted === true
   /** The first call with no result because the loop failed (`n`: none). */
   let failedFrom = n
   // A user abort while a call waits for the post-run section: it leaves the
@@ -214,7 +247,7 @@ export async function runToolCallsInWaves(
   // ended its run keeps its place and its real result.
   runSignal.addEventListener(
     "abort",
-    () => section.drop(failedFrom === n ? 0 : failedFrom, () => new QueuedCallAborted()),
+    () => section.drop(failedFrom === n ? 0 : failedFrom, () => new QueuedCallAborted(), adopted),
     { once: true },
   )
   const slots = new RunSlots(opts.cap)
@@ -267,11 +300,25 @@ export async function runToolCallsInWaves(
     let slotWaitMs = 0
     let runStart: number | undefined
     let runEnd: number | undefined
-    const releaseSlot = () => {
-      if (!holdsSlot) return
+    const releaseSlot = (): boolean => {
+      if (!holdsSlot) return false
       holdsSlot = false
       slots.release()
+      return true
     }
+    // The per-call control (design 7.1). A promote releases the slot at once
+    // (the later `ran()` releases nothing). A failed adopt takes it back, but
+    // only when the promote freed one (a serial call holds none when it runs).
+    const call = openCallControl(host, tool, runSignal)
+    controls[k] = call.control
+    call.control?.bindSlot({
+      release: releaseSlot,
+      retake: () => {
+        if (holdsSlot) return
+        slots.force()
+        holdsSlot = true
+      },
+    })
     /**
      * Enter the post-run section. A call after a loop failure cannot. Only a
      * user abort makes a call skip a busy section; after a loop failure an
@@ -279,7 +326,7 @@ export async function runToolCallsInWaves(
      */
     const enterSection = async (): Promise<void> => {
       if (k >= failedFrom) throw new BatchFailed()
-      await section.enter(k, signal?.aborted === true, () => new QueuedCallAborted())
+      await section.enter(k, signal?.aborted === true && !adopted(k), () => new QueuedCallAborted())
       // The section can come to this call (release) and the loop can then
       // fail at this call or earlier before this call resumes. Then its
       // result is never saved: give the section to the next waiter (an
@@ -357,7 +404,7 @@ export async function runToolCallsInWaves(
       try {
         result = await host.executor.execute(
           tool,
-          runSignal,
+          call.signal,
           serial ? context : { ...context, gates, concurrent: true },
         )
       } catch (error) {
@@ -383,12 +430,14 @@ export async function runToolCallsInWaves(
         admissionMs === undefined
           ? execEnd - execStart
           : admissionMs + (runStart === undefined ? 0 : (runEnd ?? execEnd) - runStart)
-      settle(k, () => deliverToolResult(host, tool, inputSummary, result, Math.max(0, durationMs)))
+      const ms = Math.max(0, durationMs)
+      settle(k, () => deliverToolResult(host, tool, inputSummary, result, ms, call.control))
     } catch (error) {
       if (error instanceof QueuedCallAborted) await skipCall(k, tool, inputSummary)
       else if (error instanceof BatchFailed) return
       else fail(k, error)
     } finally {
+      call.control?.settle()
       releaseSlot()
       section.release(k)
       admissionDone.resolve()

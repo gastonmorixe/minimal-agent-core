@@ -23,6 +23,7 @@ import type { NetworkObserveApi } from "../net/types.ts"
 import type { ProviderSessionInfo } from "../llm/provider-plugin.ts"
 import type { UsagePeriod, UsageReport } from "../utils/usage-report.ts"
 
+import type { ToolPromotion } from "./background.ts"
 import type { PluginLogger } from "./logger.ts"
 
 // ---------------------------------------------------------------------------
@@ -420,6 +421,8 @@ export type SessionStoreRecord =
       rawPath?: string
       rawBytes?: number
       rawSha256?: string
+      /** The handle of a promoted call: its job and trigger (background promotion 7.7). */
+      promoted?: ToolPromotion
     }
   | { kind: "note"; ts: string; text: string }
   | {

@@ -646,6 +646,18 @@ describe("SDK port boundaries scanner", () => {
     // agent-core.ts (agent/context-compact, was an inline import() type), and
     // turn-settle.ts (5: events, lifecycle, stop-policy, llm/transport, moved
     // out of agent-core.ts for max-lines). No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(145)
+    // +11 (background promotion phase 1a): tool-pairing.ts (3: agent/
+    // synthetic-text, diagnostics/hub, llm/messages), tool-call-control.ts (3:
+    // plugin-api types/background, llm/messages, ports), the new
+    // agent-core-run-options.ts (3: agent/preflight-pipeline, llm/transport,
+    // hook-context, moved out of agent-core.ts for max-lines), agent-core.ts
+    // (+1 agent-core-run-options, +1 plugin-api types/background, -1
+    // preflight-pipeline), tool-call-waves.ts (+1 tool-call-control). No
+    // forbidden boundary is crossed.
+    // +2 (phase 1a review fixes): ports.ts (plugin-api types/background, the
+    // `promoted` mark of a handle record) and agent-core-round.ts
+    // (agent/synthetic-text, `closeOpenToolCalls` moved out of agent-core.ts
+    // for max-lines). No forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(158)
   })
 })

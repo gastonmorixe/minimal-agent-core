@@ -266,6 +266,8 @@ export async function* runWrapUpTurn(
     })
   }
   const { messages, persistence, emit } = host.record
+  // A promoted call keeps its stored handle, with no second record (design 7.8).
+  const handles = host.tools.calls?.handles
   const round = (state.round ?? 0) + 1
   // True from `turn_started` until its `turn_completed`.
   let turnOpen = false
@@ -279,8 +281,8 @@ export async function* runWrapUpTurn(
       round,
       budgetMs,
     })
-    for (const b of closeInterruptedToolCalls(messages, host.text)) {
-      persistSyntheticToolResult(persistence, b)
+    for (const b of closeInterruptedToolCalls(messages, host.text, handles)) {
+      if (!handles?.has(b.tool_use_id)) persistSyntheticToolResult(persistence, b)
     }
     appendNote(host, wrap)
     // With no note, a history that ends on the assistant has no new request.
@@ -310,8 +312,8 @@ export async function* runWrapUpTurn(
       messages.push({ role: "user", content: results })
     }
     // A call to a tool that the final request did not advertise never runs.
-    for (const b of closeInterruptedToolCalls(messages, host.text)) {
-      persistSyntheticToolResult(persistence, b)
+    for (const b of closeInterruptedToolCalls(messages, host.text, handles)) {
+      if (!handles?.has(b.tool_use_id)) persistSyntheticToolResult(persistence, b)
     }
     turnOpen = false
     emit({

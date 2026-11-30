@@ -38,6 +38,7 @@ import {
 import { hostname as osHostname } from "node:os"
 import { join } from "node:path"
 
+import type { ToolPromotion } from "../../plugin-api/src/types/background.ts"
 import type { CompactMeta } from "../../plugin-api/src/types/compaction.ts"
 import type { PersistedToolOutcome } from "../../plugin-api/src/types/tool-outcome-record.ts"
 import { resolveSessionsDir } from "../agent/agent-paths.ts"
@@ -197,6 +198,14 @@ export interface ToolResultRecord {
    * `content` (`validatePersistedToolOutcome`) and drops a bad value.
    */
   outcome?: PersistedToolOutcome
+  /**
+   * The handle of a promoted call (background promotion design 7.7): the job
+   * that owns the call now, and who asked. One record line holds the handle
+   * and this fact, so a crash never leaves one without the other. A resume
+   * reads it to keep the cut-off tool round of the call. Written only on a
+   * handle. Never sent to a provider.
+   */
+  promoted?: ToolPromotion
   // Spec S29: a tool_result record carries no presentation fields. Records
   // written before S29 can also hold pre-rendered `display`,
   // `displayHeader`, and `displayFooter` strings. `parseLines` keeps them
@@ -1262,12 +1271,16 @@ export class SessionStore {
    * (`attachPersistedOutcome` in `src/sdk/tool-outcome-record.ts`) and gives
    * the same record that the live block holds. Only this argument gives it:
    * the store does not read `block.outcome`. Written only when present.
+   *
+   * The optional `promoted` marks the handle of a promoted call (background
+   * promotion design 7.7). Written only when present.
    */
   appendToolResult(
     block: ToolResultBlock,
     now: Date = new Date(),
     rawBlob?: { path: string; bytes: number; sha256: string },
     outcome?: PersistedToolOutcome,
+    promoted?: ToolPromotion,
   ): void {
     const rec: ToolResultRecord = {
       kind: "tool_result",
@@ -1283,6 +1296,7 @@ export class SessionStore {
           : { kind: block.sideband.kind, origin: block.sideband.origin }
     }
     if (outcome) rec.outcome = outcome
+    if (promoted) rec.promoted = { jobId: promoted.jobId, trigger: promoted.trigger }
     if (rawBlob) {
       rec.rawPath = rawBlob.path
       rec.rawBytes = rawBlob.bytes
