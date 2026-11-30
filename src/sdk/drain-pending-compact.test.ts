@@ -3,8 +3,8 @@
  * real drain runs (no `agent.compact` mock): history stays unchanged and one
  * `compact.pending_failed` warning carries `{mode, errorKind}`.
  *
- * N5: `AgentCore.compact` forwards `signal`, so an abort stops a local
- * summary that retries a persistent rate limit.
+ * N5: `AgentCore.abortCompact()` (user intent) stops a local summary that
+ * retries a persistent rate limit. A caller `signal` is ignored.
  *
  * @module sdk/drain-pending-compact.test
  */
@@ -157,7 +157,7 @@ describe("drainPendingCompact (N1): a failed queued compact never fails the turn
   })
 })
 
-describe("AgentCore.compact (N5): signal stops a retrying local summary", () => {
+describe("AgentCore.compact (N5): abortCompact() stops a retrying local summary", () => {
   beforeEach(() => {
     clearModelRegistry()
     clearProviderRegistry()
@@ -176,14 +176,14 @@ describe("AgentCore.compact (N5): signal stops a retrying local summary", () => 
       shortCode: "n5p",
       models: [{ id: "n5-model" }],
     })
-    const controller = new AbortController()
+    const holder: { agent?: AgentCore } = {}
     let calls = 0
-    // Always a retryable rate limit. Abort during the second attempt.
+    // Always a retryable rate limit. The user aborts during the second attempt.
     const transport: NetworkTransport = {
       id: "fake",
       request: async () => {
         calls += 1
-        if (calls === 2) controller.abort()
+        if (calls === 2) holder.agent?.abortCompact()
         const err = new Error(
           `provider API 429: ${JSON.stringify({
             type: "error",
@@ -206,18 +206,17 @@ describe("AgentCore.compact (N5): signal stops a retrying local summary", () => 
       eventSink: { emit: () => {} },
       networkClient: new NetworkClient({ primary: transport }),
     })
+    holder.agent = agent
     for (const m of history()) agent.messages.push(m)
     const before = agent.messages.slice()
     // First retry backoff is real (abortable): abort it early from outside too.
-    const timer = setTimeout(() => controller.abort(), 200)
+    const timer = setTimeout(() => agent.abortCompact(), 200)
     try {
-      await expect(
-        agent.compact({ reason: "manual", mode: "local", signal: controller.signal }),
-      ).rejects.toThrow()
+      await expect(agent.compact({ reason: "manual", mode: "local" })).rejects.toThrow()
     } finally {
       clearTimeout(timer)
     }
-    expect(controller.signal.aborted).toBe(true)
+    expect(agent.compacting).toBe(false)
     expect(calls).toBeLessThanOrEqual(2)
     // A cancelled compaction leaves history unchanged (no stub checkpoint).
     expect(agent.messages).toEqual(before)

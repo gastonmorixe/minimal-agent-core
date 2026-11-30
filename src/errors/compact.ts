@@ -31,6 +31,18 @@ export class CompactBusyError extends CoreError {
 }
 
 /**
+ * A compaction was requested from inside a running turn step (a tool, a
+ * hook, or a plugin command that awaits it). It cannot wait for a safe point
+ * of the step that awaits it, so core refuses it at once. Queue it instead
+ * (the host `compactSource` port, the plugin `requestCompact`). The history
+ * is unchanged.
+ */
+export class CompactInTurnError extends CoreError {
+  static readonly kind = "CompactInTurnError"
+  declare readonly kind: "CompactInTurnError"
+}
+
+/**
  * The live history changed while the compaction ran (row c4). Core throws it
  * before the commit. The history keeps the change and is not compacted.
  */

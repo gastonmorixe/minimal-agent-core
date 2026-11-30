@@ -22,6 +22,7 @@ export {
 export type { CompactSummaryStreamFacts } from "./compact.ts"
 export {
   CompactBusyError,
+  CompactInTurnError,
   CompactModeUnsupportedError,
   CompactNoProviderError,
   CompactRaceError,

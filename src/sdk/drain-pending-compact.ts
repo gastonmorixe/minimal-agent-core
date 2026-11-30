@@ -5,7 +5,8 @@
  * stub, `compact.willRun` deny, a compaction already in progress, history
  * changed, a failed summary) keeps the history unchanged, emits the
  * `compact.pending_failed` diagnostic, and lets the turn continue. The
- * turn's abort signal is forwarded so a retrying local summary stops.
+ * turn signal is NOT forwarded: no turn abort (Esc, steer, wrap-up) stops
+ * the compaction. Only the user abort of the compact job does.
  *
  * @module sdk/drain-pending-compact
  */
@@ -36,13 +37,12 @@ export async function drainPendingCompact(
   ports: HostPorts,
   compact: (opts: CompactRequestOpts) => Promise<CompactStats>,
   diagnostics: Diagnostics,
-  signal?: AbortSignal,
 ): Promise<void> {
   const pending = ports.compactSource?.take() ?? null
   if (pending === null) return
   const opts = compactArgsFromPending(pending)
   try {
-    await compact({ ...opts, ...(signal ? { signal } : {}) })
+    await compact(opts)
   } catch (error) {
     diagnostics.warn("compact.pending_failed", "", {
       mode: opts.mode ?? "default",

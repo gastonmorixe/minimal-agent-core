@@ -155,10 +155,9 @@ export interface RunCompactInput {
    */
   sideband?: SidebandApi
   /**
-   * Cancellation for the blocking local-summary call and its retry backoff.
-   * The host wires the slash command's `ctx.abort` (turn cancel / per-command
-   * timeout) here so a rate-limited summary retries on the shared curve but
-   * never outlives the command budget.
+   * Cancellation for the summary calls and the retry backoff. `AgentCore`
+   * passes the signal of its compact job here, which only the user aborts
+   * (`AgentCore.abortCompact`). An abort throws with history unchanged.
    */
   signal?: AbortSignal
   /**
@@ -223,6 +222,23 @@ export interface RunCompactInput {
  * (rejected, not clamped, so callers notice bad argv).
  */
 const compactLocks = new WeakSet<Message[]>()
+
+/**
+ * Real transient failures (rate limit, 5xx, network, idle stream) of the
+ * local summary before it stops retrying. Then the summary fails with the
+ * last error and the compaction commits the stub checkpoint
+ * (`summaryError.code` `request_failed`). A user abort is not a failure.
+ */
+export const COMPACT_MAX_SUMMARY_FAILURES = 8
+
+/** Write a session note. A note is audit only: a throwing sink never fails compact (C6). */
+function safeNote(input: RunCompactInput, text: string): void {
+  try {
+    input.appendNote?.(text)
+  } catch {
+    // Audit only.
+  }
+}
 
 /**
  * Run the compact pipeline for `input` and return the resulting stats.
@@ -362,11 +378,8 @@ function finish(
       stats.checkpointText = checkpointTextFromMessages(candidate)
     }
   }
-  try {
-    input.appendNote?.(note)
-  } catch {
-    // Note is audit-only. Persist + memory already committed.
-  }
+  // Persist + memory already committed.
+  safeNote(input, note)
   return stats
 }
 
@@ -448,7 +461,8 @@ function runTailCompact(
  * The host text tells the user how to branch.
  */
 function runForkStub(input: RunCompactInput, messagesBefore: number): CompactStats {
-  input.appendNote?.(
+  safeNote(
+    input,
     `compact: fork reason=${input.reason} unsupported=fork messages ${messagesBefore}->${messagesBefore}`,
   )
   throw new CompactModeUnsupportedError("fork")
@@ -514,7 +528,7 @@ async function runLocalCompact(
     if (isSendDenied(err)) {
       // Never send after a deny: stub checkpoint, no network call.
       const cause = sendDeniedFailure(err)
-      input.appendNote?.(`compact: summary fallback=stub ${failureNote(cause)}`)
+      safeNote(input, `compact: summary fallback=stub ${failureNote(cause)}`)
       return runLocalStub(input, messagesBefore, snapshot, contentLens, undefined, cause)
     }
     summaryError = requestFailure(err)
@@ -527,7 +541,7 @@ async function runLocalCompact(
     const cause: CompactFailure =
       summaryError ??
       (known ? { code: "empty_summary" } : { code: "unknown_model", model: input.model })
-    input.appendNote?.(`compact: summary fallback=stub ${failureNote(cause)}`)
+    safeNote(input, `compact: summary fallback=stub ${failureNote(cause)}`)
     return runLocalStub(input, messagesBefore, snapshot, contentLens, undefined, cause)
   }
   const localMsgs = buildLocalCompactMessages(compactSideband(input), {
@@ -572,7 +586,7 @@ async function runRemoteCompact(
       // still record why we fell back so `/compact` is not a silent
       // "local" mystery on plan-auth sessions.
       remoteError = { code: "remote_unavailable" }
-      input.appendNote?.(`compact: remote fallback=local ${failureNote(remoteError)}`)
+      safeNote(input, `compact: remote fallback=local ${failureNote(remoteError)}`)
     }
   } catch (err) {
     // A cancelled compaction (N5) ends here: history unchanged, no stub.
@@ -580,12 +594,12 @@ async function runRemoteCompact(
     if (isSendDenied(err)) {
       // Never send after a deny: stub checkpoint, no local summary call.
       remoteError = sendDeniedFailure(err)
-      input.appendNote?.(`compact: remote fallback=stub ${failureNote(remoteError)}`)
+      safeNote(input, `compact: remote fallback=stub ${failureNote(remoteError)}`)
       return runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError)
     }
     // Remote failed: fall through to local. Surface via note for ops.
     remoteError = requestFailure(err)
-    input.appendNote?.(`compact: remote fallback=local ${failureNote(remoteError)}`)
+    safeNote(input, `compact: remote fallback=local ${failureNote(remoteError)}`)
     result = null
   }
 
@@ -681,9 +695,11 @@ async function runLocalSummary(
   let savedPartial = ""
   /** Transient failures seen since an attempt saved partial summary text. */
   let partialFailures = 0
+  /** Real transient failures, for the {@link COMPACT_MAX_SUMMARY_FAILURES} cap. */
+  let failures = 0
   const authRecovery: CompactAuthRecovery = { triedPeerToken: false, triedRefresh: false }
   for (let attempt = 1; ; attempt++) {
-    // The caller's signal is the only stop for this unbounded retry loop.
+    // A user abort (the job signal) stops the loop with history unchanged.
     input.signal?.throwIfAborted()
     try {
       await input.onSummaryAttempt?.(attempt)
@@ -754,15 +770,17 @@ async function runLocalSummary(
 
       // Transient failure (pre-stream HTTP 429 / 5xx / connect blip, or a
       // retryable mid-stream `stream_error`). Same class and curves as the
-      // agent loop, and no attempt limit: only the caller's signal stops it.
+      // agent loop. After COMPACT_MAX_SUMMARY_FAILURES of them the error
+      // propagates, so the caller commits the stub checkpoint.
       // (The fake plan-auth 429 that once hung `/compact` came from a missing
       // system preamble, fixed in `buildCompactSummarySystem`.)
       const failure = classifyError(err)
       if (failure?.errorClass === "transient") {
-        // Once a stream broke after partial text, a second failure keeps the
-        // newest partial summary instead of asking again. That ends compaction
-        // with a summary, not with an error.
-        if (savedPartial.length > 0 && ++partialFailures > 1) {
+        const capped = ++failures >= COMPACT_MAX_SUMMARY_FAILURES
+        // Once a stream broke after partial text, a second failure (or the
+        // cap) keeps the newest partial summary instead of asking again. That
+        // ends compaction with a summary, not with an error.
+        if (savedPartial.length > 0 && (++partialFailures > 1 || capped)) {
           try {
             emitOutputEnd("stream_end", pluginEventsSink)
           } catch {
@@ -771,6 +789,7 @@ async function runLocalSummary(
           await notifyDidSend(input.lifecycle, sent)
           return savedPartial
         }
+        if (capped) throw err
         await sleep(retryDelayMs(failure, attempt).delayMs, input.signal)
         continue
       }

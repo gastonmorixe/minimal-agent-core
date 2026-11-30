@@ -642,6 +642,10 @@ describe("SDK port boundaries scanner", () => {
     // boundary is crossed.
     // +1 (sideband step 12b): with-lifecycle-send.ts type-imports `SidebandApi`
     // (sideband/types) for `withSessionSideband`. No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(138)
+    // +7 (compact-no-abort): compact-job.ts (agent/context-compact),
+    // agent-core.ts (agent/context-compact, was an inline import() type), and
+    // turn-settle.ts (5: events, lifecycle, stop-policy, llm/transport, moved
+    // out of agent-core.ts for max-lines). No forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(145)
   })
 })

@@ -43,10 +43,12 @@ export interface CompactRequestOpts {
   /** Hint passed to the summarizer and kept verbatim in the checkpoint. */
   focus?: string
   /**
-   * Cancellation for the blocking local-summary call and its retry backoff.
-   * The host forwards the command's `ctx.abort` (turn cancel / per-command
-   * timeout) so a rate-limited summary retries politely but never outlives
-   * the command budget.
+   * Ignored by `AgentCore.compact`. A compaction is an exclusive job that
+   * no turn signal, command timer, or caller signal aborts. Only
+   * `AgentCore.abortCompact()` (explicit user input) aborts it. Kept so old
+   * callers type check.
+   *
+   * @deprecated No effect on `AgentCore.compact`. Call `abortCompact()`.
    */
   signal?: AbortSignal
   /**

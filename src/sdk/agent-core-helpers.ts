@@ -96,7 +96,7 @@ export function compactOptsArgs(
     ...(opts?.mode ? { mode: opts.mode } : {}),
     ...(opts?.keepTail !== undefined ? { keepTail: opts.keepTail } : {}),
     ...(opts?.focus ? { focus: opts.focus } : {}),
-    ...(opts?.signal ? { signal: opts.signal } : {}),
+    // `opts.signal` is ignored: only the compact job signal aborts (C1).
     ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
     ...(opts?.writeStream ? { writeStream: opts.writeStream } : {}),
     ...(opts?.onSummaryAttempt ? { onSummaryAttempt: opts.onSummaryAttempt } : {}),

@@ -53,8 +53,11 @@ export interface CompactWithLifecycleInput {
   text?: SyntheticTextResolverLike
   /** The core's sideband API: renders the checkpoint tag (design step 7). */
   sideband?: import("../sideband/types.ts").SidebandApi
-  /** Cancellation for the local-summary call and its retry backoff (N5). */
-  signal?: CompactRequestOpts["signal"]
+  /**
+   * The compact job signal (only a user abort fires it, `compact-job.ts`).
+   * Stops the summary calls and the retry backoff with history unchanged.
+   */
+  signal?: AbortSignal
   onProgress?: CompactRequestOpts["onProgress"]
   writeStream?: CompactRequestOpts["writeStream"]
   onSummaryAttempt?: CompactRequestOpts["onSummaryAttempt"]
@@ -90,11 +93,22 @@ export async function compactWithLifecycle(
       ...(input.sid !== undefined ? { sid: input.sid } : {}),
       ...(input.agentMode !== undefined ? { agentMode: input.agentMode } : {}),
     }
-    const will = await input.lifecycle.beforeCompact(willPayload)
+    // A hook that throws fails open (C6): a hook bug must not kill the job.
+    // A deny is a policy decision and still stops the compaction.
+    let will: Awaited<ReturnType<typeof input.lifecycle.beforeCompact>> | undefined
+    try {
+      will = await input.lifecycle.beforeCompact(willPayload)
+    } catch (error) {
+      input.diagnostics?.warn("compact.will_run_failed", "", {
+        errorName: error instanceof Error ? error.name : typeof error,
+      })
+    }
     // The action decides, never the reason text: a deny with no reason
     // still throws.
-    if (isDenied(will)) throw deniedError("compact.willRun", will)
+    if (will && isDenied(will)) throw deniedError("compact.willRun", will)
   }
+  // A user abort (the job signal) while the hook ran: stop before any work.
+  input.signal?.throwIfAborted()
   const { runCompact } = await import("../agent/run-compact.ts")
   const stats = await runCompact({
     messages: input.messages,

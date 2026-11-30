@@ -1,0 +1,48 @@
+/**
+ * The end of one `AgentCore.run` turn, kept out of `agent-core.ts` to stay
+ * under the max-lines budget: the pause events (stop-table row 11),
+ * `turn.end`, and the turn result. The caller clears the round checkpoint
+ * (S50) first when the turn did not pause.
+ *
+ * @module sdk/turn-settle
+ */
+
+import { fatalErrorFields } from "../llm/error-hint.ts"
+import type { ClassifiedError } from "../llm/transport/retry-policy.ts"
+import type { StreamedResponse } from "../llm/transport/types.ts"
+
+import type { AgentEvent } from "./events.ts"
+import type { LifecyclePort } from "./lifecycle.ts"
+import type { TurnOutcome } from "./stop-policy.ts"
+
+/** The facts of the turn at its end. */
+export interface TurnSettleState {
+  outcome: TurnOutcome
+  pausedOn: ClassifiedError | undefined
+  lastResponse: StreamedResponse
+  aborted: boolean
+}
+
+/** End the turn and build its result. */
+export function settleTurn(
+  emit: (event: AgentEvent) => void,
+  lifecycle: LifecyclePort,
+  state: TurnSettleState,
+): StreamedResponse & { outcome: TurnOutcome; error?: unknown } {
+  const { pausedOn, aborted, lastResponse } = state
+  let outcome = state.outcome
+  if (pausedOn) {
+    // Row 11: pause, do not end the session. The host fixes the cause and
+    // starts the next run on the same history.
+    const fields = fatalErrorFields(pausedOn.error) ?? { message: String(pausedOn.error) }
+    emit({ type: "error", ...fields, recoverable: false })
+    emit({ type: "status", phase: "waiting_for_host", cause: pausedOn.cause })
+    outcome = "waiting"
+  }
+  void lifecycle.turnEnd?.({
+    ok: !aborted && outcome !== "waiting",
+    ...(aborted ? { aborted: true } : {}),
+    ...(pausedOn ? { error: fatalErrorFields(pausedOn.error)?.message ?? "paused" } : {}),
+  })
+  return { ...lastResponse, outcome, ...(pausedOn ? { error: pausedOn.error } : {}) }
+}

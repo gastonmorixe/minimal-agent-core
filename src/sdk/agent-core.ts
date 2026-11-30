@@ -14,6 +14,7 @@
  * @module sdk/agent-core
  */
 
+import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import {
   closeInterruptedToolCalls,
   repairOrphanedToolUse as repairOrphanedToolUseImpl,
@@ -61,6 +62,7 @@ import {
   recordModelResponse,
 } from "./agent-core-round.ts"
 import { type CacheSendState, createCacheSendState } from "./cache-send-policy.ts"
+import { CompactJob } from "./compact-job.ts"
 import {
   cappedNotice,
   continuingNotice,
@@ -111,6 +113,7 @@ import {
   targetsEqual,
 } from "./target-switch.ts"
 import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import { settleTurn } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
 import { withSessionSideband, wrapTransportWithLifecycle } from "./with-lifecycle-send.ts"
 import type { WrapUpState } from "./wrap-up.ts"
@@ -206,6 +209,8 @@ export class AgentCore {
   private checkpoint: RoundCheckpoint = TURN_START
   /** One-shot session context entries for the next request ({@link addSessionContext}). */
   private readonly sessionContext = new SessionContextQueue()
+  /** The exclusive compact job: only `abortCompact()` aborts it. */
+  private readonly compactJob = new CompactJob((o, s) => this.runCompactJob(o, s))
   /** Consecutive `turn.willStop` halts one turn honors (`maxStopHookHalts`). */
   private readonly maxStopHookHalts: number
   /**
@@ -425,12 +430,32 @@ export class AgentCore {
   }
 
   /**
-   * Compact model-facing history:
-   * prefer provider remote compact, else local checkpoint.
+   * Compact model-facing history: prefer provider remote compact, else local
+   * checkpoint. The compaction is an exclusive job (`compact-job.ts`). A
+   * second call waits for the first. A call while a turn runs waits for the
+   * next loop-top safe point of that turn (or the turn end). Only
+   * {@link abortCompact} aborts it: `opts.signal` is ignored.
    */
-  async compact(
-    opts?: import("../agent/context-compact.ts").CompactRequestOpts,
-  ): Promise<import("../agent/context-compact.ts").CompactStats> {
+  compact(opts?: CompactRequestOpts): Promise<CompactStats> {
+    return this.compactJob.request(opts)
+  }
+
+  /** True while a compaction runs or waits (see {@link compact}). */
+  get compacting(): boolean {
+    return this.compactJob.compacting
+  }
+
+  /**
+   * Abort the running and the waiting compactions, for explicit user input
+   * only (Esc, Ctrl+C). History stays unchanged. True when one was aborted.
+   */
+  readonly abortCompact = (): boolean => this.compactJob.abort()
+
+  /** Resolves when no compaction runs. Never rejects. */
+  readonly whenCompactIdle = (): Promise<void> => this.compactJob.whenIdle()
+
+  /** The body of one compact job, with the job signal (the only abort). */
+  private async runCompactJob(opts: CompactRequestOpts | undefined, signal: AbortSignal) {
     const { compactWithLifecycle } = await import("./lifecycle-compact.ts")
     return compactWithLifecycle({
       messages: this.messages,
@@ -447,6 +472,7 @@ export class AgentCore {
         this.addSessionContext(l),
       ),
       ...compactOptsArgs(opts, this.defaultPluginEvents, this.syntheticText, this.sideband),
+      signal,
       appendNote: (text) => this.sessionPersistence?.appendNote(text),
       appendCompact: (rec) => this.sessionPersistence?.appendCompact?.(rec),
     })
@@ -741,8 +767,12 @@ export class AgentCore {
     this.targetChange.running = true
     // A new run drops the request and the round of the previous run.
     this.wrapUp = opts?.signal ? { signal: opts.signal } : {}
+    // A compact job that runs now ends first: no turn step overlaps it.
+    // Each step runs in the step scope, so a compact awaited inside a step
+    // fails at once (compact-job.ts rule 4).
+    const turn = await this.compactJob.enterTurn()
     try {
-      const result = yield* this.runTurn(userText, opts)
+      const result = yield* this.compactJob.scopeTurn(turn, this.runTurn(userText, opts))
       this.emit({ type: "run_finished", outcome: result.outcome })
       return result
     } catch (err) {
@@ -767,6 +797,7 @@ export class AgentCore {
     } finally {
       this.targetChange.running = false
       this.targetChange.settle(this.messages)
+      this.compactJob.leaveTurn(turn)
       this.runOutputSchema = undefined
       this.runTemp.value = undefined
       this.strict.end()
@@ -894,8 +925,12 @@ export class AgentCore {
     // Nothing here counts rounds or retries toward a limit.
     rounds: for (;;) {
       if (signal?.aborted) this.stopAborted()
-      // A queued plugin compact request (S17, S27). Errors never fail the turn.
-      await drainPendingCompact(ports, (o) => this.compact(o), this.diagnostics, signal)
+      // A queued plugin compact request (S17, S27). Errors never fail the
+      // turn, and the turn signal never reaches it. Then the host requests
+      // that waited for this safe point (compact-job.ts).
+      await this.compactJob.safePoint(() =>
+        drainPendingCompact(ports, (o) => this.compact(o), this.diagnostics),
+      )
       if (signal?.aborted) this.stopAborted()
       this.wrapUp.round = ++rounds
       // A new assistant turn (one model response) begins. `turn` is the
@@ -953,9 +988,11 @@ export class AgentCore {
         }
         if (d.kind === "recover") {
           recoveriesTried.push(d.action)
-          if (!(await recover(this.recoveryHost(), d.action, error))) {
-            // An abort during the recovery (a compact obeys the signal).
-            if (signal?.aborted) this.stopAborted()
+          // A safe point: the exceeded compact runs under the job (C3).
+          const [host, aborts] = [this.recoveryHost(), this.compactJob.aborts]
+          if (!(await this.compactJob.safePoint(() => recover(host, d.action, error)))) {
+            // A turn abort, or a user abort of the recovery compact, stops now.
+            if (signal?.aborted || this.compactJob.aborts !== aborts) this.stopAborted()
             pausedOn = error
             break rounds
           }
@@ -1120,25 +1157,10 @@ export class AgentCore {
       this.checkpointRound(rounds, streaks)
     }
 
-    if (pausedOn) {
-      // Row 11: pause, do not end the session. The host fixes the cause and
-      // starts the next run on the same history.
-      const fields = fatalErrorFields(pausedOn.error) ?? { message: String(pausedOn.error) }
-      this.emit({ type: "error", ...fields, recoverable: false })
-      this.emit({ type: "status", phase: "waiting_for_host", cause: pausedOn.cause })
-      outcome = "waiting"
-    }
-    // S50 resume safety: a settled turn (every outcome but `waiting`) clears
-    // any round checkpoint it, or an earlier resumed process, left behind,
-    // so a stale one is never mistaken for an unfinished turn.
-    if (outcome !== "waiting" && this.checkpoint.round > 0) this.checkpointRound(0)
-    const aborted = Boolean(signal?.aborted)
-    void this.lifecycle.turnEnd?.({
-      ok: !aborted && outcome !== "waiting",
-      ...(aborted ? { aborted: true } : {}),
-      ...(pausedOn ? { error: fatalErrorFields(pausedOn.error)?.message ?? "paused" } : {}),
-    })
-    return { ...lastResponse, outcome, ...(pausedOn ? { error: pausedOn.error } : {}) }
+    // S50 resume safety: a settled turn (not paused) clears any round checkpoint.
+    if (!pausedOn && outcome !== "waiting" && this.checkpoint.round > 0) this.checkpointRound(0)
+    const state = { outcome, pausedOn, lastResponse, aborted: Boolean(signal?.aborted) }
+    return settleTurn((e: AgentEvent) => this.emit(e), lifecycle, state)
   }
 
   /**
