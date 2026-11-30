@@ -17,6 +17,7 @@
  */
 
 import type { TerminalKit } from "../utils/style-slots.ts"
+import type { ManifestBackgroundPolicy } from "./background-policy.ts"
 import type { ArgSpec, ExampleSpec, ManifestCli } from "./cli-contract.ts"
 import type { PluginHost } from "./host-capabilities.ts"
 import type { PluginLogger } from "./logger.ts"
@@ -33,6 +34,9 @@ import type { HostPolicySnapshot, StartupProfile } from "./startup-profile.ts"
 // from "@minimal-agent/core/plugin-api/types/plugin"` without reaching into the
 // host's diagnostic bus.
 export type { PluginLogger } from "./logger.ts"
+
+// Re-export for plugin authors: the type of `trigger.tool.background`.
+export type { ManifestBackgroundPolicy } from "./background-policy.ts"
 
 // Re-export for hook authors: the item type of `additionalContext` in a
 // `chain` hook result (`string` or `{ text, position }`).
@@ -2182,6 +2186,15 @@ export type ManifestTrigger =
          * {@link ToolConcurrencySafe} to decide for each call from its input.
          */
         concurrencySafe?: boolean
+        /**
+         * The background policy defaults of this tool. The manifest takes
+         * `true` (the same as `{ "promotable": true }`) or an object. The
+         * parsed manifest holds the object form. Absent: the tool is not
+         * promotable, and the user config cannot make it promotable. A
+         * handler with `interactive: true` cannot be promotable. See
+         * {@link ManifestBackgroundPolicy}.
+         */
+        background?: ManifestBackgroundPolicy
         aliases?: string[]
       }
     }

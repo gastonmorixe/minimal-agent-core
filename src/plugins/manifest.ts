@@ -18,6 +18,7 @@ import { processDiagnostics } from "../diagnostics/hub.ts"
 import { emitTyped } from "../diagnostics/typed.ts"
 
 import { type CapabilityToken, isCapabilityToken, KNOWN_CAPABILITIES } from "./host/capabilities.ts"
+import { parseManifestBackground } from "./manifest-background.ts"
 import { type CliWarn, parseCli } from "./manifest-cli.ts"
 import { parseErrorRenderers } from "./manifest-error-renderer.ts"
 import {
@@ -321,7 +322,7 @@ export function parseManifest(
   const tools: ManifestHandler[] = []
   const toolsRaw = (h.tools ?? []) as unknown[]
   for (let i = 0; i < toolsRaw.length; i++) {
-    tools.push(parseHandler(toolsRaw[i], i, manifestPath, seenHandlerIds))
+    tools.push(parseHandler(toolsRaw[i], i, manifestPath, seenHandlerIds, warn))
   }
 
   const seenModeIds = new Set<string>()
@@ -887,6 +888,7 @@ function parseHandler(
   index: number,
   manifestPath: string,
   seenIds: Set<string>,
+  warn: CliWarn,
 ): ManifestHandler {
   const at = `headless.tools[${index}]`
   const err = (msg: string) => {
@@ -905,7 +907,11 @@ function parseHandler(
     err("interactive must be a boolean")
   }
 
-  const trigger = parseTrigger(obj.trigger, at, manifestPath)
+  const trigger = parseTrigger(obj.trigger, at, manifestPath, warn)
+  // An interactive tool waits for the user, so it cannot leave the turn.
+  if (obj.interactive === true && trigger.type === "tool" && trigger.tool.background?.promotable) {
+    err("trigger.tool.background.promotable cannot be true for an interactive tool")
+  }
   const handler = parseHandlerEntry(obj.handler, at, manifestPath)
 
   // Tool presentation (icon, color, headerKey) is not a tool field since
@@ -929,8 +935,13 @@ function parseHandler(
   }
 }
 
-function parseTrigger(raw: unknown, at: string, manifestPath: string): ManifestTrigger {
-  const err = (msg: string) => {
+function parseTrigger(
+  raw: unknown,
+  at: string,
+  manifestPath: string,
+  warn: CliWarn,
+): ManifestTrigger {
+  const err = (msg: string): never => {
     throw new ManifestError(`${at}.trigger: ${msg}`, manifestPath)
   }
 
@@ -974,6 +985,10 @@ function parseTrigger(raw: unknown, at: string, manifestPath: string): ManifestT
 
     // `concurrencySafe`: optional opt-in (default false, a serial call).
     const flags = optionalTrueFlags(tool, ["mayReturnBinary", "concurrencySafe"], "tool.", err)
+    // `background`: optional promotion policy (see manifest-background.ts).
+    const background = parseManifestBackground(tool.background, "tool.background", err, (m, a) =>
+      warn(`${at}.trigger: ${m}`, a),
+    )
 
     return {
       type: "tool",
@@ -986,6 +1001,7 @@ function parseTrigger(raw: unknown, at: string, manifestPath: string): ManifestT
           ? { reason: tool.reason }
           : {}),
         ...flags,
+        ...(background ? { background } : {}),
         ...(aliases ? { aliases } : {}),
       },
     }

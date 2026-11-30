@@ -123,6 +123,7 @@
     "./plugin-api/types/cli-contract",
     "./plugin-api/types/sideband",
     "./plugin-api/types/tool-result-chain",
+    "./plugin-api/types/background-policy",
     "./plugin-api/net/types",
     "./plugin-api/llm/capabilities",
     "./plugin-api/llm/errors",

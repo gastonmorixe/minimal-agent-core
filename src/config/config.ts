@@ -35,12 +35,14 @@ import { join } from "node:path"
 
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
+import type { UserBackgroundConfig } from "../../plugin-api/src/types/background-policy.ts"
 import { Severity } from "../bus/diagnostic-bus.ts"
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import { emitTyped } from "../diagnostics/typed.ts"
 import type { PluginPromptsConfigValue } from "../plugins/plugin-prompt-resolution.ts"
 import { parseJsonc } from "../utils/jsonc.ts"
 
+import { parseUserBackgroundConfig } from "./background-config.ts"
 import { normalizeMaxConcurrentToolCalls } from "./concurrency-cap.ts"
 import { SYSTEM_PROMPT_OVERRIDE_KEY_SPECS } from "./system-prompt-override-keys.ts"
 
@@ -183,6 +185,15 @@ export interface UserConfig {
    * {@link resolveMaxConcurrentToolCalls}.
    */
   maxConcurrentToolCalls?: number
+  /**
+   * The background promotion policy: the global auto-promote switch, the
+   * per-tool overrides (`tools.<T>`, keyed by the canonical tool name or an
+   * alias) and the job-result delivery budget. A user value wins over the
+   * manifest default, and the core caps win over both. Read by
+   * `parseUserBackgroundConfig` (lenient: a bad value is dropped with a
+   * warning). Resolved by `resolveBackgroundPolicy`.
+   */
+  background?: UserBackgroundConfig
   /**
    * The `plugins` section of the config file. It holds two different
    * things, and they share one namespace:
@@ -338,6 +349,13 @@ export function loadUserConfig(diagnostics: Diagnostics = processDiagnostics()):
   }
   const maxConcurrentToolCalls = normalizeMaxConcurrentToolCalls(obj.maxConcurrentToolCalls)
   if (maxConcurrentToolCalls !== undefined) out.maxConcurrentToolCalls = maxConcurrentToolCalls
+  const background = parseUserBackgroundConfig(obj.background, (msg) =>
+    emitTyped(diagnostics, Severity.Warning, "config.background", `${path}: ${msg}`, {
+      path,
+      detail: msg,
+    }),
+  )
+  if (background !== undefined) out.background = background
   // Terminal-only keys (spinner, formatter, formatterArgs, header, autoAsk,
   // skipQuota, nerdGlyphCells, scrollback) are read by the CLI
   // (minimal-agent-cli src/config/terminal-config.ts). `statusBar` is read by
