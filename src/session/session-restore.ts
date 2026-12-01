@@ -303,6 +303,7 @@ function foldRecordsInternal(
       case "target_switch":
       case "attach":
       case "detach":
+      case "job_settled":
         continue
       case "compact": {
         if (opts.collectCompactBoundaries) {

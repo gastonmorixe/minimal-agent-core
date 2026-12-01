@@ -74,7 +74,13 @@ function setup(opts: { adopter?: CallAdopter; lifecycle?: LifecyclePort } = {}) 
     } as never,
   })
   const store = {
-    appendToolResult: (r: ToolResultBlock) => records.push(`store:${r.tool_use_id}`),
+    appendToolResult: (
+      r: ToolResultBlock,
+      _now?: unknown,
+      _raw?: unknown,
+      _rec?: unknown,
+      p?: { jobId: string; trigger: string },
+    ) => records.push(`store:${r.tool_use_id}${p ? `:${p.jobId}:${p.trigger}` : ""}`),
   } as unknown as SessionStore
   const ctx = (control: CallControl, run: RunFn): ToolRoundContext => ({
     loader: null,
@@ -152,9 +158,9 @@ describe("tool round: promote", () => {
     expect(log).toEqual(["promoted:policy", "adopt:t2:policy"])
     const block = await round
     expect(block.content).toBe("moved t2 to j1")
-    // Persisted at promote by core as ONE record with its mark, never again
-    // by the round's store.
-    expect(s.records).toEqual(["handle:t2:j1:policy"])
+    // Persisted by the round's store after the post-run steps (review m2),
+    // as ONE record with its mark, never a second time.
+    expect(s.records).toEqual(["store:t2:j1:policy"])
     expect(control.handle?.content).toBe("moved t2 to j1")
     r.finish("late")
   })

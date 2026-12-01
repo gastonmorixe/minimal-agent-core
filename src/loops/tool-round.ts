@@ -330,6 +330,14 @@ export async function executeToolRound(
   const { signal, sidebandApi: sb = NO_SIDEBAND } = ctx
   // The per-call control (design 7.1): the promote race after admission.
   const control = callControlOf(signal)
+  // Review 1b1 m6: a promoted call skips the call-order wait before its mode
+  // stamp, and its slot is free from the promote on, so a later serial call
+  // (a Mode switch) can run before the stamp. Read the stamp facts when the
+  // promote request comes: the call still holds its place then.
+  let stampAtPromote: ReturnType<NonNullable<typeof ctx.modeManager>["activeStampFacts"]> = null
+  void control?.promoted.then(() => {
+    stampAtPromote = ctx.modeManager?.activeStampFacts() ?? null
+  })
   const view = ctx.toolView ?? null
   /** The tool block with the input the round runs with at this moment. */
   const viewTool = (): ToolUseBlock => ({ ...tool, input: execInput })
@@ -1164,7 +1172,9 @@ export async function executeToolRound(
   // No-ops when the gates were already called.
   await admit(null)
   await ran()
-  await inCallOrder()
+  // A promoted call persists its handle before the call-order wait (review
+  // m2): every earlier serial call (a Mode switch) is delivered before it ran.
+  if (!control?.adopted) await inCallOrder()
 
   // Active-mode stamp on EVERY tool_result. Continuously surfaces
   // the current mode to the model so reasoning inertia from
@@ -1185,7 +1195,9 @@ export async function executeToolRound(
   // The stamp is a core annotation added BEFORE the stamp phase (SPEC
   // D5, T4): a stamp stage can read it but not change it. The id, the
   // time (one clock read) and the text come from one value (L1).
-  const stampFacts = ctx.modeManager?.activeStampFacts() ?? null
+  const stampFacts = control?.adopted
+    ? stampAtPromote
+    : (ctx.modeManager?.activeStampFacts() ?? null)
   if (stampFacts) {
     o = appendAnnotations(o, modeActiveAnnotation(stampFacts.text, stampFacts.id, stampFacts.since))
   }
@@ -1237,17 +1249,21 @@ export async function executeToolRound(
     rec = undefined
   }
   // Persist the result. New records carry no presentation fields (spec
-  // S29): a host replay derives its own view from the stored record. A
-  // promoted call has its handle record from the promote (design 7.1).
-  if (!control?.adopted) {
-    ctx.store?.appendToolResult(
-      resultBlock,
-      undefined,
-      blobWrite
-        ? { path: blobWrite.path, bytes: blobWrite.bytes, sha256: blobWrite.sha256 }
-        : undefined,
-      rec,
-    )
+  // S29): a host replay derives its own view from the stored record.
+  const raw = blobWrite
+    ? { path: blobWrite.path, bytes: blobWrite.bytes, sha256: blobWrite.sha256 }
+    : undefined
+  if (control?.adopted) {
+    // The handle after the post-run steps, as ONE record with its `promoted`
+    // mark (design 7.1, review m2). Then the call-order wait.
+    control.commit(resultBlock, (promoted) => {
+      if (!ctx.store) return false
+      ctx.store.appendToolResult(resultBlock, undefined, raw, rec, promoted)
+      return true
+    })
+    await inCallOrder()
+  } else {
+    ctx.store?.appendToolResult(resultBlock, undefined, raw, rec)
   }
   return resultBlock
 }

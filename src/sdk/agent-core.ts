@@ -24,6 +24,7 @@ import {
 import { appendRoundTurnContent } from "../agent/turn-content.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
+import { bindCoreBackground, CoreBackground } from "../background/core-background.ts"
 import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
 import type { StatusPort } from "../bus/status-port.ts"
 import { type CacheTtl, DEFAULT_CACHE_TTL } from "../cache/cache-ttl.ts"
@@ -119,7 +120,6 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
-import { bindCallRegistry, CallRegistry } from "./tool-call-control.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { enforceToolPairing } from "./tool-pairing.ts"
 import { settleTurn } from "./turn-settle.ts"
@@ -232,8 +232,13 @@ export class AgentCore {
   private readonly sessionFacts: AgentCoreConfig["sessionFacts"]
   /** The pairing check of each request (design 7.2): throw in core tests and debug, else warn. */
   private readonly pairingMode = toolPairingMode()
+  /**
+   * The background wiring of this session (design 7.4, 7.5). Private (review
+   * 1b1 M6): the host boot and tests use the seam `coreBackgroundOf`.
+   */
+  private readonly background = bindCoreBackground(this, new CoreBackground((e) => this.emit(e)))
   /** The per-call controls of the batch and the handles of promoted calls (design 7.1, 7.8). */
-  private readonly calls = new CallRegistry()
+  private readonly calls = this.background.calls
   /** What a change of the live target does (version, wait wake, listeners, thinking). */
   private readonly targetChange = new TargetChange({
     persist: (entry) => this.sessionPersistence?.appendTargetSwitch?.(entry),
@@ -287,7 +292,6 @@ export class AgentCore {
     this.cacheTtl = config.cacheTtl ?? DEFAULT_CACHE_TTL
     this.cacheSend = createCacheSendState(config)
     this.systemPromptOverrides = config.systemPromptOverrides
-    bindCallRegistry(this, this.calls)
     if (config.initialMessages && config.initialMessages.length > 0) {
       for (const m of config.initialMessages) this.messages.push(m)
     }
@@ -576,6 +580,18 @@ export class AgentCore {
   promoteToolCall(callId: string, req?: Partial<Bg.PromoteRequest>): Promise<Bg.PromoteOutcome> {
     return this.calls.promote(callId, req)
   }
+
+  /** The jobs client of the background provider. Undefined with no provider (design 7.3). */
+  readonly jobs = (): Bg.JobsClient | undefined => this.background.jobs()
+
+  /**
+   * True when settled job results wait for delivery (design 7.5 step 5).
+   * Hosts call it once after they subscribe.
+   *
+   * TODO(bg-promote part 2): false while a run is active, and the drain
+   * into user messages (`job_pending`, `run(undefined)`).
+   */
+  readonly hasPendingJobResults = (): boolean => this.background.ledger()?.hasPending() === true
 
   /** What the retry and recovery steps need from this core. */
   private recoveryHost(): RecoveryHost {

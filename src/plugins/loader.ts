@@ -44,6 +44,12 @@ import { Hooks } from "./hooks/hooks.ts"
 import type { PluginHost } from "./host/capabilities.ts"
 import { buildPluginHost, type LoaderHostOptions } from "./host/factory.ts"
 import { decodeWire } from "./loader/attachment-wire.ts"
+import {
+  type ArmTimer,
+  collectBackgroundProvider,
+  LoaderBackground,
+  linkDispatchAbort,
+} from "./loader/background-provider.ts"
 import { findToolCollision } from "./loader/collisions.ts"
 import type { CommandDispatchOptions } from "./loader/commands.ts"
 import { createDiagnosticsRelay, type DiagnosticsRelay } from "./loader/diagnostics-relay.ts"
@@ -293,6 +299,13 @@ export interface PluginLoaderOptions extends ErrorRendererOptions, CountdownOpti
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000
 const DEFAULT_FRAGMENT_ORDER = 100
 
+/** The plugin handler timeout: an unref'd timer. Returns the clear function. */
+const armDispatchTimer: ArmTimer = (fn, ms) => {
+  const t = setTimeout(fn, ms)
+  t.unref?.()
+  return () => clearTimeout(t)
+}
+
 /** Loaded plugin collection with dispatch, commands, and host capabilities. */
 export class PluginLoader {
   private readonly plugins: LoadedPlugin[]
@@ -304,6 +317,8 @@ export class PluginLoader {
   private toolText: readonly ToolTextProvider[] = []
   /** Tool-result chain and sideband registry (spec v6.1 D1). Set once in `load()`. */
   private chainBoot = trc.emptyChainBoot()
+  /** The background provider, `ctx.jobs` and the tool facts (design 7.4). */
+  readonly background = new LoaderBackground((name) => this.toolHandler(name))
   private readonly toolIndex: Map<string, ResolvedHandler>
   /** Alias → canonical tool-name map, never advertised to the model. */
   private readonly aliasIndex: Map<string, string>
@@ -873,6 +888,8 @@ export class PluginLoader {
     loader.synthetic = text.synthetic
     loader.toolText = text.toolText
     loader.chainBoot = chainBoot
+    // The one background port provider of the session (design 7.4).
+    loader.background.provider = await collectBackgroundProvider(finalPlugins, logger)
     loader.contractCheckResult = contractCheck ?? CONTRACT_CHECK_PASSED
     loader.baseRelease = promptBoot.registerBootHolder(boot)
     return loader
@@ -1373,23 +1390,10 @@ export class PluginLoader {
         : { kind: "rendered", ansi: "" }
     }
 
+    // The caller signal and the dispatch timeout both abort `ctx.abort`
+    // (regression #mpdXX). The timeout pauses at a promote (review 1b1 m2).
     const ctrl = new AbortController()
-    setTimeout(() => ctrl.abort(), this.timeoutMs).unref?.()
-
-    // Compose the caller's signal with the internal timeout controller.
-    // Either source firing aborts ctx.abort. The listener is `once` and
-    // attached only when the caller actually supplied a signal.
-    let externalAbortListener: (() => void) | undefined
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        ctrl.abort()
-      } else {
-        externalAbortListener = () => ctrl.abort()
-        externalSignal.addEventListener("abort", externalAbortListener, {
-          once: true,
-        })
-      }
-    }
+    const unlink = linkDispatchAbort(ctrl, this.timeoutMs, externalSignal, armDispatchTimer)
 
     const pluginId = findPluginIdFor(this.plugins, handler)
     const packageDir = findPackageDirFor(this.plugins, handler)
@@ -1424,6 +1428,7 @@ export class PluginLoader {
           .catch(() => ({ payload, halted: false as const, additionalContext: [] })),
     }
     withRunFact(ctx, this.hostOptions?.runMode) // ctx.run: the event and hook rule, lazy
+    Object.assign(ctx, this.background.ctxFields(identity.agent?.sessionId, externalSignal)) // ctx.jobs
 
     try {
       return decodeWire(await handler.invoke(ctx), this.relay, pluginId, trigger.name)
@@ -1439,12 +1444,8 @@ export class PluginLoader {
       // Inline handler: emit empty render and let the caller fall back to raw.
       return { kind: "rendered", ansi: "" }
     } finally {
-      // Drop our listener on the caller's signal so we don't pin a long-lived
-      // turn AbortController via a still-attached listener after the handler
-      // has returned. The internal timeout timer is `.unref()`-d already.
-      if (externalSignal && externalAbortListener) {
-        externalSignal.removeEventListener("abort", externalAbortListener)
-      }
+      // Drop our listener on the caller's signal (the timer is unref'd).
+      unlink()
     }
   }
 

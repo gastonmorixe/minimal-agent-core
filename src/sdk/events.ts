@@ -22,6 +22,7 @@
  * @module sdk/events
  */
 
+import type { JobEndStatus, PromoteTrigger } from "../../plugin-api/src/types/background.ts"
 import type { TurnNotice } from "../agent/turn-notice.ts"
 import type { StatusFields } from "../bus/status-port.ts"
 import type { StopReason } from "../llm/canonical-events.ts"
@@ -421,6 +422,111 @@ export interface AskUserEvent {
   options: AskUserOption[]
 }
 
+// ---------------------------------------------------------------------------
+// Background jobs (background promotion design 7.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * A running tool call moved to the background. The job service took it as
+ * job `jobId`. The `tool_result` event of the call (the handle) follows, with
+ * the annotation `promoted { jobId, trigger }`. A host renders the promote
+ * from that result. Emitted only when a background provider is loaded.
+ */
+export interface ToolCallPromotedEvent {
+  type: "tool_call_promoted"
+  /** The `tool_use` id (the same id as `item_started` and `tool_result`). */
+  id: string
+  /** The tool name. */
+  tool: string
+  /** The job that owns the call now, for example `j7`. */
+  jobId: string
+  /** Who asked for the promote. */
+  trigger: PromoteTrigger
+}
+
+/**
+ * A job ended and core accepted its result. The result waits in the core
+ * job-result queue until a run delivers it (`job_delivered`). It can fire
+ * outside a run (an idle session).
+ */
+export interface JobSettledEvent {
+  type: "job_settled"
+  jobId: string
+  /** The `tool_use` id of the promoted call. Absent for a job with no tool call. */
+  callId?: string
+  tool: string
+  /** For host rendering, for example `npm test`. */
+  title: string
+  status: JobEndStatus
+  /** The exit code, when the job has one. */
+  exitCode?: number
+  /** From the start of the call to the settle, in ms. */
+  durationMs: number
+}
+
+/**
+ * Job results wait and no run is active. The host must start a run with no
+ * text (`run(undefined)`), which delivers them. Not emitted while a delivery
+ * hold is set. Derived: it has no session record.
+ */
+export interface JobPendingEvent {
+  type: "job_pending"
+  /** The job ids that wait, in delivery order. */
+  jobIds: string[]
+}
+
+/** One job result in a {@link JobDeliveredEvent}. */
+export interface JobDeliveredItem {
+  jobId: string
+  /** Absent for a job with no tool call. */
+  callId?: string
+  tool: string
+  title: string
+  status: JobEndStatus
+  exitCode?: number
+  durationMs: number
+  /** The exact text that the model gets for this job (the job-result block). */
+  text: string
+  /** True when core cut the result to fit the context (the full result stays in `JobOutput`). */
+  fitted: boolean
+}
+
+/**
+ * Core put job results into the next user message of the run. The message
+ * is on disk. A host renders a job line for each item, not a user prompt
+ * echo. A run that only delivers job results starts with this event.
+ */
+export interface JobDeliveredEvent {
+  type: "job_delivered"
+  /** In delivery order. */
+  items: JobDeliveredItem[]
+}
+
+/**
+ * The count of job results that wait under a delivery hold changed (the
+ * user stopped a run with Esc). Zero when the hold ends.
+ */
+export interface JobHoldEvent {
+  type: "job_hold"
+  /** The count of held job results. */
+  held: number
+}
+
+/**
+ * A headless run waits for promoted jobs before it ends. Emitted when the
+ * wait starts and then every 60 s, each with a fresh `ts`, so a supervisor
+ * sees that the run is alive.
+ */
+export interface JobWaitEvent {
+  type: "job_wait"
+  /** The job ids that still run. */
+  running: string[]
+  /** Ms since the wait started. */
+  waitedMs: number
+  /** Epoch ms of this event. */
+  ts: number
+}
+
 /**
  * The discriminated union of every structured agent event. Narrow on the
  * `type` field:
@@ -455,6 +561,12 @@ export type AgentEvent =
   | ToolOutputEvent
   | QuotaEvent
   | RunFinishedEvent
+  | ToolCallPromotedEvent
+  | JobSettledEvent
+  | JobPendingEvent
+  | JobDeliveredEvent
+  | JobHoldEvent
+  | JobWaitEvent
 
 /** Every `AgentEvent["type"]` tag, for exhaustiveness checks and routing. */
 export type AgentEventType = AgentEvent["type"]
@@ -478,8 +590,23 @@ export const LEGACY_EVENT_KINDS: readonly AgentEventType[] = [
 ]
 
 /**
+ * The background job kinds (design 7.7). Core emits them only when a
+ * background provider is loaded, so a session with no provider sees none.
+ * The stream-json route passes them. The json route does not.
+ */
+export const BACKGROUND_EVENT_KINDS: readonly AgentEventType[] = [
+  "tool_call_promoted",
+  "job_settled",
+  "job_pending",
+  "job_delivered",
+  "job_hold",
+  "job_wait",
+]
+
+/**
  * The kinds the stream-json route (`--output-format stream-json`) passes.
- * It is the legacy nine plus the closing `run_finished` line. When the host
+ * It is the legacy nine plus the closing `run_finished` line and the
+ * background job kinds ({@link BACKGROUND_EVENT_KINDS}). When the host
  * knows the session info, the first line is a {@link SessionStartedLine}
  * (not an event kind, so it is not in this list). Each stream-json line also
  * carries a {@link StreamJsonEnvelope} (`sessionId`, `seq`, `ts`). The json
@@ -494,6 +621,7 @@ export const LEGACY_EVENT_KINDS: readonly AgentEventType[] = [
 export const STREAM_JSON_EVENT_KINDS: readonly AgentEventType[] = [
   ...LEGACY_EVENT_KINDS,
   "run_finished",
+  ...BACKGROUND_EVENT_KINDS,
 ]
 
 /**
@@ -523,6 +651,7 @@ export const ALL_EVENT_KINDS: readonly AgentEventType[] = [
   "retry-boundary",
   "quota",
   "run_finished",
+  ...BACKGROUND_EVENT_KINDS,
 ]
 
 // ---------------------------------------------------------------------------

@@ -215,6 +215,8 @@ export const HOST_CORE_MODULES: Readonly<Record<string, HostCoreModuleLoader>> =
     require("../../../plugin-api/src/types/background-policy.ts"),
   "@minimal-agent/core/plugin-api/types/background": () =>
     require("../../../plugin-api/src/types/background.ts"),
+  "@minimal-agent/core/plugin-api/types/tool-result": () =>
+    require("../../../plugin-api/src/types/tool-result.ts"),
   "@minimal-agent/core/plugin-api/net/types": () => require("../../../plugin-api/src/net/types.ts"),
   "@minimal-agent/core/plugin-api/llm/capabilities": () =>
     require("../../../plugin-api/src/llm/capabilities.ts"),

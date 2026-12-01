@@ -658,6 +658,10 @@ describe("SDK port boundaries scanner", () => {
     // `promoted` mark of a handle record) and agent-core-round.ts
     // (agent/synthetic-text, `closeOpenToolCalls` moved out of agent-core.ts
     // for max-lines). No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(158)
+    // +2 (phase 1b part 1, background port): events.ts (plugin-api
+    // types/background, the job event fields) and tool-call-control.ts
+    // (./events.ts, the `tool_call_promoted` event). No forbidden boundary
+    // is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(160)
   })
 })

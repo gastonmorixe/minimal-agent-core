@@ -173,6 +173,16 @@ export const CHANNELS = [
     permission: "hooks:compact.didRun",
   },
   /**
+   * Emitted when core accepted the result of a background job (background
+   * promotion design 7.9), at the end of the completion pipeline. Payload
+   * `{jobId, callId?, tool, status}`. Observation only.
+   */
+  {
+    name: "job.didSettle",
+    shape: "broadcast-async",
+    permission: "hooks:job.didSettle",
+  },
+  /**
    * Emitted when the sticky Bash cwd changes (bare `cd` interception). Payload
    * `{from, to}`. CwdChanged analogue.
    */

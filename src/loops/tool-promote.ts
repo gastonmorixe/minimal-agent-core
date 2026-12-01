@@ -57,7 +57,8 @@ export async function raceRun<T>(
   shape: RunShape<T>,
   input: Record<string, unknown>,
 ): Promise<T> {
-  const r = await raceWithPromote(control, run, shape.final, input)
+  // Core's round persists the handle after its post-run steps (review m2).
+  const r = await raceWithPromote(control, run, shape.final, input, { deferPersist: true })
   if (r.kind === "done") return r.value
   const c = r.handle.content
   const text = typeof c === "string" ? c : c.map((b) => (b.type === "text" ? b.text : "")).join("")

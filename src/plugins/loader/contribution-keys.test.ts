@@ -73,6 +73,7 @@ const FRAGMENTS: Record<ContributionKey, Record<string, unknown>> = {
   turnAttachments: { turnAttachments: [{ id: "ta", handler: HANDLER }] },
   ui: { ui: {} },
   systemPromptBase: { systemPromptBase: { id: "spb", entry: "./h.ts" } },
+  backgroundPort: { headless: { backgroundPort: HANDLER } },
 }
 
 function base(id: string): Record<string, unknown> {

@@ -150,6 +150,7 @@ const FLAT_MANIFEST_KEYS: readonly string[] = [
   "commands",
   "hostModes",
   "setup",
+  "backgroundPort",
   "replayRenderers",
   "turnAttachments",
   "liveAreaSlots",
@@ -388,6 +389,14 @@ export function parseManifest(
     }
   }
 
+  // Optional `backgroundPort` provider (background promotion design 7.4).
+  // Module-only: core calls its export in-process once per session.
+  let backgroundPort: ManifestHandlerEntry | undefined
+  if (h.backgroundPort != null) {
+    backgroundPort = parseHandlerEntry(h.backgroundPort, "headless.backgroundPort", manifestPath)
+    if (backgroundPort.type !== "module") err("backgroundPort must be type 'module'")
+  }
+
   // No "at least one contribution" gate here. PROMPT.md is implicit:
   // looked up by the loader on disk, and the manifest doesn't get to
   // see the filesystem. If a manifest declares zero contribution fields
@@ -401,6 +410,7 @@ export function parseManifest(
     description: obj.description as string,
     prompt: typeof obj.prompt === "string" ? obj.prompt : undefined,
     setup,
+    ...(backgroundPort ? { backgroundPort } : {}),
     promptFragments,
     tools,
     modes,

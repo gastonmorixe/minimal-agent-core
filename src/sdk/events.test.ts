@@ -157,6 +157,18 @@ describe("AgentEvent exhaustiveness", () => {
         return e.type
       case "run_finished":
         return e.type
+      case "tool_call_promoted":
+        return e.type
+      case "job_settled":
+        return e.type
+      case "job_pending":
+        return e.type
+      case "job_delivered":
+        return e.type
+      case "job_hold":
+        return e.type
+      case "job_wait":
+        return e.type
       default: {
         const _never: never = e
         return _never
@@ -207,6 +219,33 @@ describe("AgentEvent exhaustiveness", () => {
       },
       { type: "quota", provider: "test-provider", used: 1, limit: 10 },
       { type: "run_finished", outcome: "completed" },
+      { type: "tool_call_promoted", id: "c1", tool: "Grep", jobId: "j1", trigger: "user" },
+      {
+        type: "job_settled",
+        jobId: "j1",
+        callId: "c1",
+        tool: "Grep",
+        title: "Grep x",
+        status: "done",
+        durationMs: 5,
+      },
+      { type: "job_pending", jobIds: ["j1"] },
+      {
+        type: "job_delivered",
+        items: [
+          {
+            jobId: "j1",
+            tool: "Grep",
+            title: "Grep x",
+            status: "done",
+            durationMs: 5,
+            text: "t",
+            fitted: false,
+          },
+        ],
+      },
+      { type: "job_hold", held: 0 },
+      { type: "job_wait", running: ["j1"], waitedMs: 0, ts: 1 },
     ]
     for (const s of samples) expect(tag(s)).toBe(s.type)
   })

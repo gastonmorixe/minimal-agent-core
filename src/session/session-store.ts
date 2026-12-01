@@ -38,7 +38,7 @@ import {
 import { hostname as osHostname } from "node:os"
 import { join } from "node:path"
 
-import type { ToolPromotion } from "../../plugin-api/src/types/background.ts"
+import type { JobEndStatus, ToolPromotion } from "../../plugin-api/src/types/background.ts"
 import type { CompactMeta } from "../../plugin-api/src/types/compaction.ts"
 import type { PersistedToolOutcome } from "../../plugin-api/src/types/tool-outcome-record.ts"
 import { resolveSessionsDir } from "../agent/agent-paths.ts"
@@ -370,6 +370,36 @@ export interface DetachRecord {
   exitCode?: number
 }
 
+/**
+ * A background job ended and core accepted its result (background promotion
+ * design 7.6, 7.7). It is the durable pending entry: on resume, pending is
+ * settled minus delivered. The post-pipeline body is in the core-owned file
+ * `bodyRef` (under `<sid>.jobresults/`, outside the blob LRU), written before
+ * this record. Never sent to a provider.
+ */
+export interface JobSettledRecord {
+  kind: "job_settled"
+  ts: string
+  jobId: string
+  /** The promoted call. Absent for a job with no tool call. */
+  callId?: string
+  tool: string
+  title: string
+  status: JobEndStatus
+  exitCode?: number
+  durationMs: number
+  /** The body file, relative to the sessions dir (`<sid>.jobresults/<seq>.json`). */
+  bodyRef: string
+  /** UTF-8 bytes of the clamped body text. A resume reads the count from the body file. */
+  bytes: number
+  /** Epoch ms of the settle (the job end), for the delivery order. */
+  settledAt: number
+  /** The core settle sequence of this session, for the delivery order. */
+  seq: number
+  /** Epoch ms when core accepted the result. */
+  at: number
+}
+
 export type SessionRecord =
   | MetaRecord
   | UserRecord
@@ -383,6 +413,7 @@ export type SessionRecord =
   | TargetSwitchRecord
   | AttachRecord
   | DetachRecord
+  | JobSettledRecord
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -1306,6 +1337,15 @@ export class SessionStore {
     this.hasConversation = true
   }
 
+  /**
+   * Append one `job_settled` record (background promotion design 7.6). The
+   * caller wrote the body file first. Metadata: restore never folds it into
+   * model history.
+   */
+  appendJobSettled(rec: Omit<JobSettledRecord, "kind" | "ts">, now: Date = new Date()): void {
+    this.write({ kind: "job_settled", ts: now.toISOString(), ...rec })
+  }
+
   /** Free-form annotation (mode change, error, manual marker). */
   appendNote(text: string, now: Date = new Date()): void {
     this.write({ kind: "note", ts: now.toISOString(), text })
@@ -1491,9 +1531,9 @@ export class SessionStore {
       // best-effort directory scan
     }
 
-    // 4) `<sid>.blobs/` and `<sid>.files/` directories (lazy-created;
+    // 4) `<sid>.blobs/`, `<sid>.files/` and `<sid>.jobresults/` directories (lazy-created;
     // usually absent here).
-    for (const sub of ["blobs", "files"]) {
+    for (const sub of ["blobs", "files", "jobresults"]) {
       try {
         rmSync(join(this.dir, `${this.sid}.${sub}`), { recursive: true, force: true })
       } catch {

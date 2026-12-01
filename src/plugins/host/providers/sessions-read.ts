@@ -419,6 +419,7 @@ export function recordBodyParts(r: SessionRecord, sb: SidebandReader = NO_SIDEBA
     case "target_switch":
     case "attach":
     case "detach":
+    case "job_settled":
       return []
     default:
       return [{ kind: "raw", text: JSON.stringify(r satisfies never), toolName: null }]

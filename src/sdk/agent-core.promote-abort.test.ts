@@ -2,7 +2,7 @@
  * The abort-after-promote contract (background promotion design 7.8) and
  * the crash case, through the production build (`buildTestCore`) with a
  * plugin tool `Look` (concurrency-safe), a real session store, and a fake
- * adopter injected through the internal seam.
+ * background provider attached through the real path.
  *
  * - Promote call 1, abort while call 2 runs, start the next run: history
  *   has the handle for call 1 and the aborted result for call 2.
@@ -35,11 +35,11 @@ import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
 import type { PluginLoader } from "../plugins/loader.ts"
 import { lastTurnRoundCheckpoint, loadSession } from "../session/session-restore.ts"
 import { SessionStore, sessionFilePath } from "../session/session-store.ts"
+import { attachFakeBackground, fakeBackground } from "../test-utils/fake-background.ts"
 import { buildTestCore } from "../test-utils/test-core.ts"
 import { until } from "../test-utils/until.ts"
 
 import type { AgentCore } from "./agent-core.ts"
-import { type CallAdopter, installCallAdopter } from "./tool-call-control.ts"
 import { findToolPairingViolations } from "./tool-pairing.ts"
 
 const AUTH: AuthResult = { type: "api-key", token: "test-token" }
@@ -102,22 +102,6 @@ function modelPort(script: ToolUseBlock[][]) {
     ) as StreamedResponse
   }
   return { sendFn, requests }
-}
-
-/** A fake adopter: job ids j1, j2, ... and a fixed handle text. */
-function fakeAdopter(): CallAdopter {
-  let n = 0
-  return {
-    async adopt(req) {
-      n++
-      req.pending.catch(() => {})
-      return {
-        jobId: `j${n}`,
-        logPath: `/tmp/j${n}.log`,
-        handle: { content: `${req.callId} moved to the background as j${n}`, isError: false },
-      }
-    },
-  }
 }
 
 function openStore(sid: string, dir = mkdtempSync(join(tmpdir(), "ma-promote-abort-"))) {
@@ -184,7 +168,7 @@ async function setup(script: ToolUseBlock[][], sid: string, instant?: ReadonlySe
     loader: tools.loader,
     store,
   })
-  installCallAdopter(core, fakeAdopter(), (tool) => tool === "Look")
+  attachFakeBackground(core, fakeBackground(), (tool) => tool === "Look")
   return { core, port, tools, store, dir }
 }
 
@@ -381,5 +365,37 @@ describe("abort after promote (design 7.8)", () => {
     }
     const loaded = loadSession("promote-compact", s.dir).messages
     expect(findToolPairingViolations(loaded)).toEqual([])
+  })
+
+  /** Role and content only: the shape that the model gets. */
+  const strip = (m: Message[]) =>
+    JSON.parse(JSON.stringify(m.map(({ role, content }) => ({ role, content }))))
+
+  it("review 1b1 t2: on the wave path, the resumed history equals the live one", async () => {
+    const s = await setup([[look("a"), look("b")]], "promote-wave-m2")
+    const first = drain(s.core.run("go"))
+    await until(() => running(s.core).length === 2)
+    await s.core.promoteToolCall("a", { trigger: "policy" })
+    s.tools.run("b").end("b done")
+    await first
+    s.tools.run("a").end("late a")
+    const loaded = loadSession("promote-wave-m2", s.dir).messages
+    expect(findToolPairingViolations(loaded)).toEqual([])
+    expect(strip(loaded)).toEqual(strip(s.core.history()))
+    expect(JSON.stringify(loaded)).toContain("a moved to the background as j1")
+  })
+
+  it("review 1b1 t2: on the failed-batch path, the repaired handle equals the one on disk", async () => {
+    const s = await setup([[look("a"), look("b")]], "promote-fail-m2")
+    const first = drain(s.core.run("go"))
+    await until(() => running(s.core).length === 2)
+    await s.core.promoteToolCall("a")
+    s.tools.run("b").fail()
+    await expect(first).rejects.toThrow("boom b")
+    const repaired = s.core.repairOrphanedToolUse()
+    const onDisk = loadSession("promote-fail-m2", s.dir).records.find(
+      (r) => r.kind === "tool_result" && r.tool_use_id === "a",
+    )
+    expect(onDisk).toMatchObject({ content: repaired[0]?.content, promoted: { jobId: "j1" } })
   })
 })

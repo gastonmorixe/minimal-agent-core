@@ -31,6 +31,7 @@ export const CONTRIBUTION_KEYS = [
   "turnAttachments",
   "ui",
   "systemPromptBase",
+  "backgroundPort",
 ] as const
 
 /** One contribution key. */
@@ -57,6 +58,8 @@ function declares(key: ContributionKey, m: ManifestFile, raw: RawContributions):
       return nonEmptyArray(raw[key])
     case "systemPromptBase":
       return raw.systemPromptBase != null
+    case "backgroundPort":
+      return m.backgroundPort !== undefined
     default:
       return nonEmptyArray(m[key])
   }

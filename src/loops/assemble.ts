@@ -53,6 +53,7 @@
  * @module loops/assemble
  */
 
+import type { UserBackgroundConfig } from "../../plugin-api/src/types/background-policy.ts"
 import type { SyntheticTextProvider } from "../../plugin-api/src/types/synthetic-text.ts"
 import type { ToolTextProvider } from "../../plugin-api/src/types/tool-text.ts"
 import type { TurnContentProviderDecl } from "../../plugin-api/src/types/turn-content.ts"
@@ -74,6 +75,7 @@ import {
   type TurnAttachmentContext,
 } from "../agent/turn-attachments.ts"
 import type { AuthResult } from "../auth/auth.ts"
+import { attachBackgroundProvider } from "../background/attach-provider.ts"
 import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
 import type { StatusPort } from "../bus/status-port.ts"
 import type { ThinkingHistoryMode } from "../cache/cache-flags.ts"
@@ -108,7 +110,7 @@ import { type ToolNamePolicy, toolFilterFromNamePolicy } from "../sdk/tool-filte
 import { withInternalOutcome } from "../sdk/tool-outcome-record.ts"
 import { type BlobStore, loadBlobStoreConfig } from "../session/blob-store.ts"
 import type { FileTrackingStore } from "../session/file-tracking-store.ts"
-import { type SessionStore, shortHash } from "../session/session-store.ts"
+import { type SessionRecord, type SessionStore, shortHash } from "../session/session-store.ts"
 import { computeStartupHashes, type StartupHashes } from "../session/startup-hashes.ts"
 import { NO_SIDEBAND } from "../sideband/api.ts"
 import type { ReadonlySidebandRegistry, SidebandApi } from "../sideband/types.ts"
@@ -458,6 +460,17 @@ export interface BuildAgentCoreDeps {
    */
   maxConcurrentToolCalls?: number
   /**
+   * The background promotion facts of the session (design 7.4): the user
+   * `background` config block, and the session records of a resume (the
+   * job-result queue is rebuilt from them). Records omitted: core reads the
+   * session file of `store`. Used only when the loader has a background
+   * provider. With no provider, nothing changes.
+   */
+  background?: {
+    readonly userConfig?: UserBackgroundConfig
+    readonly records?: readonly SessionRecord[]
+  }
+  /**
    * Session id for {@link openAgentCoreSession}. The CLI passes its own
    * session id so the Session and its event log use the same id as the
    * store. When unset, the runtime makes a fresh random UUID.
@@ -707,7 +720,33 @@ export async function buildAgentCore(deps: BuildAgentCoreDeps): Promise<AgentCor
   // The mode texts use the core's one resolver (unless the host passed one).
   deps.modeManager?.bindSyntheticText(core.syntheticText)
   wireModelInfoSourceIfOpted(deps, () => core)
+  // The core keeps the dispose of the provider (the `ctx.jobs` detach and
+  // `provider.dispose()`, review 1b1 M5). A host with no session close
+  // reaches it through the internal background seam.
+  await attachBackgroundOf(core, deps)
   return core
+}
+
+/**
+ * Attach the background provider of the loader to `core` (design 7.4). No
+ * provider: nothing happens. Returns the dispose of the provider (the
+ * `ctx.jobs` detach, then `provider.dispose()`).
+ */
+async function attachBackgroundOf(
+  core: AgentCore,
+  deps: BuildAgentCoreDeps,
+): Promise<(() => void) | undefined> {
+  const loader = deps.loader
+  if (!loader?.background?.provider) return undefined
+  return attachBackgroundProvider(core, {
+    loader,
+    store: deps.store,
+    blobStore: deps.blobStore,
+    ...(deps.background?.userConfig ? { userConfig: deps.background.userConfig } : {}),
+    ...(deps.background?.records ? { records: deps.background.records } : {}),
+    ...(deps.diagnostics !== undefined ? { diagnostics: deps.diagnostics } : {}),
+    ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}),
+  })
 }
 
 /**
@@ -909,6 +948,8 @@ export async function openAgentCoreSession(
 
   // R2: `openSession` options do not carry strict, so set it on the core.
   if (deps.outputStrict !== undefined) session.agentCore().setOutputStrict(deps.outputStrict)
+  const disposeBackground = await attachBackgroundOf(session.agentCore(), deps)
+  if (disposeBackground) session.onClose(disposeBackground)
   deps.modeManager?.bindSyntheticText(session.agentCore().syntheticText)
   wireModelInfoSourceIfOpted(deps, () => session.agentCore())
 

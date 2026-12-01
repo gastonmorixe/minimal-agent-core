@@ -23,7 +23,7 @@ import type { NetworkObserveApi } from "../net/types.ts"
 import type { ProviderSessionInfo } from "../llm/provider-plugin.ts"
 import type { UsagePeriod, UsageReport } from "../utils/usage-report.ts"
 
-import type { ToolPromotion } from "./background.ts"
+import type { JobEndStatus, ToolPromotion } from "./background.ts"
 import type { PluginLogger } from "./logger.ts"
 
 // ---------------------------------------------------------------------------
@@ -473,6 +473,23 @@ export type SessionStoreRecord =
       agentVersion: string
     }
   | { kind: "detach"; ts: string; pid: number; reason: "exit" | "signal" | "error"; exitCode?: number }
+  | {
+      /** A background job ended and core accepted its result (background promotion 7.7). */
+      kind: "job_settled"
+      ts: string
+      jobId: string
+      callId?: string
+      tool: string
+      title: string
+      status: JobEndStatus
+      exitCode?: number
+      durationMs: number
+      bodyRef: string
+      bytes: number
+      settledAt: number
+      seq: number
+      at: number
+    }
 
 /** Raw structured data of one session (data only, no text shaped by the host). */
 export interface SessionRecordsView {

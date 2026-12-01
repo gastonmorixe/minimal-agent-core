@@ -21,14 +21,20 @@
  * promoted calls until the next run start, so orphan repair and the close of
  * interrupted calls use the handle and never write a second result.
  *
- * Phase 1a has no public `BackgroundPort`: with no adopter, a promote
- * answers `no-background-port`. {@link installCallAdopter} is the internal
- * seam that tests use to inject a fake adopter.
+ * The adopter is the `BackgroundPort` of the background provider plugin
+ * (`attachBackgroundProvider`). With no provider, a promote answers
+ * `no-background-port`.
+ *
+ * The handle record (review m2): core's tool round persists the handle
+ * after the post-run steps (clamp, chain phases, notes, mode stamp), so a
+ * resumed history equals the live one. {@link CallControl.commit} writes it
+ * with the `promoted` mark. A host executor (no round) gets it at once.
  *
  * @module sdk/tool-call-control
  */
 
 import type {
+  JobsClient,
   PromoteOutcome,
   PromoteRequest,
   PromoteTrigger,
@@ -39,6 +45,7 @@ import type {
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 
+import type { AgentEvent } from "./events.ts"
 import type { SessionPersistence } from "./ports.ts"
 
 /** The raw result of a tool run, before the post-run steps of the round. */
@@ -67,9 +74,9 @@ export interface CallAdoptResult {
 }
 
 /**
- * Takes a promoted call (internal, phase 1a). Phase 1b maps the public
- * `BackgroundPort` onto it. `adopt` has no refusal: a throw is a bug, and
- * the call stays in the foreground.
+ * Takes a promoted call (internal). `CoreBackground.attach` maps the
+ * public `BackgroundPort` onto it. `adopt` has no refusal: a throw is a bug,
+ * and the call stays in the foreground.
  */
 export interface CallAdopter {
   adopt(req: CallAdoptRequest): Promise<CallAdoptResult>
@@ -77,6 +84,8 @@ export interface CallAdopter {
 
 /** The diagnostic id of an adopter that threw. */
 export const TOOL_CALL_ADOPT_FAILED = "tool-call.adopt-failed"
+/** The diagnostic id of a handle record that could not be written at the end of the batch. */
+export const TOOL_CALL_HANDLE_WRITE_FAILED = "tool-call.handle-write-failed"
 
 /** What the registry reads from the tool step of the current batch. */
 export interface CallBatchHost {
@@ -85,6 +94,8 @@ export interface CallBatchHost {
   persistence: SessionPersistence | null
   /** Omitted: the process hub. */
   diagnostics?: Diagnostics
+  /** The event sink of the core (`tool_call_promoted`). Omitted: no event. */
+  emit?: (event: AgentEvent) => void
 }
 
 /** The wave slot hooks of one call (no-ops on the serial path). */
@@ -115,6 +126,22 @@ export class CallControl {
   private outcome: Promise<PromoteOutcome> | undefined
   private resolveOutcome: (o: PromoteOutcome) => void = () => {}
   private adoptFailed = false
+  /** The handle record is on disk (or the core has no persistence). */
+  private committed = false
+  private resolveAdopted: (r: CallAdoptResult) => void = () => {}
+  private resolveForeground: () => void = () => {}
+  /**
+   * Resolves once, when an adopter took the call. It never rejects, and stays
+   * pending when no adopter takes the call.
+   */
+  readonly whenAdopted: Promise<CallAdoptResult>
+  /**
+   * Resolves once, when a promote request ends with the call still in the
+   * foreground: the adopter threw, or the real result won the race. The
+   * loader pauses its dispatch timeout at {@link promoted} and arms the rest
+   * of the time again here (review 1b1 m2).
+   */
+  readonly whenForeground: Promise<void>
   /** The handle result, set when an adopter took the call. */
   handle: ToolResultBlock | undefined
   /** The job id and the trigger, set when an adopter took the call. */
@@ -132,6 +159,12 @@ export class CallControl {
     this.startedAt = registry.now()
     this.promoted = new Promise<PromoteRequest>((resolve) => {
       this.resolvePromoted = resolve
+    })
+    this.whenAdopted = new Promise<CallAdoptResult>((resolve) => {
+      this.resolveAdopted = resolve
+    })
+    this.whenForeground = new Promise<void>((resolve) => {
+      this.resolveForeground = resolve
     })
     this.link(parent)
   }
@@ -153,6 +186,11 @@ export class CallControl {
   /** True when an adopter took the call: it has its handle. */
   get adopted(): boolean {
     return this.handle !== undefined
+  }
+
+  /** The jobs client of the core of this call (`ctx.jobs`). Undefined with no provider. */
+  get jobs(): JobsClient | undefined {
+    return this.registry.jobs
   }
 
   /**
@@ -183,7 +221,10 @@ export class CallControl {
 
   /** The real result won the race: a pending promote request gets `already-settled`. */
   decline(): void {
-    if (this.request !== undefined && this.handle === undefined) this.request = undefined
+    if (this.request !== undefined && this.handle === undefined) {
+      this.request = undefined
+      this.resolveForeground()
+    }
     this.resolveOutcome({ ok: false, why: "already-settled" })
   }
 
@@ -217,8 +258,16 @@ export class CallControl {
    * call the adopter, then persist the handle record with its `promoted`
    * mark. Returns the handle block, or undefined when the adopter threw
    * (the slot is taken again and the call stays in the foreground).
+   *
+   * With `deferPersist` (core's tool round), the caller persists the handle
+   * after its post-run steps through {@link commit}. The promote outcome
+   * settles then. A batch that ends first commits the raw handle.
    */
-  async adopt(pending: Promise<RawToolResult>, input: Record<string, unknown>) {
+  async adopt(
+    pending: Promise<RawToolResult>,
+    input: Record<string, unknown>,
+    opts: { readonly deferPersist?: boolean } = {},
+  ) {
     const adopter = this.registry.adopter
     const trigger = this.request?.trigger ?? "user"
     // Never an unhandled rejection: the adopter reads `pending` itself.
@@ -248,6 +297,8 @@ export class CallControl {
       })
       if (freed) this.slot.retake()
       this.link(parent)
+      this.registry.onAdoptFailed?.(this.callId)
+      this.resolveForeground()
       this.resolveOutcome({ ok: false, why: "no-background-port" })
       return undefined
     }
@@ -260,12 +311,63 @@ export class CallControl {
     this.handle = handle
     this.promotion = { jobId: adopted.jobId, trigger }
     this.stage = "settled"
-    try {
-      this.registry.persistPromoted(handle, this.promotion)
-    } finally {
-      this.resolveOutcome({ ok: true, jobId: adopted.jobId })
-    }
+    this.registry.noteAdopted(this, handle, input)
+    this.resolveAdopted(adopted)
+    if (!opts.deferPersist) this.commit(handle)
     return handle
+  }
+
+  /** True when the handle record is written. */
+  get isCommitted(): boolean {
+    return this.committed
+  }
+
+  /**
+   * Persist the handle record of an adopted call, once, with its `promoted`
+   * mark, then tell the registry ({@link CallRegistry.onCommitted}) and
+   * settle the promote outcome `{ ok: true }`. `write` is the own store
+   * write of the caller (core's tool round, with the outcome record and the
+   * mark). It returns false when the caller has no store: then the batch
+   * host persistence writes the record.
+   *
+   * A write that throws leaves the call not committed (review 1b1 m3): the
+   * error goes to the caller, and {@link CallRegistry.endBatch} tries again.
+   */
+  commit(block: ToolResultBlock, write?: (promoted: ToolPromotion) => boolean): void {
+    const promotion = this.promotion
+    if (this.committed || !promotion) return
+    this.registry.persistPromoted(block, promotion, write)
+    this.markCommitted(promotion)
+  }
+
+  /**
+   * The last try at the end of a batch: commit the handle, and when the
+   * write fails again, keep the promote in memory only (a diagnostic). The
+   * live session still gets the job result. A resume has no handle record,
+   * so it closes the call and skips the result of the job.
+   */
+  commitLast(block: ToolResultBlock): void {
+    const promotion = this.promotion
+    if (this.committed || !promotion) return
+    try {
+      this.registry.persistPromoted(block, promotion)
+    } catch (error) {
+      this.registry.diagnostics().warn(TOOL_CALL_HANDLE_WRITE_FAILED, "", {
+        tool: this.tool,
+        jobId: promotion.jobId,
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+    this.markCommitted(promotion)
+  }
+
+  private markCommitted(promotion: ToolPromotion): void {
+    this.committed = true
+    try {
+      this.registry.onCommitted?.(this.callId, promotion)
+    } finally {
+      this.resolveOutcome({ ok: true, jobId: promotion.jobId })
+    }
   }
 
   private link(parent: AbortSignal | undefined): void {
@@ -290,10 +392,19 @@ export class CallRegistry {
   private calls = new Map<string, CallControl>()
   /** Handles of promoted calls, by call id, until the next run start (design 7.8). */
   readonly handles = new Map<string, ToolResultBlock>()
-  /** The adopter (phase 1a: only the test seam sets it). */
+  /** The adopter: the background port of the provider plugin. Undefined: no provider. */
   adopter: CallAdopter | undefined
   /** The tool policy: may this tool be promoted? Default: no tool. */
   promotableTool: (tool: string) => boolean = () => false
+  /**
+   * Called after a handle record (with its `promoted` mark) is written, or
+   * after the last try of a failed write ({@link CallControl.commitLast}).
+   */
+  onCommitted: ((callId: string, promotion: ToolPromotion) => void) | undefined
+  /** Called when the adopter of a promoted call threw: the call stays in the foreground. */
+  onAdoptFailed: ((callId: string) => void) | undefined
+  /** The jobs client of the provider (`ctx.jobs` of a call). Undefined: no provider. */
+  jobs: JobsClient | undefined
   private host: CallBatchHost | undefined
 
   /** The clock of the batch host (epoch ms). */
@@ -317,9 +428,34 @@ export class CallRegistry {
     this.calls = new Map()
   }
 
-  /** The batch ended: every control stops listening on the turn signal. */
+  /**
+   * The batch ended: every control stops listening on the turn signal. An
+   * adopted call whose round did not persist its handle (a failed batch)
+   * gets its raw handle record now, so orphan repair never writes a second.
+   */
   endBatch(): void {
-    for (const c of this.calls.values()) c.release()
+    for (const c of this.calls.values()) {
+      if (c.adopted && !c.isCommitted && c.handle) c.commitLast(c.handle)
+      c.release()
+    }
+  }
+
+  /** An adopter took `control`: keep its handle and tell the host (`tool_call_promoted`). */
+  noteAdopted(
+    control: CallControl,
+    handle: ToolResultBlock,
+    _input: Record<string, unknown>,
+  ): void {
+    this.handles.set(handle.tool_use_id, handle)
+    const promotion = control.promotion
+    if (!promotion) return
+    this.host?.emit?.({
+      type: "tool_call_promoted",
+      id: control.callId,
+      tool: control.tool,
+      jobId: promotion.jobId,
+      trigger: promotion.trigger,
+    })
   }
 
   /** The control of one call of the current batch. */
@@ -363,12 +499,20 @@ export class CallRegistry {
   }
 
   /**
-   * Persist the handle (a core-made result) as ONE record with its
-   * `promoted` mark, then keep the handle. A persistence with no
-   * `appendSyntheticToolResult` gets a plain result with no mark.
+   * Persist the handle as ONE record with its `promoted` mark, then keep
+   * the handle (the final block, for orphan repair). `write` is the own
+   * store write of the caller: when it returns true, the record is written.
+   * Else the batch host persistence writes it. A persistence with no
+   * `appendSyntheticToolResult` gets a plain result with no mark. A write
+   * error goes to the caller.
    */
-  persistPromoted(handle: ToolResultBlock, promoted: ToolPromotion): void {
+  persistPromoted(
+    handle: ToolResultBlock,
+    promoted: ToolPromotion,
+    write?: (promoted: ToolPromotion) => boolean,
+  ): void {
     this.handles.set(handle.tool_use_id, handle)
+    if (write?.(promoted)) return
     const persistence = this.host?.persistence
     if (!persistence) return
     if (persistence.appendSyntheticToolResult)
@@ -408,6 +552,7 @@ export async function raceWithPromote<T>(
   run: Promise<T>,
   final: (value: T) => RawToolResult,
   input: Record<string, unknown>,
+  opts: { readonly deferPersist?: boolean } = {},
 ): Promise<RaceOutcome<T>> {
   if (!control) return { kind: "done", value: await run }
   let settled = false
@@ -421,7 +566,7 @@ export async function raceWithPromote<T>(
       control.promoted.then(() => ({ kind: "promoted" as const })),
     ])
     if (winner.kind === "promoted" && !settled) {
-      const handle = await control.adopt(run.then(final), input)
+      const handle = await control.adopt(run.then(final), input, opts)
       if (handle) return { kind: "promoted", handle }
     }
     // The real result wins (it settled first, or the adopter threw).
@@ -433,29 +578,4 @@ export async function raceWithPromote<T>(
       control.settle()
     }
   }
-}
-
-const SEAM = new WeakMap<object, CallRegistry>()
-
-/** Bind the registry of an owner (`AgentCore`) for {@link installCallAdopter}. */
-export function bindCallRegistry(owner: object, registry: CallRegistry): void {
-  SEAM.set(owner, registry)
-}
-
-/**
- * Test seam (not public API): give `owner` an adopter and a tool policy.
- * Phase 1b replaces it with the `BackgroundPort` of a plugin.
- *
- * @internal
- */
-export function installCallAdopter(
-  owner: object,
-  adopter: CallAdopter | undefined,
-  promotableTool: (tool: string) => boolean = () => true,
-): CallRegistry {
-  const registry = SEAM.get(owner)
-  if (!registry) throw new Error("installCallAdopter: the owner has no call registry")
-  registry.adopter = adopter
-  registry.promotableTool = promotableTool
-  return registry
 }

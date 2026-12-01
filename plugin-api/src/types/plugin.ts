@@ -17,6 +17,7 @@
  */
 
 import type { TerminalKit } from "../utils/style-slots.ts"
+import type { JobsClient } from "./background.ts"
 import type { ManifestBackgroundPolicy } from "./background-policy.ts"
 import type { ArgSpec, ExampleSpec, ManifestCli } from "./cli-contract.ts"
 import type { PluginHost } from "./host-capabilities.ts"
@@ -445,6 +446,12 @@ export interface TUIContext {
    */
   agent?: AgentContext
   /**
+   * The jobs client of the background provider of this session (background
+   * promotion design 7.4). Tool handlers only. `undefined` when no plugin
+   * provides the background port.
+   */
+  jobs?: JobsClient
+  /**
    * Run-mode fact (see {@link RunModeFact}), resolved at dispatch time with
    * the same rule as for event and hook handlers. `undefined` on older hosts,
    * and when the host gives no fact and the process is not a sub-agent worker.
@@ -821,6 +828,14 @@ export interface ManifestFile {
    * return structured data the host acts on synchronously). Optional.
    */
   setup?: ManifestHandlerEntry
+  /**
+   * The background port provider of this plugin (`headless.backgroundPort`,
+   * background promotion design 7.4): a module whose export is a
+   * `BackgroundProviderFactory` (`@minimal-agent/core/plugin-api/types/background`).
+   * Module only. One provider per session: the loader ignores a second one
+   * with a load warning. Optional.
+   */
+  backgroundPort?: ManifestHandlerEntry
   /**
    * Async prompt fragments. Each fragment is a producer (subprocess or
    * module) that returns a string to inject into the system prompt. They
