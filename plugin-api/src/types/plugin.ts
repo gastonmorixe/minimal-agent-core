@@ -1551,14 +1551,22 @@ export interface LiveAreaHandlerContext {
    */
   tick: number
   /**
-   * Logical frame time of this call, in epoch ms. For a periodic tick it is
-   * a whole second, and it can be up to some hundred ms in the future,
-   * because the host can start the handler before the frame. For an event
-   * fire it is the current whole second.
+   * The frame time of this call, in epoch ms. It is a whole second.
    *
    * Use it for all time-derived display text (clocks, blink phase, "N ago"),
-   * so that every clock on screen changes in the same frame. Do not use it
-   * for logic such as timeouts or holds: use `Date.now()` for that.
+   * so that every clock on screen changes in the same frame. Do not use
+   * `Date.now()` for display text.
+   *
+   * - A periodic call can start up to 400 ms before its frame. It gets that
+   *   frame time.
+   * - An event call (the first call, or a `refreshOn` event) gets the current
+   *   second, floored. But an event in the last 400 ms before a frame gets
+   *   that next frame time, and its result shows at that frame.
+   *
+   * So `nowMs` can be ahead of `Date.now()`, by at most 1000 ms. After a
+   * wall-clock step, it can jump forward, or go back one time.
+   *
+   * Use `Date.now()` for logic (timeouts, holds, rates, state), not `nowMs`.
    *
    * Optional: an older host does not set it. Then use
    * `Math.floor(Date.now() / 1000) * 1000`.
