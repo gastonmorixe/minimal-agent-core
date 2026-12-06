@@ -1470,6 +1470,10 @@ export interface ManifestLiveAreaSlot {
   /**
    * Refresh interval in milliseconds. Defaults to 60_000 (1 min).
    * Minimum enforced by the scheduler is 1000 ms.
+   *
+   * A host can align the periodic ticks to wall-clock multiples of this
+   * value (rounded up to whole seconds), so that all slots and host clocks
+   * change in the same frame. Then a slow handler does not move the grid.
    */
   refreshMs?: number
   /**
@@ -1498,6 +1502,8 @@ export interface ManifestLiveAreaSlot {
    * existing in-flight/timeout machinery prevents pile-up under bursts.
    *
    * Optional. Empty array = timer-only refresh (same as omitting).
+   *
+   * An event fire does not move the periodic tick grid.
    */
   refreshOn?: string[]
 }
@@ -1544,6 +1550,20 @@ export interface LiveAreaHandlerContext {
    * stagger heavy work (e.g. only refresh "real" data every N ticks).
    */
   tick: number
+  /**
+   * Logical frame time of this call, in epoch ms. For a periodic tick it is
+   * a whole second, and it can be up to some hundred ms in the future,
+   * because the host can start the handler before the frame. For an event
+   * fire it is the current whole second.
+   *
+   * Use it for all time-derived display text (clocks, blink phase, "N ago"),
+   * so that every clock on screen changes in the same frame. Do not use it
+   * for logic such as timeouts or holds: use `Date.now()` for that.
+   *
+   * Optional: an older host does not set it. Then use
+   * `Math.floor(Date.now() / 1000) * 1000`.
+   */
+  nowMs?: number
   /**
    * Fire-and-forget emit onto the shared plugin event bus (the same
    * instance the loader exposes via `bus()` and the REPL listens on).
