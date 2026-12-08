@@ -265,6 +265,67 @@ describe("AgentCore host ports (S17): inputQueue / compactSource", () => {
     expect(JSON.stringify(lastUser)).toContain("queued while the tool ran")
   })
 
+  it("resolves media tokens in queued host text, the same as in the turn's own text", async () => {
+    // Bug: an image pasted while a tool ran reached the model as the bare
+    // token text. The queued text skipped the media resolver. This fake
+    // resolver reads one marker word; `runtime/session.test.ts` has the
+    // same case with the real resolver and a real media token.
+    const TOKEN = "MEDIA_TOKEN_5bf2a434"
+    const IMAGE = {
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" },
+    } as const
+    const sent: Message[][] = []
+    let round = 0
+    const sendFn: TransportFn = async function* (opts) {
+      round++
+      sent.push(structuredClone(opts.messages))
+      if (round === 1) {
+        return {
+          blocks: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+          text: "",
+          stopReason: "tool_use",
+        } as StreamedResponse
+      }
+      yield "done"
+      return ok
+    }
+    const resolved: string[] = []
+    const persisted: unknown[] = []
+    const { agent } = core(sendFn, {
+      toolExecutor: { execute: async () => ({ content: "ok", isError: false }) },
+      mediaResolver: {
+        resolveUserContent: async (text) => {
+          resolved.push(text)
+          if (!text.includes(TOKEN)) return [{ type: "text", text }]
+          return [IMAGE, { type: "text", text: text.replace(TOKEN, "").trim() }]
+        },
+      },
+      sessionPersistence: {
+        appendUser: (content) => {
+          persisted.push(content)
+          return "id"
+        },
+        appendAssistant: () => {},
+        appendToolResult: () => {},
+        appendNote: () => {},
+        appendRewind: () => {},
+      },
+      ports: {
+        inputQueue: { take: () => (round === 1 ? `${TOKEN}\n\nlook at this` : null) },
+      },
+    })
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    expect(resolved).toEqual(["go", `${TOKEN}\n\nlook at this`])
+    const lastUser = sent[1]?.at(-1)
+    expect(lastUser?.role).toBe("user")
+    const blocks = lastUser?.content as { type: string; text?: string }[]
+    expect(blocks.map((b) => b.type)).toEqual(["tool_result", "image", "text"])
+    expect(blocks.at(-1)?.text).toBe("look at this")
+    expect(JSON.stringify(persisted.at(-1))).toContain('"type":"image"')
+  })
+
   it("drains one compactSource request between rounds, never mid-round", async () => {
     let round = 0
     const sendFn: TransportFn = async function* () {

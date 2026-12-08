@@ -1,24 +1,28 @@
 /**
  * Round steps extracted from {@link AgentCore} so that file stays under the
- * 810-line gate: append the first user message of a turn, record a model
- * response, and list the tools one turn advertises. Pure moves: the core passes its state in as deps.
+ * 810-line gate: append the first user message of a turn, build the user
+ * message after a tool round, record a model response, and list the tools
+ * one turn advertises. Pure moves: the core passes its state in as deps.
  *
  * @module sdk/agent-core-round
  */
 
-import { appendInitialTurnContent } from "../agent/turn-content.ts"
+import { appendInitialTurnContent, appendRoundTurnContent } from "../agent/turn-content.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import type { Message, ToolResultBlock } from "../llm/messages.ts"
+import type { ContentBlock, Message, ToolResultBlock } from "../llm/messages.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
 
 import {
   buildInitialUserContent,
   type InitialUserContentDeps,
   itemEvents,
+  type NextRoundContentDeps,
+  nextRoundContent,
 } from "./agent-core-helpers.ts"
 import { appendUserTurn } from "./conversation-history.ts"
 import type { AgentEvent } from "./events.ts"
 import type { HookContextEntry } from "./hook-context.ts"
+import type { HostPorts } from "./host-ports.ts"
 import type {
   AgentCoreConfig,
   ModeProvider,
@@ -27,7 +31,13 @@ import type {
   ToolRegistry,
 } from "./ports.ts"
 import type { RoundRequest } from "./send-attempt.ts"
-import type { SessionContextTake } from "./session-context.ts"
+import {
+  insertSessionTake,
+  type SessionContextQueue,
+  type SessionContextSideband,
+  type SessionContextTake,
+  sessionTakeBlocks,
+} from "./session-context.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
 type RoundTools = NonNullable<RoundRequest["tools"]>
@@ -118,6 +128,52 @@ export async function appendInitialUserTurn(
     deps.persistence?.appendUser(userRecordContent)
   }
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
+}
+
+/** What {@link buildRoundUserContent} needs from the core. */
+export interface RoundUserContentDeps extends NextRoundContentDeps {
+  readonly sideband: NonNullable<NextRoundContentDeps["sideband"]> & SessionContextSideband
+  readonly diagnostics: Diagnostics
+  readonly sessionContext: SessionContextQueue
+  readonly messages: Message[]
+  readonly turnContentProviders: TurnContentProviders
+  readonly emit: (event: AgentEvent) => void
+}
+
+/**
+ * The user message after a tool round. Session context (for example after a
+ * mid-turn compaction) goes after the tool results, and is persisted before
+ * the queued text, in the same order. `batchContext` (the `tool.didBatch`
+ * listener context) goes last, after the turn content providers. Like the
+ * provider blocks, it is not persisted on its own.
+ */
+export async function buildRoundUserContent(
+  deps: RoundUserContentDeps,
+  opts: {
+    toolResults: ToolResultBlock[]
+    salvaged: boolean
+    round: number
+    ports: HostPorts
+    batchContext: readonly ContentBlock[]
+  },
+): Promise<ContentBlock[]> {
+  const sessionTake = deps.sessionContext.take(deps.sideband, deps.messages)
+  const sessionBlocks = sessionTakeBlocks(sessionTake)
+  if (sessionBlocks.length > 0) deps.sessionPersistence?.appendUser(sessionBlocks)
+  const { content, queuedText } = await nextRoundContent(
+    deps,
+    opts.toolResults,
+    opts.salvaged,
+    opts.ports,
+  )
+  insertSessionTake(content, sessionTake)
+  const tp = deps.turnContentProviders
+  if (tp.length > 0) {
+    await appendRoundTurnContent(content, tp, opts.round, opts.salvaged, deps.diagnostics)
+  }
+  content.push(...opts.batchContext)
+  if (queuedText) deps.emit({ type: "user_message", text: queuedText, queued: true })
+  return content
 }
 
 /**

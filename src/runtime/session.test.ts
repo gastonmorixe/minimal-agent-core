@@ -13,6 +13,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test"
 
+import { MediaResolverAdapter } from "../adapters/media-resolver-adapter.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { CanonicalRequest } from "../llm/canonical-request.ts"
 import { defaultCapabilities } from "../llm/capabilities.ts"
@@ -31,6 +32,8 @@ import type {
   ValidationResult,
 } from "../llm/provider.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
+import { getSessionMediaRegistry, resetSessionMediaRegistry } from "../media/session-registry.ts"
+import { formatMediaToken } from "../media/token.ts"
 import type { LifecyclePort } from "../sdk/lifecycle.ts"
 import type { SessionEntry } from "../session/event-log.ts"
 import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
@@ -50,6 +53,18 @@ function staticTransport(text: string) {
     return textOk(text)
   }
 }
+
+/** A PNG header with a width and a height: enough for the media pipeline. */
+function png(w: number, h: number): Uint8Array {
+  const b = new Uint8Array(24)
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  b.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 8)
+  b[19] = w
+  b[23] = h
+  return b
+}
+
+afterEach(() => resetSessionMediaRegistry())
 
 /** Drain an `AsyncIterable<SessionEntry>` to an array. Rethrows a run failure after collecting. */
 async function collect(entries: AsyncIterable<SessionEntry>): Promise<SessionEntry[]> {
@@ -430,6 +445,53 @@ describe("Session — input-queue port", () => {
       (e) => e.ch === "event" && e.data.type === "user_message" && e.data.queued === true,
     )
     expect(queuedEntries).toHaveLength(1)
+    runtime.close()
+  })
+
+  it("sends an image pasted while a tool ran as an image block, not as its token text", async () => {
+    // The CLI wiring: a real media resolver over the session registry, and
+    // the host queue on the `inputQueue` port. Bug: the queued text skipped
+    // the resolver, so the model got `[Image #id …]` and no image.
+    const item = await getSessionMediaRegistry().registerBytes(png(4, 2), "clipboard", "image/png")
+    const sent: Message[][] = []
+    let round = 0
+    const sendFn = async function* (
+      opts: SendOptions,
+    ): AsyncGenerator<string, StreamedResponse, undefined> {
+      round++
+      sent.push(structuredClone(opts.messages))
+      if (round === 1) {
+        return {
+          blocks: [{ type: "tool_use", id: "t1", name: "NoSuchTool", input: {} }],
+          text: "",
+          stopReason: "tool_use",
+        }
+      }
+      return textOk("done")
+    }
+    let queued: string | null = `${formatMediaToken(item)}\n\nlook at this`
+    const runtime = createRuntime()
+    const session = runtime.openSession({
+      auth: AUTH,
+      model: "m",
+      sendFn,
+      mediaResolver: new MediaResolverAdapter("m"),
+      ports: {
+        inputQueue: {
+          take: () => {
+            const text = queued
+            queued = null
+            return text
+          },
+        },
+      },
+    })
+
+    await collect(session.run("go"))
+
+    const blocks = sent[1]?.at(-1)?.content as Array<{ type: string; text?: string }>
+    expect(blocks.map((b) => b.type)).toEqual(["tool_result", "image", "text"])
+    expect(blocks.at(-1)?.text).toBe("look at this")
     runtime.close()
   })
 })

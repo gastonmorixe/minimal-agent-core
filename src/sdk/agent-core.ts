@@ -21,7 +21,6 @@ import {
   rollbackPendingTurn as rollbackPendingTurnImpl,
 } from "../agent/history-repair.ts"
 import type { AskUserFn } from "../agent/preflight-pipeline.ts"
-import { appendRoundTurnContent } from "../agent/turn-content.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
@@ -49,7 +48,6 @@ import {
   coreTextOf,
   EMPTY_RESPONSE,
   type NoticeEmitter,
-  nextRoundContent as nextRoundContentHelper,
   resolveEffortChange,
   toEventStopReason,
   toEventUsage,
@@ -58,7 +56,9 @@ import {
 import {
   advertisedToolSchemas,
   appendInitialUserTurn,
+  buildRoundUserContent,
   type ResponseRecordDeps,
+  type RoundUserContentDeps,
   recordModelResponse,
 } from "./agent-core-round.ts"
 import { type CacheSendState, createCacheSendState } from "./cache-send-policy.ts"
@@ -97,7 +97,7 @@ import {
   startRunTemperature,
 } from "./run-temperature.ts"
 import { type AttemptSend, type RoundRequest, sendAttemptInto } from "./send-attempt.ts"
-import { insertSessionTake, SessionContextQueue, sessionTakeBlocks } from "./session-context.ts"
+import { insertSessionTake, SessionContextQueue } from "./session-context.ts"
 import { createSinkGuard, reportSinkError } from "./sink-guard.ts"
 import { decideNext, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { adoptionChange, TargetChange, type TargetChangeListener } from "./target-change.ts"
@@ -664,41 +664,22 @@ export class AgentCore {
     }
   }
 
-  /**
-   * The user message after a tool round. `batchContext` (the `tool.didBatch`
-   * listener context) goes last, after the turn content providers. Like
-   * the provider blocks, it is not persisted on its own.
-   */
-  private async nextRoundContent(
-    toolResults: ToolResultBlock[],
-    salvaged: boolean,
-    round: number,
-    ports: HostPorts,
-    batchContext: readonly ContentBlock[],
-  ): Promise<ContentBlock[]> {
-    // Session context (for example after a mid-turn compaction) goes after
-    // the tool results. Persist it before the queued text, in the same order.
-    const sessionTake = this.sessionContext.take(this.sideband, this.messages)
-    const sessionBlocks = sessionTakeBlocks(sessionTake)
-    if (sessionBlocks.length > 0) this.sessionPersistence?.appendUser(sessionBlocks)
-    const { content, queuedText } = await nextRoundContentHelper(
-      {
-        modeProvider: this.modeProvider,
-        promptContributors: this.promptContributors,
-        sessionPersistence: this.sessionPersistence,
-        text: this.syntheticText,
-        sideband: this.sideband,
-      },
-      toolResults,
-      salvaged,
-      ports,
-    )
-    insertSessionTake(content, sessionTake)
-    const tp = this.turnContentProviders
-    if (tp.length > 0) await appendRoundTurnContent(content, tp, round, salvaged, this.diagnostics)
-    content.push(...batchContext)
-    if (queuedText) this.emit({ type: "user_message", text: queuedText, queued: true })
-    return content
+  /** What the user message after a tool round reads from this core. */
+  private roundUserContentDeps(): RoundUserContentDeps {
+    return {
+      modeProvider: this.modeProvider,
+      promptContributors: this.promptContributors,
+      sessionPersistence: this.sessionPersistence,
+      mediaResolver: this.mediaResolver,
+      model: this.model,
+      diagnostics: this.diagnostics,
+      text: this.syntheticText,
+      sideband: this.sideband,
+      sessionContext: this.sessionContext,
+      messages: this.messages,
+      turnContentProviders: this.turnContentProviders,
+      emit: (event) => this.emit(event),
+    }
   }
 
   /**
@@ -1143,13 +1124,13 @@ export class AgentCore {
       // A turn that executed tools also settled here (next iteration is a
       // fresh model response). Emit turn_completed before looping.
       this.emitTurnCompleted(rounds, lastResponse)
-      const content = await this.nextRoundContent(
+      const content = await buildRoundUserContent(this.roundUserContentDeps(), {
         toolResults,
-        decision.salvaged,
-        rounds,
+        salvaged: decision.salvaged,
+        round: rounds,
         ports,
-        batchGate.context,
-      )
+        batchContext: batchGate.context,
+      })
       this.messages.push({ role: "user", content })
       // S50: the round's response, its tool results, and the next round's
       // user content are all persisted above. Checkpoint now, so a crash

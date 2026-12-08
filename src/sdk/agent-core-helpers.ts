@@ -205,6 +205,28 @@ export interface InitialUserContentDeps {
   sideband?: AttachmentSideband
 }
 
+/** What {@link resolveUserText} reads from the core. */
+export type UserTextDeps = Pick<
+  InitialUserContentDeps,
+  "mediaResolver" | "diagnostics" | "text" | "model"
+>
+
+/**
+ * The content blocks of one user text: the media resolver turns each media
+ * token (`[Image #id …]`) into its content block. With no resolver: one text
+ * block. The turn's own text and the queued host text use this one path, so
+ * a token resolves the same way in both.
+ */
+export async function resolveUserText(deps: UserTextDeps, text: string): Promise<ContentBlock[]> {
+  if (!deps.mediaResolver) return [{ type: "text", text }]
+  const ctx = {
+    ...(deps.diagnostics ? { diagnostics: deps.diagnostics } : {}),
+    ...(deps.text ? { syntheticText: deps.text } : {}),
+    ...(deps.model ? { modelId: deps.model } : {}),
+  }
+  return deps.mediaResolver.resolveUserContent(text, ctx)
+}
+
 /** The part of the sideband API that renders hook context and reads attachment kinds. */
 export type AttachmentSideband = Pick<SidebandApi, "render" | "leadingKind" | "kindInfo">
 
@@ -269,18 +291,7 @@ export async function buildInitialUserContent(
     for (const e of contributor.saveEchoes?.() ?? []) content.push(markAttachmentBlock(e, sb))
   }
   const userAt = content.length
-  if (opts.userText.length > 0) {
-    if (deps.mediaResolver) {
-      const ctx = {
-        ...(deps.diagnostics ? { diagnostics: deps.diagnostics } : {}),
-        ...(deps.text ? { syntheticText: deps.text } : {}),
-        ...(deps.model ? { modelId: deps.model } : {}),
-      }
-      content.push(...(await deps.mediaResolver.resolveUserContent(opts.userText, ctx)))
-    } else {
-      content.push({ type: "text", text: opts.userText })
-    }
-  }
+  if (opts.userText.length > 0) content.push(...(await resolveUserText(deps, opts.userText)))
   placeFirstMessageContext(
     sb,
     content,
@@ -326,7 +337,7 @@ export function buildTurnSystemPrompt(deps: TurnSystemDeps) {
 }
 
 /** The pieces {@link nextRoundContent} needs from the core. */
-export interface NextRoundContentDeps {
+export interface NextRoundContentDeps extends UserTextDeps {
   modeProvider?: { consumePendingAttachment?(): ContentBlock | null } | null
   promptContributors: PromptContributor[]
   sessionPersistence?: { appendUser(content: ContentBlock[]): string } | null
@@ -339,8 +350,11 @@ export interface NextRoundContentDeps {
 /**
  * The user message after a tool round: tool results, then the salvage
  * attachment, the mode attachment, save echoes, queued host text (through
- * the `inputQueue` port). Returns the content plus `queuedText` (when any
- * was injected) so the caller can emit its `user_message` event (S18).
+ * the `inputQueue` port). The queued text goes through the media resolver,
+ * the same as the turn's own text ({@link resolveUserText}), so an image
+ * pasted while a tool ran reaches the model as an image block. Returns the
+ * content plus `queuedText` (when any was injected) so the caller can emit
+ * its `user_message` event (S18).
  */
 export async function nextRoundContent(
   deps: NextRoundContentDeps,
@@ -365,8 +379,9 @@ export async function nextRoundContent(
   }
   const queuedText = takeQueuedText(ports.inputQueue)
   if (queuedText) {
-    content.push({ type: "text", text: queuedText })
-    deps.sessionPersistence?.appendUser([{ type: "text", text: queuedText }])
+    const queued = await resolveUserText(deps, queuedText)
+    content.push(...queued)
+    if (queued.length > 0) deps.sessionPersistence?.appendUser(queued)
     ports.inputQueue?.injected?.(queuedText)
   }
   return { content, queuedText }
