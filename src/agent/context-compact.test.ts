@@ -11,7 +11,7 @@ import type { Message } from "../llm/messages.ts"
 import { NO_SIDEBAND } from "../sideband/api.ts"
 import { COMPACT_TEST_TEXT } from "../test-utils/compact-test-text.ts"
 import { SIBLING_REPO_ROOT } from "../test-utils/sibling-repo.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 import {
   fixtureSyntheticTextResolver,
   textFixturesPresent,
@@ -58,7 +58,7 @@ describe("buildReplacementHistory", () => {
 })
 
 describe("buildLocalCompactMessages", () => {
-  it("prepends a checkpoint and keeps a short tail", () => {
+  it.skipIf(!sidebandFixturePresent())("prepends a checkpoint and keeps a short tail", () => {
     const previous: Message[] = []
     for (let i = 0; i < 20; i++) {
       previous.push({ role: "user", content: `u${i}` })
@@ -223,15 +223,18 @@ function plainHistory(n: number): Message[] {
 }
 
 describe("compaction checkpoints use the synthetic text resolver (15d.3b)", () => {
-  it("no text: the checkpoint is the tag line only (tail and local)", () => {
-    const prev = plainHistory(3)
-    expect(checkpointOf(buildTailCompactMessages(SB, prev, 1))).toBe(
-      `${COMPACTION_USER_MARKER} kind="tail" />`,
-    )
-    expect(checkpointOf(buildLocalCompactMessages(SB, { previous: prev, keepTail: 1 }))).toBe(
-      `${COMPACTION_USER_MARKER} kind="local" />`,
-    )
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "no text: the checkpoint is the tag line only (tail and local)",
+    () => {
+      const prev = plainHistory(3)
+      expect(checkpointOf(buildTailCompactMessages(SB, prev, 1))).toBe(
+        `${COMPACTION_USER_MARKER} kind="tail" />`,
+      )
+      expect(checkpointOf(buildLocalCompactMessages(SB, { previous: prev, keepTail: 1 }))).toBe(
+        `${COMPACTION_USER_MARKER} kind="local" />`,
+      )
+    },
+  )
 
   it("R1: retained is the actual tail length, not keepTail", () => {
     const r = recordingResolver()

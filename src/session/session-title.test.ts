@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { listSessions } from "./session-catalog.ts"
 import { parseSessionIndexText, readParsedSessionIndex, readSessionIndex } from "./session-index.ts"
@@ -122,7 +122,7 @@ describe("sanitizeTitle", () => {
     expect(sanitizeTitle(`${"a".repeat(79)} bbbb`)).toBe("a".repeat(79))
   })
 
-  test("removes <ma::…> tags", () => {
+  test.skipIf(!sidebandFixturePresent())("removes <ma::…> tags", () => {
     expect(sanitizeTitle('Fix<ma::emit::diff a="1"/>the bug', SB)).toBe("Fix the bug")
     expect(sanitizeTitle("<ma::x>Fix bug</ma::x>", SB)).toBe("Fix bug")
     expect(sanitizeTitle("Fix bug <ma::agent::raw-output path=", SB)).toBe("Fix bug")

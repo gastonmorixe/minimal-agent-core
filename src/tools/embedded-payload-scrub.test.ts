@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { NO_SIDEBAND } from "../sideband/api.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import {
   containsScrubbableDataUri,
@@ -13,6 +13,9 @@ import {
 
 /** The real codec (sibling checkout), else none. */
 const SB = fixtureSidebandOrNone()
+
+/** A test that needs the real codec. It skips when the codec is missing. */
+const testSb = test.skipIf(!sidebandFixturePresent())
 
 /** Build a synthetic data-URI of at least `minChars` base64 payload. */
 function dataUri(mime: string, minChars: number): string {
@@ -45,7 +48,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.text).toContain(tiny)
   })
 
-  test("oversized data-URI is replaced with redacted-asset stub", () => {
+  testSb("oversized data-URI is replaced with redacted-asset stub", () => {
     const uri = dataUri("image/png", 500)
     const body = `Before\n\n![logo](${uri})\n\nAfter`
     const r = scrubEmbeddedPayloads(SB, body, { tool: "Fetch" })
@@ -70,7 +73,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.text).toContain('removed="1"')
   })
 
-  test("multiple data-URIs are all scrubbed", () => {
+  testSb("multiple data-URIs are all scrubbed", () => {
     const a = dataUri("image/png", 300)
     const b = dataUri("image/jpeg", 400)
     const body = `one ${a} two ${b}`
@@ -83,7 +86,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.text.match(/<ma::agent::redacted-asset/g)?.length).toBe(2)
   })
 
-  test("stops at newline (does not swallow following prose)", () => {
+  testSb("stops at newline (does not swallow following prose)", () => {
     // "after" is entirely base64-alphabet; a newline-tolerant payload would eat it.
     const uri = "data:image/png;base64," + "A".repeat(300)
     const r = scrubEmbeddedPayloads(SB, `before\n${uri}\nafter`)
@@ -93,7 +96,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.text).toContain("before")
   })
 
-  test("stops before markdown closing paren", () => {
+  testSb("stops before markdown closing paren", () => {
     const uri = "data:image/png;base64," + "A".repeat(300)
     const r = scrubEmbeddedPayloads(SB, `![alt](${uri}) trailing`)
     expect(r.changed).toBe(true)
@@ -101,7 +104,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.text).toContain("![alt](")
   })
 
-  test("charset param before base64 still matches", () => {
+  testSb("charset param before base64 still matches", () => {
     const payload = "A".repeat(300)
     const uri = `data:image/svg+xml;charset=utf-8;base64,${payload}`
     const r = scrubEmbeddedPayloads(SB, uri)
@@ -109,13 +112,13 @@ describe("scrubEmbeddedPayloads", () => {
     expect(r.redactions[0]!.mime).toBe("image/svg+xml")
   })
 
-  test("minBase64Chars: 0 scrubs even tiny URIs", () => {
+  testSb("minBase64Chars: 0 scrubs even tiny URIs", () => {
     const tiny = "data:image/gif;base64,AAAA"
     const r = scrubEmbeddedPayloads(SB, tiny, { minBase64Chars: 0 })
     expect(r.changed).toBe(true)
   })
 
-  test("idempotent: scrubbing twice does not stack footers or double-count", () => {
+  testSb("idempotent: scrubbing twice does not stack footers or double-count", () => {
     const uri = dataUri("image/png", 500)
     const once = scrubEmbeddedPayloads(SB, `body ${uri}`, { tool: "Fetch" })
     expect(once.changed).toBe(true)
@@ -127,7 +130,7 @@ describe("scrubEmbeddedPayloads", () => {
     expect(once.text.match(/<ma::agent::context-sanitizer/g)?.length).toBe(1)
   })
 
-  test("application/pdf data-URI is scrubbed", () => {
+  testSb("application/pdf data-URI is scrubbed", () => {
     const uri = dataUri("application/pdf", 400)
     const r = scrubEmbeddedPayloads(SB, uri)
     expect(r.changed).toBe(true)
@@ -154,7 +157,7 @@ describe("containsScrubbableDataUri", () => {
 })
 
 describe("formatRedactedAssetStub", () => {
-  test("includes required attrs", () => {
+  testSb("includes required attrs", () => {
     const s = formatRedactedAssetStub(
       SB,
       { kind: "data_uri", mime: "image/png", base64Chars: 1000, approxBytes: 750 },

@@ -715,6 +715,9 @@ describe.skipIf(!siblingPluginPresent("ma-core-tools-plugin"))(
       })
       text = loader.syntheticText()
       sb = loader.sideband()
+      // The loader stores its base holder in a process-wide slot. Release it,
+      // so a later test file in the same process sees no base text.
+      loader.releaseSystemPromptBase()
     })
 
     const bytes = (s: string) => new TextEncoder().encode(s).length

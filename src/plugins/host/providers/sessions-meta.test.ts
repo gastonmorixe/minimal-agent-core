@@ -14,7 +14,10 @@ import { clearModelRegistry, clearProviderRegistry } from "../../../llm/model-re
 import { registerTestProvider } from "../../../llm/test-fixtures.ts"
 import { _resetSessionId, setSessionId } from "../../../session/session-id.ts"
 import { indexMetaFilePath } from "../../../session/session-store.ts"
-import { fixtureSidebandOrNone } from "../../../test-utils/sideband-fixture.ts"
+import {
+  fixtureSidebandOrNone,
+  sidebandFixturePresent,
+} from "../../../test-utils/sideband-fixture.ts"
 import { splitFlatManifest } from "../../../test-utils/split-manifest.ts"
 import { PluginLoader } from "../../loader.ts"
 import { buildPluginHost } from "../factory.ts"
@@ -198,7 +201,7 @@ describe("sessions:meta setTitle content", () => {
       sideband: SB,
     })
 
-  it("sanitizes and caps the title at 80 chars", async () => {
+  it.skipIf(!sidebandFixturePresent())("sanitizes and caps the title at 80 chars", async () => {
     touchSession(SID_A)
     const api = owned()
     await api.setTitle({

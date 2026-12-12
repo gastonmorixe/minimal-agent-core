@@ -14,7 +14,7 @@ import { COMPACTION_USER_MARKER } from "../agent/context-compact.ts"
 import { runCompact } from "../agent/run-compact.ts"
 import type { Message } from "../llm/messages.ts"
 import { NOOP_LIFECYCLE } from "../sdk/lifecycle.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { loadSessionFromText } from "./session-restore.ts"
 import { type CompactRecord, type SessionRecord, SessionStore } from "./session-store.ts"
@@ -146,7 +146,7 @@ const ROW = { kind: "compact", ts: "T", ...BASE }
 const META: CompactMeta = { kind: "local", retained: 0, at: "T" }
 
 describe("restore with and without meta", () => {
-  it("gives identical messages", () => {
+  it.skipIf(!sidebandFixturePresent())("gives identical messages", () => {
     const withMeta = loadSessionFromText(sessionText({ ...ROW, meta: META }), {
       sideband: SB,
     }).messages
@@ -169,13 +169,16 @@ describe("restore with and without meta", () => {
     expect(withMeta.length).toBe(2)
   })
 
-  it("restores a remote row without meta through the marker path", () => {
-    const remote = { ...ROW, compactKind: "remote" }
-    const msgs = loadSessionFromText(sessionText(remote), { sideband: SB }).messages
-    expect(msgs.length).toBe(2)
-    expect(JSON.stringify(msgs)).toContain(COMPACTION_USER_MARKER)
-    expect(JSON.stringify(msgs)).toContain("next")
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "restores a remote row without meta through the marker path",
+    () => {
+      const remote = { ...ROW, compactKind: "remote" }
+      const msgs = loadSessionFromText(sessionText(remote), { sideband: SB }).messages
+      expect(msgs.length).toBe(2)
+      expect(JSON.stringify(msgs)).toContain(COMPACTION_USER_MARKER)
+      expect(JSON.stringify(msgs)).toContain("next")
+    },
+  )
 })
 
 describe("compaction module", () => {

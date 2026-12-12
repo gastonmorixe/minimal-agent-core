@@ -3,6 +3,9 @@ import { join, resolve } from "node:path"
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 
+// hasSb: the real codec is checked out. A test that needs it skips with no codec.
+import { sidebandFixturePresent as hasSb } from "../test-utils/sideband-fixture.ts"
+
 import {
   CORE_TOOLS,
   INLINE_HANDLER_BODY,
@@ -213,7 +216,7 @@ describe("PluginLoader / manifest.hooks", () => {
 // in the cached system prompt would defeat the whole point of skipping.
 // ---------------------------------------------------------------------------
 
-describe("PluginLoader / silent plugins (no PROMPT.md)", () => {
+describe.skipIf(!hasSb())("PluginLoader / silent plugins (no PROMPT.md)", () => {
   const SILENT_ROOT = resolve(__dirname, "../../tmp/loader-silent-tests")
   const SILENT_HOME = join(SILENT_ROOT, "home")
 
@@ -487,7 +490,7 @@ describe("PluginLoader / silent plugins (no PROMPT.md)", () => {
   })
 })
 
-describe("PluginLoader / prompt role composition (<ma::sys::ROLE>)", () => {
+describe.skipIf(!hasSb())("PluginLoader / prompt role composition (<ma::sys::ROLE>)", () => {
   const ROLE_ROOT = resolve(__dirname, "../../tmp/loader-role-tests")
   const ROLE_HOME = join(ROLE_ROOT, "home")
 
@@ -754,7 +757,7 @@ describe("PluginLoader / prompt fragment placement", () => {
     expect(await loader.getPromptBlockAsync()).toBeNull()
   })
 
-  it("default placement still lands in the sessionContext XML path", async () => {
+  it.skipIf(!hasSb())("default placement still lands in the sessionContext XML path", async () => {
     cleanPlugins()
     writePackage(
       PLACE_HOME,
@@ -792,7 +795,7 @@ describe("PluginLoader / prompt fragment placement", () => {
     expect(await loader.getPromptBlockAsync()).toBe(blocks.sessionContext)
   })
 
-  it("mixed fragments: one afterInstructions + one sessionContext", async () => {
+  it.skipIf(!hasSb())("mixed fragments: one afterInstructions + one sessionContext", async () => {
     cleanPlugins()
     writePackage(
       PLACE_HOME,

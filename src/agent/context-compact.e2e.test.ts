@@ -8,7 +8,7 @@ import type { Message } from "../llm/messages.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
 import { AgentCore } from "../sdk/agent-core.ts"
 import type { AgentCoreConfig, ToolExecutor } from "../sdk/ports.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { COMPACTION_USER_MARKER } from "./context-compact.ts"
 
@@ -37,7 +37,7 @@ function minimalCore(messages: Message[]): AgentCore {
 }
 
 describe("AgentCore.compact e2e (local)", () => {
-  it("compacts seeded history via shared runner", async () => {
+  it.skipIf(!sidebandFixturePresent())("compacts seeded history via shared runner", async () => {
     const seed: Message[] = []
     for (let i = 0; i < 12; i++) {
       seed.push({ role: "user", content: `turn ${i}` })

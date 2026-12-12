@@ -2,13 +2,17 @@
  * `createSidebandApi` over the real codec of the sibling plugins checkout
  * (`test-utils/sideband-fixture.ts`). Round trips only: this file holds no
  * wire form.
+ *
+ * Bun runs the body of a skipped `describe` to collect its tests. So each body
+ * uses `fixtureSidebandOrNone`, which does not throw when the codec is
+ * missing. The `skipIf` guard then skips the tests.
  */
 
 import { describe, expect, it } from "bun:test"
 
 import type { ToolAnnotation } from "../../plugin-api/src/types/tool-outcome.ts"
 import { finalizeOutcome } from "../loops/tool-outcome-finalize.ts"
-import { fixtureSideband, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import type { SidebandKind } from "./types.ts"
 
@@ -24,7 +28,7 @@ const KIND: SidebandKind = {
 }
 
 describe.skipIf(!sidebandFixturePresent())("sideband API on the real codec", () => {
-  const sb = fixtureSideband({ extraKinds: [[KIND, "fixture-plugin"]] })
+  const sb = fixtureSidebandOrNone({ extraKinds: [[KIND, "fixture-plugin"]] })
 
   it("render, find, attrs and strip round trip", () => {
     expect(sb.ready).toBe(true)
@@ -45,7 +49,7 @@ describe.skipIf(!sidebandFixturePresent())("sideband API on the real codec", () 
 })
 
 describe.skipIf(!sidebandFixturePresent())("trailing on the real codec and the core kinds", () => {
-  const sb = fixtureSideband()
+  const sb = fixtureSidebandOrNone()
 
   it("gives the whole region raw-output + output-preview + mode-active (the hint misses raw-output)", () => {
     const raw = sb.render("raw-output", {
@@ -68,7 +72,7 @@ describe.skipIf(!sidebandFixturePresent())("trailing on the real codec and the c
 describe.skipIf(!sidebandFixturePresent())(
   "trailing: one bodyEnd rule (the tool round join)",
   () => {
-    const sb = fixtureSideband()
+    const sb = fixtureSidebandOrNone()
     const raw = sb.render("raw-output", { attrs: { path: "/p", size: "1", sha256: "x" } })
     const preview = sb.render("output-preview", { attrs: { shown: 1, total: 2 } })
     const mode = sb.render("mode-active", { attrs: { id: "ask", since: "s" } })

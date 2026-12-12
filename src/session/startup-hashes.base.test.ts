@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, test } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
+import { clearSystemPromptBase } from "../llm/system-prompt-base-registry.ts"
 import type { PluginLoader } from "../plugins/loader.ts"
 import {
   createSystemPromptBaseHolder,
@@ -42,6 +43,10 @@ async function systemHash(loader: PluginLoader): Promise<string> {
 }
 
 describe("startup hash with the base holder of the loader", () => {
+  // A loader of an earlier test file can leave its holder in the process-wide
+  // base slot. The hash then reads that holder. Start each test with no holder.
+  beforeEach(() => clearSystemPromptBase())
+
   test("an empty holder equals no holder (core holds no base text)", async () => {
     const plain = await systemHash(loaderWith())
     const withHolder = await systemHash(loaderWith(createSystemPromptBaseHolder()))

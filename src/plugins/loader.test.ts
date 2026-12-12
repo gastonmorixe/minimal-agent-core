@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test"
 
 import { getDiagnosticBus, type LogEvent, Severity } from "../bus/diagnostic-bus.ts"
+import { sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import {
   CORE_TOOLS,
@@ -64,24 +65,27 @@ describe("PluginLoader", () => {
     expect(loader.getPromptBlock()).toBeNull()
   })
 
-  it("loads a single valid package from the user dir", async () => {
-    tp("alpha", "tool_a", { "PROMPT.md": PROMPT_BODY_A })
-    const loader = await loadSb({
-      userDir: HOME,
-      roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
-      coreToolNames: CORE_TOOLS,
-    })
-    expect(loader.getExtraTools()).toHaveLength(1)
-    expect(loader.getExtraTools()[0].name).toBe("tool_a")
-    expect(loader.hasTool("tool_a")).toBe(true)
-    expect(loader.hasTool("tool_b")).toBe(false)
-    const prompt = loader.getPromptBlock()
-    expect(prompt).toContain('<ma::sys::tool name="tool_a">')
-    expect(prompt).toContain("</ma::sys::tool>")
-    expect(prompt).toContain(PROMPT_BODY_A)
-    expect(prompt).not.toContain("ma::plugin")
-    expect(prompt).not.toContain("alpha")
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "loads a single valid package from the user dir",
+    async () => {
+      tp("alpha", "tool_a", { "PROMPT.md": PROMPT_BODY_A })
+      const loader = await loadSb({
+        userDir: HOME,
+        roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
+        coreToolNames: CORE_TOOLS,
+      })
+      expect(loader.getExtraTools()).toHaveLength(1)
+      expect(loader.getExtraTools()[0].name).toBe("tool_a")
+      expect(loader.hasTool("tool_a")).toBe(true)
+      expect(loader.hasTool("tool_b")).toBe(false)
+      const prompt = loader.getPromptBlock()
+      expect(prompt).toContain('<ma::sys::tool name="tool_a">')
+      expect(prompt).toContain("</ma::sys::tool>")
+      expect(prompt).toContain(PROMPT_BODY_A)
+      expect(prompt).not.toContain("ma::plugin")
+      expect(prompt).not.toContain("alpha")
+    },
+  )
 
   it("loads from project dir and project shadows user with same id", async () => {
     writePackage(HOME, "beta", toolManifest("beta", "tool_user", "./h.ts"), {
@@ -191,23 +195,26 @@ describe("PluginLoader", () => {
     expect(result.ansi).toBe("[rendered:diff:hello]")
   })
 
-  it("composes a prompt block with core preamble + plugin sections", async () => {
-    tp("pa", "tool_a", { "PROMPT.md": PROMPT_BODY_A })
-    tp("pb", "tool_b", { "PROMPT.md": PROMPT_BODY_B })
-    const loader = await loadSb({
-      userDir: HOME,
-      roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
-      coreToolNames: CORE_TOOLS,
-    })
-    const block = loader.getPromptBlock()
-    expect(block).toBeString()
-    expect(block).not.toContain("ma::plugin")
-    expect(block).toContain('<ma::sys::tool name="tool_a">')
-    expect(block).toContain('<ma::sys::tool name="tool_b">')
-    expect(block).toContain(PROMPT_BODY_A)
-    expect(block).toContain(PROMPT_BODY_B)
-    expect(block!.indexOf("tool_a")).toBeLessThan(block!.indexOf("tool_b"))
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "composes a prompt block with core preamble + plugin sections",
+    async () => {
+      tp("pa", "tool_a", { "PROMPT.md": PROMPT_BODY_A })
+      tp("pb", "tool_b", { "PROMPT.md": PROMPT_BODY_B })
+      const loader = await loadSb({
+        userDir: HOME,
+        roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
+        coreToolNames: CORE_TOOLS,
+      })
+      const block = loader.getPromptBlock()
+      expect(block).toBeString()
+      expect(block).not.toContain("ma::plugin")
+      expect(block).toContain('<ma::sys::tool name="tool_a">')
+      expect(block).toContain('<ma::sys::tool name="tool_b">')
+      expect(block).toContain(PROMPT_BODY_A)
+      expect(block).toContain(PROMPT_BODY_B)
+      expect(block!.indexOf("tool_a")).toBeLessThan(block!.indexOf("tool_b"))
+    },
+  )
 
   it("rejects a subprocess handler whose executable is missing", async () => {
     writePackage(HOME, "sp", {
@@ -321,22 +328,25 @@ describe("PluginLoader", () => {
     expect(loader.hasInlineTag("spk")).toBe(true)
   })
 
-  it("loads embedded plugins from <embeddedDir>/plugins/", async () => {
-    writePackage(EMBEDDED, "emb1", toolManifest("emb1", "tool_emb", "./h.ts"), {
-      "h.ts": TOOL_HANDLER_BODY,
-      "PROMPT.md": "embedded plugin prompt",
-    })
-    const loader = await loadSb({
-      embeddedDir: EMBEDDED,
-      userDir: join(ROOT, "nope-user"),
-      roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
-      coreToolNames: CORE_TOOLS,
-    })
-    expect(loader.hasTool("tool_emb")).toBe(true)
-    const block = loader.getPromptBlock()
-    expect(block).toContain('<ma::sys::tool name="tool_emb">')
-    expect(block).toContain("embedded plugin prompt")
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "loads embedded plugins from <embeddedDir>/plugins/",
+    async () => {
+      writePackage(EMBEDDED, "emb1", toolManifest("emb1", "tool_emb", "./h.ts"), {
+        "h.ts": TOOL_HANDLER_BODY,
+        "PROMPT.md": "embedded plugin prompt",
+      })
+      const loader = await loadSb({
+        embeddedDir: EMBEDDED,
+        userDir: join(ROOT, "nope-user"),
+        roots: { project: [join(ROOT, "nope-project", ".agents", "plugins")] },
+        coreToolNames: CORE_TOOLS,
+      })
+      expect(loader.hasTool("tool_emb")).toBe(true)
+      const block = loader.getPromptBlock()
+      expect(block).toContain('<ma::sys::tool name="tool_emb">')
+      expect(block).toContain("embedded plugin prompt")
+    },
+  )
 
   it("project plugins live at <projectDir>/.agents/plugins/, not <projectDir>/plugins/", async () => {
     writePackage(PROJECT, "old_path", toolManifest("old_path", "tool_old", "./h.ts"), {

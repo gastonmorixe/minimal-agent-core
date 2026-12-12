@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import type { SessionRecord } from "./session-store.ts"
 import {
@@ -21,16 +21,19 @@ function user(content: string | unknown[]): SessionRecord {
 }
 
 describe("firstRealUserText", () => {
-  test("skips a policy block and a self-closing mode-change tag", () => {
-    const recs = [
-      user(
-        '<ma::agent::mode-change from="default" to="ask" at="x" /> fix the parser <ma::agent::policy>Current local time: 2026</ma::agent::policy>',
-      ),
-    ]
-    expect(firstRealUserText(recs, undefined, SB)).toBe("fix the parser")
-  })
+  test.skipIf(!sidebandFixturePresent())(
+    "skips a policy block and a self-closing mode-change tag",
+    () => {
+      const recs = [
+        user(
+          '<ma::agent::mode-change from="default" to="ask" at="x" /> fix the parser <ma::agent::policy>Current local time: 2026</ma::agent::policy>',
+        ),
+      ]
+      expect(firstRealUserText(recs, undefined, SB)).toBe("fix the parser")
+    },
+  )
 
-  test("joins text blocks and skips the injected ones", () => {
+  test.skipIf(!sidebandFixturePresent())("joins text blocks and skips the injected ones", () => {
     const recs = [
       user([
         { type: "text", text: '<ma::agent::mode-change from="a" to="b" />' },
@@ -42,14 +45,17 @@ describe("firstRealUserText", () => {
     expect(firstRealUserText(recs, undefined, SB)).toBe("go now")
   })
 
-  test("a user record with only injected text is skipped for the next one", () => {
-    const recs = [
-      { kind: "meta", formatVersion: 1, sid: "s", createdAt: TS } as unknown as SessionRecord,
-      user("<ma::agent::session-resumed>resumed</ma::agent::session-resumed>"),
-      user("<system-reminder>be nice</system-reminder> real prompt"),
-    ]
-    expect(firstRealUserText(recs, undefined, SB)).toBe("real prompt")
-  })
+  test.skipIf(!sidebandFixturePresent())(
+    "a user record with only injected text is skipped for the next one",
+    () => {
+      const recs = [
+        { kind: "meta", formatVersion: 1, sid: "s", createdAt: TS } as unknown as SessionRecord,
+        user("<ma::agent::session-resumed>resumed</ma::agent::session-resumed>"),
+        user("<system-reminder>be nice</system-reminder> real prompt"),
+      ]
+      expect(firstRealUserText(recs, undefined, SB)).toBe("real prompt")
+    },
+  )
 
   test("takes the task after a sub-agent role preamble", () => {
     const recs = [
@@ -66,29 +72,35 @@ describe("firstRealUserText", () => {
     expect(out.length).toBe(10)
   })
 
-  test("returns empty text when no user record has real text", () => {
-    expect(firstRealUserText([], undefined, SB)).toBe("")
-    expect(
-      firstRealUserText([user("<ma::agent::policy>x</ma::agent::policy>")], undefined, SB),
-    ).toBe("")
-  })
+  test.skipIf(!sidebandFixturePresent())(
+    "returns empty text when no user record has real text",
+    () => {
+      expect(firstRealUserText([], undefined, SB)).toBe("")
+      expect(
+        firstRealUserText([user("<ma::agent::policy>x</ma::agent::policy>")], undefined, SB),
+      ).toBe("")
+    },
+  )
 
-  test("stripInjectedContext removes a lone tag", () => {
+  test.skipIf(!sidebandFixturePresent())("stripInjectedContext removes a lone tag", () => {
     expect(stripInjectedContext("<ma::agent::tasks>a", SB).trim()).toBe("a")
   })
 
-  test("m1: a self-closing tag, then a block of the same name, keeps the text between", () => {
-    const t =
-      '<ma::agent::mode-change from="a" />REAL<ma::agent::mode-change>x</ma::agent::mode-change>'
-    expect(firstRealUserText([user(t)], undefined, SB)).toBe("REAL")
-  })
+  test.skipIf(!sidebandFixturePresent())(
+    "m1: a self-closing tag, then a block of the same name, keeps the text between",
+    () => {
+      const t =
+        '<ma::agent::mode-change from="a" />REAL<ma::agent::mode-change>x</ma::agent::mode-change>'
+      expect(firstRealUserText([user(t)], undefined, SB)).toBe("REAL")
+    },
+  )
 
-  test("m1: nested blocks of the same name leak nothing", () => {
+  test.skipIf(!sidebandFixturePresent())("m1: nested blocks of the same name leak nothing", () => {
     const t = "<ma::a::b>LEAK<ma::a::b>in</ma::a::b> LEAK</ma::a::b> REAL"
     expect(firstRealUserText([user(t)], undefined, SB)).toBe("REAL")
   })
 
-  test("m1: an unclosed block line is removed", () => {
+  test.skipIf(!sidebandFixturePresent())("m1: an unclosed block line is removed", () => {
     const t = "<ma::agent::policy>Current local time: 2026\nfix the bug"
     expect(firstRealUserText([user(t)], undefined, SB)).toBe("fix the bug")
   })
@@ -117,30 +129,33 @@ describe("computeSessionSummary", () => {
     agentVersion: "t",
   } as SessionRecord
 
-  test("counts user turns, takes the last time, and the detach status", () => {
-    const recs: SessionRecord[] = [
-      meta,
-      user("<ma::agent::policy>p</ma::agent::policy>hello"),
-      {
-        kind: "assistant",
-        ts: "2026-11-19T10:01:00.000Z",
-        content: [{ type: "text", text: "hi" }],
-        stopReason: "end_turn",
-        usage: { input_tokens: 10, output_tokens: 5 },
-      } as SessionRecord,
-      user("again"),
-      { kind: "detach", ts: "2026-11-19T10:05:00.000Z", pid: 1, reason: "exit", exitCode: 0 },
-    ]
-    const s = computeSessionSummary(recs, { sideband: SB })
-    expect(s.title).toBe("hello")
-    expect(s.turns).toBe(2)
-    expect(s.tokens).toBe(15)
-    expect(s.estimated).toBe(false)
-    expect(s.endedAt).toBe("2026-11-19T10:05:00.000Z")
-    expect(s.status).toBe("done")
-    // No registered price for the model: no cost field.
-    expect("costUsd" in s).toBe(false)
-  })
+  test.skipIf(!sidebandFixturePresent())(
+    "counts user turns, takes the last time, and the detach status",
+    () => {
+      const recs: SessionRecord[] = [
+        meta,
+        user("<ma::agent::policy>p</ma::agent::policy>hello"),
+        {
+          kind: "assistant",
+          ts: "2026-11-19T10:01:00.000Z",
+          content: [{ type: "text", text: "hi" }],
+          stopReason: "end_turn",
+          usage: { input_tokens: 10, output_tokens: 5 },
+        } as SessionRecord,
+        user("again"),
+        { kind: "detach", ts: "2026-11-19T10:05:00.000Z", pid: 1, reason: "exit", exitCode: 0 },
+      ]
+      const s = computeSessionSummary(recs, { sideband: SB })
+      expect(s.title).toBe("hello")
+      expect(s.turns).toBe(2)
+      expect(s.tokens).toBe(15)
+      expect(s.estimated).toBe(false)
+      expect(s.endedAt).toBe("2026-11-19T10:05:00.000Z")
+      expect(s.status).toBe("done")
+      // No registered price for the model: no cost field.
+      expect("costUsd" in s).toBe(false)
+    },
+  )
 
   test("0 turns for a session with only meta", () => {
     const s = computeSessionSummary([meta], { sideband: SB })

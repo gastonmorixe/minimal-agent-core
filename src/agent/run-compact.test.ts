@@ -28,7 +28,7 @@ import {
 } from "../plugins/system-prompt-base.ts"
 import { NOOP_LIFECYCLE } from "../sdk/lifecycle.ts"
 import { COMPACT_TEST_TEXT } from "../test-utils/compact-test-text.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { agentCompact, type CompactableAgent } from "./agent-compact-methods.ts"
 import { COMPACTION_USER_MARKER, type CompactStats } from "./context-compact.ts"
@@ -38,36 +38,39 @@ import { runCompact } from "./run-compact.ts"
 const SB = fixtureSidebandOrNone()
 
 describe("runCompact local path", () => {
-  it("rewrites history in place with a local checkpoint when remote is forced off", async () => {
-    const messages: Message[] = []
-    for (let i = 0; i < 10; i++) {
-      messages.push({ role: "user", content: `u${i}` })
-      messages.push({ role: "assistant", content: `a${i}` })
-    }
-    const before = messages.length
-    const notes: string[] = []
-    const stats = await runCompact({
-      text: COMPACT_TEST_TEXT,
-      sideband: SB,
-      lifecycle: NOOP_LIFECYCLE,
-      messages,
-      model: "does-not-matter",
-      auth: { type: "api-key", token: "x" },
-      reason: "manual",
-      preferRemote: false,
-      appendNote: (t) => notes.push(t),
-    })
-    expect(stats.kind).toBe("local")
-    expect(stats.messagesBefore).toBe(before)
-    expect(stats.messagesAfter).toBeLessThan(before)
-    expect(messages.length).toBe(stats.messagesAfter)
-    const firstText =
-      typeof messages[0].content === "string"
-        ? messages[0].content
-        : messages[0].content.map((b) => (b.type === "text" ? b.text : "")).join("")
-    expect(firstText).toContain(COMPACTION_USER_MARKER)
-    expect(notes.some((n) => n.includes("compact: local"))).toBe(true)
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "rewrites history in place with a local checkpoint when remote is forced off",
+    async () => {
+      const messages: Message[] = []
+      for (let i = 0; i < 10; i++) {
+        messages.push({ role: "user", content: `u${i}` })
+        messages.push({ role: "assistant", content: `a${i}` })
+      }
+      const before = messages.length
+      const notes: string[] = []
+      const stats = await runCompact({
+        text: COMPACT_TEST_TEXT,
+        sideband: SB,
+        lifecycle: NOOP_LIFECYCLE,
+        messages,
+        model: "does-not-matter",
+        auth: { type: "api-key", token: "x" },
+        reason: "manual",
+        preferRemote: false,
+        appendNote: (t) => notes.push(t),
+      })
+      expect(stats.kind).toBe("local")
+      expect(stats.messagesBefore).toBe(before)
+      expect(stats.messagesAfter).toBeLessThan(before)
+      expect(messages.length).toBe(stats.messagesAfter)
+      const firstText =
+        typeof messages[0].content === "string"
+          ? messages[0].content
+          : messages[0].content.map((b) => (b.type === "text" ? b.text : "")).join("")
+      expect(firstText).toContain(COMPACTION_USER_MARKER)
+      expect(notes.some((n) => n.includes("compact: local"))).toBe(true)
+    },
+  )
 
   it("is a no-op stats-wise on empty history", async () => {
     const messages: Message[] = []
@@ -352,25 +355,28 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
     }
   })
 
-  it("no compaction text: tail and remote (no adapter.compact) still compact, tag line only (Q2)", async () => {
-    for (const mode of ["tail", "remote"] as const) {
-      const messages = hist()
-      const stats = await runCompact({
-        lifecycle: NOOP_LIFECYCLE,
-        sideband: SB,
-        messages,
-        model: "does-not-matter",
-        auth: { type: "api-key", token: "x" },
-        reason: "manual",
-        mode,
-        keepTail: 2,
-      })
-      expect(stats.kind).toBe("local")
-      expect(messages.length).toBe(3)
-      const kind = mode === "tail" ? "tail" : "local"
-      expect(stats.checkpointText).toBe(`${COMPACTION_USER_MARKER} kind="${kind}" />`)
-    }
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "no compaction text: tail and remote (no adapter.compact) still compact, tag line only (Q2)",
+    async () => {
+      for (const mode of ["tail", "remote"] as const) {
+        const messages = hist()
+        const stats = await runCompact({
+          lifecycle: NOOP_LIFECYCLE,
+          sideband: SB,
+          messages,
+          model: "does-not-matter",
+          auth: { type: "api-key", token: "x" },
+          reason: "manual",
+          mode,
+          keepTail: 2,
+        })
+        expect(stats.kind).toBe("local")
+        expect(messages.length).toBe(3)
+        const kind = mode === "tail" ? "tail" : "local"
+        expect(stats.checkpointText).toBe(`${COMPACTION_USER_MARKER} kind="${kind}" />`)
+      }
+    },
+  )
 
   it("FAIL-FIRST: local mode with throwing summary sets stats.summaryError on stub fallback", async () => {
     registerTestProvider({

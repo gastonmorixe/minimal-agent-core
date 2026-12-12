@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "bun:test"
 
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import {
   foldRecordsForDisplay,
@@ -93,7 +93,7 @@ describe("foldRecordsForDisplay vs foldRecordsForModel", () => {
     expect(msgs[0]).toMatchObject({ content: "first" })
   })
 
-  it("loadSessionFromText uses model fold by default", () => {
+  it.skipIf(!sidebandFixturePresent())("loadSessionFromText uses model fold by default", () => {
     const text = records.map((r) => JSON.stringify(r)).join("\n") + "\n"
     const loaded = loadSessionFromText(text, { sideband: SB })
     const first =
@@ -109,18 +109,21 @@ describe("foldRecordsForDisplay vs foldRecordsForModel", () => {
     expect(foldRecordsForDisplay(loaded.records).length).toBe(6)
   })
 
-  it("repairMessages keeps compact checkpoint when merging consecutive users", () => {
-    const text = records.map((r) => JSON.stringify(r)).join("\n") + "\n"
-    const loaded = loadSessionFromText(text, { sideband: SB })
-    const joined = loaded.messages
-      .map((m) =>
-        typeof m.content === "string"
-          ? m.content
-          : m.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
-      )
-      .join("\n")
-    expect(joined).toContain("checkpoint")
-    expect(joined).toContain("after compact")
-    expect(joined).not.toContain("first")
-  })
+  it.skipIf(!sidebandFixturePresent())(
+    "repairMessages keeps compact checkpoint when merging consecutive users",
+    () => {
+      const text = records.map((r) => JSON.stringify(r)).join("\n") + "\n"
+      const loaded = loadSessionFromText(text, { sideband: SB })
+      const joined = loaded.messages
+        .map((m) =>
+          typeof m.content === "string"
+            ? m.content
+            : m.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
+        )
+        .join("\n")
+      expect(joined).toContain("checkpoint")
+      expect(joined).toContain("after compact")
+      expect(joined).not.toContain("first")
+    },
+  )
 })

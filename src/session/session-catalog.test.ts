@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { jsonLines } from "../test-utils/json-lines.ts"
 import { perfBudgetMs } from "../test-utils/perf-budget.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { defaultSessionCatalogIo, listSessions, type SessionCatalogIo } from "./session-catalog.ts"
 import { parseSessionIndexText, readParsedSessionIndex, readSessionIndex } from "./session-index.ts"
@@ -29,6 +29,8 @@ import {
 } from "./session-store.ts"
 
 const SB = fixtureSidebandOrNone()
+/** A test that needs the real codec. It skips when the codec is missing. */
+const testSb = test.skipIf(!sidebandFixturePresent())
 
 // ---------------------------------------------------------------------------
 // Helpers: an isolated sessions dir per test.
@@ -228,7 +230,7 @@ describe("index lineage (leadSid, agentId, role)", () => {
 // ---------------------------------------------------------------------------
 
 describe("index summary line", () => {
-  test("appendDetach appends a summary line", () => {
+  testSb("appendDetach appends a summary line", () => {
     seedSession("s-close", {
       minute: 0,
       prompts: ['<ma::agent::mode-change from="a" to="b" /> build it', "next"],
@@ -541,7 +543,7 @@ describe("listSessions lazy summary", () => {
     setMtime(sid, iso(minute))
   }
 
-  test("computes the summary of a returned row and appends it once", () => {
+  testSb("computes the summary of a returned row and appends it once", () => {
     seedOld("old-1", 0, "legacy prompt")
     seedOld("old-2", 1, "second legacy")
     const io = countingIo()
@@ -563,7 +565,7 @@ describe("listSessions lazy summary", () => {
     expect(io2.appends).toBe(0)
   })
 
-  test("writeSummaries:false computes but writes nothing", () => {
+  testSb("writeSummaries:false computes but writes nothing", () => {
     seedOld("old-3", 0, "dry run")
     const before = readFileSync(indexFilePath(dir), "utf-8")
     const out = listSessions({ dir, writeSummaries: false, sideband: SB })

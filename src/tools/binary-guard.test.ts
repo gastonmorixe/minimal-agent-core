@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { NO_SIDEBAND } from "../sideband/api.ts"
-import { fixtureSidebandOrNone } from "../test-utils/sideband-fixture.ts"
+import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 import {
   fixtureSyntheticTextResolver,
   textFixturesPresent,
@@ -113,14 +113,16 @@ describe("isBinaryOptIn / injectBinaryOptInArg", () => {
 
 const fx = () => (textFixturesPresent() ? fixtureSyntheticTextResolver() : undefined)
 const needFx = !textFixturesPresent()
+/** True when the real codec is missing: the tests that pin tag bytes skip. */
+const needSb = !sidebandFixturePresent()
 
 describe("formatBinaryResultMessage", () => {
-  test("bare core: the tag alone (no provider)", () => {
+  test.skipIf(needSb)("bare core: the tag alone (no provider)", () => {
     const msg = formatBinaryResultMessage(SB, { mime: "application/pdf", sizeBytes: 10 })
     expect(msg).toBe('<ma::agent::binary-result mime="application/pdf" size="10B" />')
   })
 
-  test.skipIf(needFx)("emits ma::agent::binary-result tag with attrs", () => {
+  test.skipIf(needFx || needSb)("emits ma::agent::binary-result tag with attrs", () => {
     const msg = formatBinaryResultMessage(SB, {
       mime: "application/pdf",
       sizeBytes: 5_200_000,
@@ -139,7 +141,7 @@ describe("formatBinaryResultMessage", () => {
 })
 
 describe("formatBinaryOptInContent", () => {
-  test("inlines base64 under the cap", () => {
+  test.skipIf(needSb)("inlines base64 under the cap", () => {
     const bytes = new TextEncoder().encode("%PDF-1.4 small")
     const msg = formatBinaryOptInContent(SB, {
       bytes,
@@ -150,7 +152,7 @@ describe("formatBinaryOptInContent", () => {
     expect(msg).toContain(Buffer.from(bytes).toString("base64"))
   })
 
-  test.skipIf(needFx)("withholds when over the inline cap", () => {
+  test.skipIf(needFx || needSb)("withholds when over the inline cap", () => {
     const bytes = new Uint8Array(MAX_INLINE_BINARY_BYTES + 1)
     bytes[0] = 0x25 // %
     const msg = formatBinaryOptInContent(SB, {
