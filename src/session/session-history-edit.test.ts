@@ -101,6 +101,43 @@ describe("history edit transaction", () => {
     ).toBe(false)
   })
 
+  // F14 (spec S7, T11): the prefix gets the same adjacent-user merge as resume.
+  it("keeps every text of adjacent user records in the prefix", () => {
+    const { dir, sid } = fixture()
+    const store = SessionStore.open({
+      sid,
+      model: "test",
+      cwd: "/project",
+      systemHash: "system",
+      toolsHash: "tools",
+      agentVersion: "0",
+      dir,
+      existsOk: true,
+    })
+    store.appendAssistant([{ type: "tool_use", id: "u1", name: "Bash", input: {} }], "tool_use")
+    store.appendToolResult({
+      type: "tool_result",
+      tool_use_id: "u1",
+      content: "ok",
+      is_error: false,
+    })
+    store.appendUser("typed")
+    store.appendUser("A38 digest")
+    store.appendUser("A39 digest")
+    store.appendAssistant([{ type: "text", text: "ok" }], "end_turn")
+    const target = store.appendUser("edit me")
+    const prepared = prepareHistoryEdit({ sid, targetUserId: target }, { dir })
+    if (!prepared.ok) throw new Error(prepared.message)
+    const merged = prepared.modelMessages.at(-2)
+    const blocks = Array.isArray(merged?.content) ? merged.content : []
+    expect(blocks.map((b) => (b.type === "text" ? b.text : b.type))).toEqual([
+      "tool_result",
+      "typed",
+      "A38 digest",
+      "A39 digest",
+    ])
+  })
+
   it("strictly cuts before the selected prompt and writes an audit record", () => {
     const { dir, sid, ids } = fixture()
     const begun = beginHistoryEdit({ sid, targetUserId: ids[1] }, { dir, now: () => new Date(0) })

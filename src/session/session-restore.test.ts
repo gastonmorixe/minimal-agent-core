@@ -249,11 +249,11 @@ describe("repairTrailingTurn", () => {
 
   // Step 4 of repair: when two user messages end up adjacent in the
   // output (typically because an assistant turn between them was
-  // dropped by step 1), drop the EARLIER one. The later one is the
-  // live conversation; the earlier one was an orphan prompt that
-  // already had its retry chance via `pendingDraft` on the prior
-  // resume. See the function doc for the full multi-resume scenario.
-  it("drops the EARLIER user in a [user, user, assistant] adjacency", () => {
+  // dropped by step 1), join them in one message, earlier content
+  // first, as live `appendUserTurn` does (spec S7, F14). The API rejects
+  // two user messages in a row. Only a later `turn-aborted` marker drops
+  // the earlier text (see `session-restore.adjacent-user.test.ts`).
+  it("joins a [user, user, assistant] adjacency, earlier text first", () => {
     const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: "go" }] },
       { role: "user", content: [{ type: "text", text: "hello again" }] },
@@ -262,12 +262,12 @@ describe("repairTrailingTurn", () => {
     const repaired = repairTrailingTurn(messages)
     expect(repaired).toHaveLength(2)
     expect(repaired[0].role).toBe("user")
-    const firstUserText = (repaired[0].content as Array<{ type: string; text?: string }>)[0].text
-    expect(firstUserText).toBe("hello again")
+    const texts = (repaired[0].content as Array<{ type: string; text?: string }>).map((b) => b.text)
+    expect(texts).toEqual(["go", "hello again"])
     expect(repaired[1].role).toBe("assistant")
   })
 
-  it("collapses a run of 3+ consecutive user messages to the last one", () => {
+  it("joins a run of 3+ consecutive user messages into the last one", () => {
     const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: "a" }] },
       { role: "user", content: [{ type: "text", text: "b" }] },
@@ -276,7 +276,8 @@ describe("repairTrailingTurn", () => {
     ]
     const repaired = repairTrailingTurn(messages)
     expect(repaired).toHaveLength(2)
-    expect((repaired[0].content as Array<{ type: string; text?: string }>)[0].text).toBe("c")
+    const texts = (repaired[0].content as Array<{ type: string; text?: string }>).map((b) => b.text)
+    expect(texts).toEqual(["a", "b", "c"])
   })
 
   it("collapse pass is a no-op when users are already alternating with assistants", () => {

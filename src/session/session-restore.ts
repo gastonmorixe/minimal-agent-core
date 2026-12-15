@@ -40,6 +40,7 @@ import {
   type SessionRecord,
   sessionFilePath,
 } from "./session-store.ts"
+import { collapseAdjacentUsers } from "./user-run-collapse.ts"
 
 export { appendUserTurn }
 
@@ -474,15 +475,15 @@ function isCutOffToolTurn(input: Message[], i: number): boolean {
  *
  * 3. Consecutive `user` messages in the output. The Anthropic API
  *    rejects `[user, user]` with "messages: roles must alternate". This
- *    pattern arises in append-only logs across multiple resumes: run 1
- *    appends `user(A) + assistant(tool_use)` then crashes; run 2 loads,
- *    surfaces `user(A)` as `pendingDraft`, the user discards it and
- *    types `user(B)`, which appends to the same log; run 3 loads and
- *    repair-step-1 drops the orphan assistant, leaving `[user(A), user(B), …]`. We drop the EARLIER user (it was never replied to,
- *    and the later one is the conversation the user actually moved on
- *    to). The dropped prompt is unrecoverable here — its retry chance
- *    was at the FIRST resume via `pendingDraft`. Surfacing it at run 3
- *    would be wrong because the user already chose to move on.
+ *    pattern arises when one round writes more than one user record
+ *    (queued text, session context, a digest, the wrap-up note), when a
+ *    tool_result record and a user record follow one assistant, when a
+ *    `session-resumed` marker follows a first prompt, and when step 1
+ *    drops an orphan assistant between two prompts. We join each run in
+ *    one message and keep all content, as live `appendUserTurn` does
+ *    (spec S7, F14). The earlier text goes only when the later message
+ *    starts with a `turn-aborted` marker and the run before it has no
+ *    tool_result: live abort rollback popped that text.
  *
  * 4. Empty `text` content blocks (`{type:"text", text:""}`). The
  *    Anthropic API rejects these with "messages: text content blocks
@@ -512,8 +513,8 @@ export function repairMessages(
     /**
      * The sideband reader that finds a compaction checkpoint in old history
      * (design step 8). A checkpoint that this fold made is known without
-     * it. Default `NO_SIDEBAND`: an old checkpoint text is not detected, so
-     * the collapse drops its text like a plain earlier user.
+     * it. It also reads an old `turn-aborted` marker text that has no block
+     * mark. Default `NO_SIDEBAND`: only block marks count.
      */
     sideband?: SidebandReader
   },
@@ -611,77 +612,15 @@ export function repairMessages(
     }
   }
 
-  // Step 4: collapse consecutive `user` messages. Three distinct
-  // scenarios produce a `[user, user]` adjacency in `out`:
-  //
-  // 1. ABANDONED PROMPT across multi-resume. Run 1 appends
-  //    `user(A) + assistant(tool_use)` then crashes. Run 2 surfaces
-  //    user(A) as `pendingDraft`; the user discards it and types
-  //    `user(B)`, which appends to the same log. Run 3 loads,
-  //    step 1 drops the orphan assistant, leaving `[user(A), user(B)]`.
-  //    user(A) is pure text, never replied to. The user already chose
-  //    to move on; we drop user(A).
-  //
-  // 2. TOOL-RESULT SPLIT in a clean live turn. Sequence on disk:
-  //      asst(tool_use X) → tool_result(X) → user("new prompt")
-  //    foldRecords synthesizes a user message for the tool_result
-  //    (because the preceding message is an assistant) and ALSO pushes
-  //    a user message for the explicit user record. Result:
-  //      [asst(tool_use X), user([tool_result X]), user([text])]
-  //    The earlier user carries the load-bearing tool_result that
-  //    pairs with the assistant's tool_use. Dropping it (the original
-  //    naive policy) leaves the assistant orphaned and the next API
-  //    send 400s with "tool_use ids were found without tool_result
-  //    blocks immediately after". Instead: PREPEND any tool_result
-  //    blocks from the earlier user onto the later user (preserving
-  //    the tool_results-first invariant from step 3b), then drop the
-  //    earlier user's shell.
-  //
-  // 3. DURABLE COMPACT CHECKPOINT. `foldRecordsForModel` injects the
-  //    compact's replacementMessages (often a single user checkpoint)
-  //    then continues with later user turns. That yields
-  //    `[user(checkpoint), user(next prompt), …]`. Dropping the
-  //    checkpoint would erase the whole point of compact. Merge the
-  //    checkpoint text into the later user as a leading text block.
-  //
-  // Walks backwards so the last user in each run is naturally retained
-  // and we can transfer/drop the earlier ones in place without index
-  // juggling.
-  const collapsed: Message[] = []
-  for (let i = out.length - 1; i >= 0; i--) {
-    const cur = out[i]
-    const prev = collapsed[collapsed.length - 1] // already-pushed = NEXT in original order
-    if (cur.role === "user" && prev?.role === "user") {
-      // Salvage any tool_result blocks from `cur` (the earlier user)
-      // into `prev` (the later user). Non-tool-result content from
-      // `cur` is dropped : in scenario 1 it's an abandoned prompt; in
-      // scenario 2 the earlier user only carries tool_results anyway.
-      // Exception: compact checkpoints (scenario 3) keep their text.
-      if (checkpointMessages.has(cur) || isCompactionCheckpointMessage(cur, sb)) {
-        mergeUserContentInto(prev, cur, { keepText: true })
-      } else if (Array.isArray(cur.content) && Array.isArray(prev.content)) {
-        const carriedResults = cur.content.filter((b) => b.type === "tool_result")
-        if (carriedResults.length > 0) {
-          // Prepend so tool_results stay first in the merged message.
-          // `prev.content` already has its own tool_results at the
-          // front (step 3b), so we end up with
-          //   [...cur.tool_results, ...prev.tool_results, ...prev.rest]
-          // which is the order the API requires.
-          prev.content = [...carriedResults, ...prev.content]
-        }
-      } else if (Array.isArray(cur.content) && typeof prev.content === "string") {
-        // Later user is plain string; still salvage tool_results if any.
-        const carriedResults = cur.content.filter((b) => b.type === "tool_result")
-        if (carriedResults.length > 0) {
-          prev.content = [...carriedResults, { type: "text", text: prev.content }]
-        }
-      }
-      continue
-    }
-    collapsed.push(cur)
-  }
-  collapsed.reverse()
-  return collapsed
+  // Step 4: join each run of consecutive `user` messages into one message.
+  // The API rejects two user messages in a row. All content is kept, as
+  // live `appendUserTurn` keeps it. The only drop copies a live abort
+  // rollback. See `collapseAdjacentUsers` for the order and the rule.
+  return collapseAdjacentUsers(
+    out,
+    sb,
+    (m) => checkpointMessages.has(m) || isCompactionCheckpointMessage(m, sb),
+  )
 }
 
 /** The sideband kind of the compact checkpoint tag. */
@@ -703,38 +642,6 @@ function isCompactionCheckpointMessage(msg: Message, sb: SidebandReader): boolea
       b.type === "text" &&
       (b.sideband?.kind === COMPACTION_KIND || (typeof b.text === "string" && sb.has(b.text, q))),
   )
-}
-
-/**
- * Merge earlier user content into later user for consecutive-user collapse.
- * Always salvages tool_result blocks. When `keepText`, also keeps text
- * blocks from the earlier message (compact checkpoints).
- */
-function mergeUserContentInto(later: Message, earlier: Message, opts: { keepText: boolean }): void {
-  const earlierBlocks: ContentBlock[] =
-    typeof earlier.content === "string"
-      ? earlier.content.length > 0
-        ? [{ type: "text", text: earlier.content }]
-        : []
-      : Array.isArray(earlier.content)
-        ? earlier.content
-        : []
-  const toolResults = earlierBlocks.filter((b) => b.type === "tool_result")
-  const textBlocks = opts.keepText ? earlierBlocks.filter((b) => b.type === "text") : []
-  if (toolResults.length === 0 && textBlocks.length === 0) return
-
-  if (typeof later.content === "string") {
-    later.content = [
-      ...toolResults,
-      ...textBlocks,
-      ...(later.content.length > 0 ? [{ type: "text" as const, text: later.content }] : []),
-    ]
-    return
-  }
-  if (Array.isArray(later.content)) {
-    // tool_results first, then checkpoint text, then later content.
-    later.content = [...toolResults, ...textBlocks, ...later.content]
-  }
 }
 
 /** Back-compat alias for `repairMessages`. */

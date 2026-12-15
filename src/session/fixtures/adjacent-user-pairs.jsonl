@@ -1,0 +1,22 @@
+{"kind":"meta","formatVersion":1,"sid":"adjacent-user-pairs","createdAt":"2026-12-15T10:00:00.000Z","model":"test-model","cwd":"/work","systemHash":"s","toolsHash":"t","agentVersion":"0.1.0"}
+{"kind":"attach","ts":"2026-12-15T10:00:00.100Z","pid":100,"ppid":1,"startTime":"t0","hostname":"host","agentVersion":"0.1.0"}
+{"kind":"user","ts":"2026-12-15T10:00:01.000Z","content":[{"type":"text","text":"first prompt P1"}],"id":"u1"}
+{"kind":"detach","ts":"2026-12-15T10:00:02.000Z","pid":100,"reason":"signal"}
+{"kind":"attach","ts":"2026-12-15T10:01:00.000Z","pid":101,"ppid":1,"startTime":"t1","hostname":"host","agentVersion":"0.1.0"}
+{"kind":"target_switch","ts":"2026-12-15T10:01:00.500Z","model":"test-model-2","discardedThinking":false}
+{"kind":"user","ts":"2026-12-15T10:01:01.000Z","content":[{"type":"text","text":"resumed","sideband":{"kind":"session-resumed"}},{"type":"text","text":"policy","sideband":{"kind":"policy"}}],"id":"u2"}
+{"kind":"assistant","ts":"2026-12-15T10:01:02.000Z","content":[{"type":"text","text":"answer to P1"}],"stopReason":"end_turn"}
+{"kind":"user","ts":"2026-12-15T10:02:00.000Z","content":[{"type":"text","text":"start work"}],"id":"u3"}
+{"kind":"assistant","ts":"2026-12-15T10:02:01.000Z","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"ls"}}],"stopReason":"tool_use"}
+{"kind":"tool_result","ts":"2026-12-15T10:02:02.000Z","tool_use_id":"tu_1","content":"a.txt","isError":false}
+{"kind":"round_checkpoint","ts":"2026-12-15T10:02:02.100Z","round":1,"maxTokensStreak":0,"interruptedStreak":0}
+{"kind":"user","ts":"2026-12-15T10:02:03.000Z","content":[{"type":"text","text":"typed while busy"}],"id":"u4"}
+{"kind":"user","ts":"2026-12-15T10:02:04.000Z","content":[{"type":"text","text":"digest A9 finished"}],"id":"u5"}
+{"kind":"assistant","ts":"2026-12-15T10:02:05.000Z","content":[{"type":"text","text":"noted"}],"stopReason":"end_turn"}
+{"kind":"user","ts":"2026-12-15T10:03:00.000Z","content":[{"type":"text","text":"plan one"}],"id":"u6"}
+{"kind":"user","ts":"2026-12-15T10:03:05.000Z","content":[{"type":"text","text":"aborted","sideband":{"kind":"turn-aborted"}},{"type":"text","text":"plan two"}],"id":"u7"}
+{"kind":"assistant","ts":"2026-12-15T10:03:06.000Z","content":[{"type":"text","text":"plan two done"}],"stopReason":"end_turn"}
+{"kind":"user","ts":"2026-12-15T10:04:00.000Z","content":[{"type":"text","text":"abandoned A"}],"id":"u8"}
+{"kind":"user","ts":"2026-12-15T10:04:05.000Z","content":[{"type":"text","text":"/login"}],"id":"u9"}
+{"kind":"assistant","ts":"2026-12-15T10:04:06.000Z","content":[{"type":"text","text":"logged in"}],"stopReason":"end_turn"}
+{"kind":"detach","ts":"2026-12-15T10:04:07.000Z","pid":101,"reason":"exit"}

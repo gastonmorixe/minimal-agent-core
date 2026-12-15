@@ -86,10 +86,14 @@ describe("repairMessages — empty text block stripping", () => {
     ]
     const repaired = repairTrailingTurn(messages)
     // The all-empty assistant is dropped; the [user, user] adjacency that
-    // exposes is then collapsed by the consecutive-user pass, leaving one user.
+    // exposes is then joined by the consecutive-user pass, leaving one user
+    // with both texts, earlier first (spec S7, F14).
     expect(repaired).toHaveLength(1)
     expect(repaired[0].role).toBe("user")
-    expect(repaired[0].content).toEqual([{ type: "text", text: "b" }])
+    expect(repaired[0].content).toEqual([
+      { type: "text", text: "a" },
+      { type: "text", text: "b" },
+    ])
   })
 
   it("preserves non-empty text and is idempotent", () => {
