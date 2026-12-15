@@ -503,12 +503,22 @@ function parseCommand(
     argHint = obj.argHint as string
   }
 
+  if (obj.control != null && typeof obj.control !== "boolean") {
+    err("control must be a boolean if present")
+  }
+
   const handler = parseHandlerEntry(obj.handler, at, manifestPath)
   if (handler.type !== "module") {
     err('command handler must be type "module" (subprocess commands are not supported yet)')
   }
 
-  return argHint != null ? { name, summary, argHint, handler } : { name, summary, handler }
+  return {
+    name,
+    summary,
+    ...(argHint != null ? { argHint } : {}),
+    ...(obj.control === true ? { control: true } : {}),
+    handler,
+  }
 }
 
 /**

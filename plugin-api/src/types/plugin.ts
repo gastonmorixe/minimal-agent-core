@@ -1699,6 +1699,14 @@ export interface ManifestCommand {
    */
   argHint?: string
   /**
+   * Optional. True for a control command: it switches the credential,
+   * provider, model or effort, or changes a permission or auth policy. The
+   * host runs a control command only for a direct sender (the user at the
+   * editor). It refuses one from a `prompt.inject` text and writes a
+   * `control_action` record (N2 / SPEC-FLEET-9).
+   */
+  control?: boolean
+  /**
    * Producer of the {@link CommandHandler}. Module handlers only for now
    * (a command must return a structured {@link CommandResult} the host
    * acts on synchronously; subprocess JSON round-tripping is deferred).
@@ -1829,6 +1837,8 @@ export interface CommandInfo {
   argHint?: string
   /** Owning plugin id (for grouping / diagnostics). */
   pluginId: string
+  /** True for a control command (see `ManifestCommand.control`). Absent: false. */
+  control?: boolean
 }
 
 /**

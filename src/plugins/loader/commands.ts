@@ -193,6 +193,7 @@ export class CommandRegistry {
         pluginId: c.pluginId,
       }
       if (c.spec.argHint != null) info.argHint = c.spec.argHint
+      if (c.spec.control === true) info.control = true
       return info
     })
   }

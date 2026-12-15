@@ -23,6 +23,7 @@ import type { NetworkObserveApi } from "../net/types.ts"
 import type { ProviderSessionInfo } from "../llm/provider-plugin.ts"
 import type { UsagePeriod, UsageReport } from "../utils/usage-report.ts"
 
+import type { ControlActionEntry } from "./control-action.ts"
 import type { PluginLogger } from "./logger.ts"
 
 // ---------------------------------------------------------------------------
@@ -460,6 +461,7 @@ export type SessionStoreRecord =
       effort?: string
       discardedThinking: boolean
     }
+  | ({ kind: "control_action"; ts: string } & ControlActionEntry)
   | {
       kind: "attach"
       ts: string

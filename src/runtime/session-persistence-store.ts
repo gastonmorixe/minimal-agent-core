@@ -105,4 +105,10 @@ export class SessionStorePersistence implements SessionPersistence {
   ): void {
     this.store.appendTargetSwitch(target)
   }
+
+  appendControlAction(
+    entry: Parameters<NonNullable<SessionPersistence["appendControlAction"]>>[0],
+  ): void {
+    this.store.appendControlAction(entry)
+  }
 }

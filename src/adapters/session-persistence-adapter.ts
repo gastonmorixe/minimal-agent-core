@@ -112,4 +112,11 @@ export class SessionPersistenceAdapter implements SessionPersistence {
   ): void {
     this.store.appendTargetSwitch(target)
   }
+
+  /** Append a control-action audit record. */
+  appendControlAction(
+    entry: Parameters<NonNullable<SessionPersistence["appendControlAction"]>>[0],
+  ): void {
+    this.store.appendControlAction(entry)
+  }
 }

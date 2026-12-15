@@ -39,6 +39,7 @@ import { hostname as osHostname } from "node:os"
 import { join } from "node:path"
 
 import type { CompactMeta } from "../../plugin-api/src/types/compaction.ts"
+import type { ControlActionEntry } from "../../plugin-api/src/types/control-action.ts"
 import type { PersistedToolOutcome } from "../../plugin-api/src/types/tool-outcome-record.ts"
 import { resolveSessionsDir } from "../agent/agent-paths.ts"
 import type { UsageRecord } from "../llm/codec/usage-record.ts"
@@ -326,6 +327,18 @@ export interface TargetSwitchRecord {
 }
 
 /**
+ * One control action and its decision (N2 / SPEC-FLEET-9): who asked for a
+ * change of the session (`sender`), what for (`target`), and whether the
+ * host did it. An audit record only. It never holds a token, a key, a mac
+ * or the text of a control line. Metadata, never folded into the model
+ * history, and it does not mark the session as having real conversation.
+ */
+export interface ControlActionRecord extends ControlActionEntry {
+  kind: "control_action"
+  ts: string
+}
+
+/**
  * Process-attach marker. Written once on session open (new OR resume) so any
  * other process can answer "is an agent currently attached to this session?"
  *
@@ -372,6 +385,7 @@ export type SessionRecord =
   | HistoryEditRecord
   | RoundCheckpointRecord
   | TargetSwitchRecord
+  | ControlActionRecord
   | AttachRecord
   | DetachRecord
 
@@ -1394,6 +1408,22 @@ export class SessionStore {
       model: target.model,
       ...(target.effort !== undefined ? { effort: target.effort } : {}),
       discardedThinking: target.discardedThinking,
+    })
+  }
+
+  /**
+   * Append a control-action audit record (N2). Pure metadata, like a
+   * target switch: it does not mark the session as having real conversation.
+   */
+  appendControlAction(entry: ControlActionEntry, now: Date = new Date()): void {
+    this.write({
+      kind: "control_action",
+      ts: now.toISOString(),
+      action: entry.action,
+      sender: entry.sender,
+      target: entry.target,
+      decision: entry.decision,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
     })
   }
 

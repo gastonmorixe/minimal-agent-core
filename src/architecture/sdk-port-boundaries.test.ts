@@ -649,6 +649,10 @@ describe("SDK port boundaries scanner", () => {
     // +1 (OP-14 idle beat): idle-heartbeat.ts (kept out of agent-core.ts for
     // max-lines) type-imports `AgentEvent`/`StatusEvent` (./events). No
     // forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(146)
+    // +5 (N2 control audit, kept out of agent-core.ts for max-lines/810):
+    // agent-core.ts type-imports ./control-audit (the audit types), and the
+    // new turn-event.ts type-imports ./events and llm/transport. No forbidden
+    // boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(151)
   })
 })

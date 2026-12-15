@@ -302,6 +302,7 @@ function foldRecordsInternal(
       case "history_edit":
       case "round_checkpoint":
       case "target_switch":
+      case "control_action":
       case "attach":
       case "detach":
         continue

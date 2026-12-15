@@ -49,8 +49,6 @@ import {
   EMPTY_RESPONSE,
   type NoticeEmitter,
   resolveEffortChange,
-  toEventStopReason,
-  toEventUsage,
   withDefaultStatusPort,
 } from "./agent-core-helpers.ts"
 import {
@@ -69,6 +67,13 @@ import {
   noteContinuationStop,
   planContinuation,
 } from "./continuation.ts"
+import {
+  type ControlActionEntry,
+  type ControlAuditor,
+  type ControlByOpts,
+  controlAuditorOf,
+  type SwitchTargetOpts,
+} from "./control-audit.ts"
 import { drainPendingCompact } from "./drain-pending-compact.ts"
 import { eventKindFilter } from "./event-filter.ts"
 import type { AgentEvent, EventSink } from "./events.ts"
@@ -114,11 +119,12 @@ import {
   targetsEqual,
 } from "./target-switch.ts"
 import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { settleTurn } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
 import { withSessionSideband, wrapTransportWithLifecycle } from "./with-lifecycle-send.ts"
 import type { WrapUpState } from "./wrap-up.ts"
-import { isWrapUpAbort, runWrapUpTurn, throwIfWrapUp, wrapUpAsAbort } from "./wrap-up.ts"
+import { isWrapUpAbort, runWrapUpTurn, wrapUpAsAbort } from "./wrap-up.ts"
 
 /**
  * What one `AgentCore.run` turn returns: the last model response plus how the
@@ -171,7 +177,9 @@ export class AgentCore {
   private toolRegistry: ToolRegistry
   private toolFilter: ToolAdvertisementFilter | null
   private toolExecutor: ToolExecutor
-  private sessionPersistence: SessionPersistence | null
+  sessionPersistence: SessionPersistence | null
+  /** The audit writer of each control change (N2): reads this core's target and persistence. */
+  private readonly controlAudit: ControlAuditor = controlAuditorOf(this)
   private promptContributors: PromptContributor[]
   /** The core's one synthetic text resolver, shared with tool runs and the ModeManager. */
   readonly syntheticText: NonNullable<AgentCoreConfig["syntheticTextResolver"]>
@@ -196,7 +204,7 @@ export class AgentCore {
   private idleBeat: IdleHeartbeat | undefined
   private eventSink: EventSink | null
   /** Injected diagnostics handle (S20): the session scope when a runtime owns this core. */
-  private readonly diagnostics: Diagnostics
+  readonly diagnostics: Diagnostics
   /** Which kinds `eventSink` takes (S18); read once from `eventSink.kinds`. */
   private readonly kindFilter: ReturnType<typeof eventKindFilter>
   /** Isolates the event sink. Its first throw emits one `events.sink-error` (S22). */
@@ -315,8 +323,8 @@ export class AgentCore {
    * support to the model default. No notice (the caller already knows it
    * changed the model). The target-change steps of {@link switchTarget} apply.
    */
-  setModel(model: string): void {
-    this.changeTarget({ model }, false)
+  setModel(model: string, opts?: ControlByOpts): void {
+    this.controlAudit.run(opts?.by, () => this.changeTarget({ model }, false))
   }
 
   /**
@@ -326,13 +334,15 @@ export class AgentCore {
    * unsupported value (including any explicit value when the model
    * declares no effort levels), with state unchanged. `undefined` always
    * passes (the model default). The target-change steps of
-   * {@link switchTarget} apply.
+   * {@link switchTarget} apply, and so does its `control_action` record.
    */
-  setEffort(effort: string | undefined): void {
-    const from = this.getTarget()
-    const to = { ...from, effort: resolveEffortChange(effort, this.model, this.providerId) }
-    if (targetsEqual(from, to)) return
-    this.applyTarget({ from, to, effortReset: false, effortFrom: undefined }, true)
+  setEffort(effort: string | undefined, opts?: ControlByOpts): void {
+    this.controlAudit.run(opts?.by, () => {
+      const from = this.getTarget()
+      const to = { ...from, effort: resolveEffortChange(effort, this.model, this.providerId) }
+      if (targetsEqual(from, to)) return
+      this.applyTarget({ from, to, effortReset: false, effortFrom: undefined }, true)
+    })
   }
 
   /**
@@ -342,9 +352,21 @@ export class AgentCore {
    * target, the system prompt is built again for it, thinking from before
    * the change is discarded, and each {@link onTargetChange} listener runs.
    * `quiet` sends no `model_adopted` notice, for a host that shows the change itself.
+   * `by` is the transport sender (N2): each call writes one `control_action`
+   * record, accepted, or refused when the switch throws. No `by`: `unknown`.
    */
-  switchTarget(sel: TargetSelection, opts?: { quiet?: boolean }): TargetSwitch {
-    return this.changeTarget(sel, opts?.quiet !== true)
+  switchTarget(sel: TargetSelection, opts?: SwitchTargetOpts): TargetSwitch {
+    return this.controlAudit.run(opts?.by, () => this.changeTarget(sel, opts?.quiet !== true))
+  }
+
+  /**
+   * Write one `control_action` record and its ma.log line for a decision
+   * that a host made itself (N2): for example a control slash command that
+   * it refused from an injected prompt, or a control line that it refused.
+   * The entry must hold no token, key, mac or line text.
+   */
+  recordControlAction(entry: ControlActionEntry): void {
+    this.controlAudit.record(entry)
   }
 
   /** Subscribe to each change of the live target. Returns the unsubscribe function. */
@@ -555,6 +577,14 @@ export class AgentCore {
     }
   }
 
+  /** Append one user message to history and persist it. No blocks: no message. */
+  private appendUserContent(content: ContentBlock[]): void {
+    insertSessionTake(content, this.sessionContext.take(this.sideband, this.messages))
+    if (content.length === 0) return
+    this.messages.push({ role: "user", content })
+    this.sessionPersistence?.appendUser(content)
+  }
+
   /** What the tool-call step (S19) needs from this core. */
   private toolCallHost(): ToolCallHost {
     return {
@@ -576,17 +606,7 @@ export class AgentCore {
    * then sends the final turn.
    */
   private stopAborted(): never {
-    throwIfWrapUp(this.wrapUp.signal)
-    this.emit({ type: "error", message: "aborted" })
-    throw Object.assign(new Error("aborted"), { name: "AbortError" })
-  }
-
-  /** Append one user message to history and persist it. No blocks: no message. */
-  private appendUserContent(content: ContentBlock[]): void {
-    insertSessionTake(content, this.sessionContext.take(this.sideband, this.messages))
-    if (content.length === 0) return
-    this.messages.push({ role: "user", content })
-    this.sessionPersistence?.appendUser(content)
+    raiseAborted(this.wrapUp.signal, (event) => this.emit(event))
   }
 
   /**
@@ -599,15 +619,6 @@ export class AgentCore {
   private checkpointRound(round: number, streaks: Streaks = TURN_START.streaks): void {
     this.checkpoint = { round, streaks }
     this.sessionPersistence?.appendRoundCheckpoint?.(this.checkpoint)
-  }
-
-  private emitTurnCompleted(round: number, response: StreamedResponse): void {
-    this.emit({
-      type: "turn_completed",
-      turn: round,
-      stopReason: toEventStopReason(response.stopReason),
-      usage: toEventUsage(response.usage),
-    })
   }
 
   private async runPreflight(preflightAsk: PreflightAsk, emitNotice: NoticeEmitter): Promise<void> {
@@ -1053,7 +1064,7 @@ export class AgentCore {
           // An abort while the hook ran ends the turn as aborted.
           if (signal?.aborted) this.stopAborted()
           if (stop.kind === "continue") {
-            this.emitTurnCompleted(rounds, lastResponse)
+            this.emit(turnCompletedEvent(rounds, lastResponse))
             this.appendUserContent(stop.content)
             this.checkpointRound(rounds, streaks)
             continue rounds
@@ -1063,7 +1074,7 @@ export class AgentCore {
           }
           // Natural exit: the model returned no tool calls. The turn settled,
           // so emit turn_completed with the final stop reason + usage.
-          this.emitTurnCompleted(rounds, lastResponse)
+          this.emit(turnCompletedEvent(rounds, lastResponse))
           break rounds
         }
         case "continue": {
@@ -1139,7 +1150,7 @@ export class AgentCore {
 
       // A turn that executed tools also settled here (next iteration is a
       // fresh model response). Emit turn_completed before looping.
-      this.emitTurnCompleted(rounds, lastResponse)
+      this.emit(turnCompletedEvent(rounds, lastResponse))
       const content = await buildRoundUserContent(this.roundUserContentDeps(), {
         toolResults,
         salvaged: decision.salvaged,

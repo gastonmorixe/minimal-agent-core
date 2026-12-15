@@ -325,6 +325,14 @@ export interface SessionPersistence {
    * The newest record is also the target of a resume.
    */
   appendTargetSwitch?(target: import("./target-change.ts").TargetSwitchEntry): void
+  /**
+   * Append a control-action audit record (optional on older adapters, N2 /
+   * SPEC-FLEET-9): the sender, the target and the decision of one control
+   * action. Metadata only. It never holds a token, a key or a mac.
+   */
+  appendControlAction?(
+    entry: import("../../plugin-api/src/types/control-action.ts").ControlActionEntry,
+  ): void
 }
 
 // ---------------------------------------------------------------------------
