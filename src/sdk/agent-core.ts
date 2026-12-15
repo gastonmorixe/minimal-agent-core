@@ -764,7 +764,10 @@ export class AgentCore {
         const record = this.responseRecordDeps()
         const [send, tools] = [this.sendAttempt.bind(this), this.toolCallHost()]
         // The tool host clock (the retry clock) is the wall clock of `deadlineAt`.
-        const host = { record, tools, send, text, sideband, diagnostics, lifecycle }
+        // The retry clock also sleeps a short Retry-After of the final request.
+        const clock = this.retryPolicy.clock ?? SYSTEM_CLOCK
+        const sleep = (ms: number, s?: AbortSignal): Promise<void> => clock.sleep(ms, s)
+        const host = { record, tools, send, text, sideband, diagnostics, lifecycle, sleep }
         // It always emits `run_finished` truncated, also when it throws.
         return yield* runWrapUpTurn(host, { ...this.wrapUp, req }, err)
       }

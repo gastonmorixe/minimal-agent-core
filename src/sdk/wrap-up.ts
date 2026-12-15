@@ -44,7 +44,7 @@ import { closeInterruptedToolCalls } from "../agent/history-repair.ts"
 import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolUseBlock } from "../llm/messages.ts"
-import { type ClassifiedError, classifyError } from "../llm/transport/retry-policy.ts"
+import { type ClassifiedError, classifyError, SYSTEM_CLOCK } from "../llm/transport/retry-policy.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
 import {
   isWrapUpAbort,
@@ -181,6 +181,11 @@ export interface WrapUpHost {
    * the clock of `tools` (the core retry clock, default `Date.now`).
    */
   readonly now?: () => number
+  /**
+   * The wait before a retry of the final request (a short `Retry-After`).
+   * Rejects when `signal` aborts. Default: the core retry clock sleep.
+   */
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 /** Throw {@link WrapUpAbortError} when `signal` aborted for a wrap-up. */
@@ -213,8 +218,9 @@ function appendNote(host: WrapUpHost, wrap: WrapUpReason): void {
 
 /**
  * Send the final request: at most {@link WRAP_UP_MAX_ATTEMPTS}. A retry
- * only follows a transient error with no mandated wait, and only when
- * {@link WRAP_UP_RETRY_MIN_MS} or more stays before `endsAt`.
+ * only follows a transient error, and only when {@link WRAP_UP_RETRY_MIN_MS}
+ * or more stays before `endsAt` after the wait. A short `Retry-After` is
+ * slept first (see {@link wrapUpRetryWaitMs}).
  */
 async function* sendFinal(
   host: WrapUpHost,
@@ -236,19 +242,39 @@ async function* sendFinal(
       errorClass: errorClass ?? "unclassified",
       leftMs: left,
     })
-    if (!wrapUpMayRetry(failure) || left < WRAP_UP_RETRY_MIN_MS) return undefined
+    if (attempt >= WRAP_UP_MAX_ATTEMPTS) return undefined
+    const waitMs = wrapUpRetryWaitMs(failure, left)
+    if (waitMs === undefined) return undefined
+    if (waitMs > 0) {
+      try {
+        await (host.sleep ?? SYSTEM_CLOCK.sleep)(waitMs, req.signal)
+      } catch {
+        // The deadline fired during the wait: no retry.
+        return undefined
+      }
+    }
   }
   return undefined
 }
 
 /**
- * The final request is sent again with no wait. So only a transient error
- * with no server-mandated wait gets the retry. A quota wait, a reset time or
- * a `Retry-After` means an immediate send fails the same way.
+ * The wait before the retry of the final request, in ms, or `undefined`
+ * for no retry. Only a transient error gets a retry. A quota wait or a
+ * reset time never does: the wait is longer than the wrap-up budget. A
+ * `Retry-After` gets a retry only when it fits: `retryAfterMs` is at most
+ * `left - WRAP_UP_RETRY_MIN_MS`. With no `Retry-After`, the retry needs
+ * {@link WRAP_UP_RETRY_MIN_MS} left and has no wait.
+ *
+ * @param failure - The classified error of the failed attempt.
+ * @param left - Time left before the end of the final turn, in ms.
  */
-function wrapUpMayRetry(failure: ClassifiedError | undefined): boolean {
-  if (failure?.errorClass !== "transient") return false
-  return failure.resetAt === undefined && failure.retryAfterMs === undefined
+export function wrapUpRetryWaitMs(
+  failure: ClassifiedError | undefined,
+  left: number,
+): number | undefined {
+  if (failure?.errorClass !== "transient" || failure.resetAt !== undefined) return undefined
+  const waitMs = failure.retryAfterMs ?? 0
+  return waitMs <= left - WRAP_UP_RETRY_MIN_MS ? waitMs : undefined
 }
 
 /**

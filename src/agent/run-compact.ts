@@ -85,6 +85,7 @@ import {
   flattenHistoryForSummary,
   replaceMessagesInPlace,
 } from "./context-compact.ts"
+import { compactQuotaResetAt, waitForCompactQuota } from "./run-compact-quota-wait.ts"
 import { decideSendPolicy, notifyDidSend } from "./run-compact-send-policy.ts"
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "./synthetic-text.ts"
 
@@ -166,6 +167,11 @@ export interface RunCompactInput {
    * slow (rate-limit) curve without a real 30s wait.
    */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /**
+   * Test seam: wall clock in epoch ms, for a quota wait until `resetAt`
+   * (with `sleep`, a test waits no real time). Default `Date.now`.
+   */
+  now?: () => number
   /**
    * Optional progress sink for the local-summary LLM stream. Called per
    * text delta with approximate output tokens; also forwarded to the
@@ -774,8 +780,22 @@ async function runLocalSummary(
       // propagates, so the caller commits the stub checkpoint.
       // (The fake plan-auth 429 that once hung `/compact` came from a missing
       // system preamble, fixed in `buildCompactSummarySystem`.)
-      const failure = classifyError(err)
-      if (failure?.errorClass === "transient") {
+      const now = input.now ?? Date.now
+      const failure = classifyError(err, now())
+      // A quota wait (M1): wait until the reset, then send again. The history
+      // stays, and the wait does not count toward the failure cap.
+      const resetAt = compactQuotaResetAt(failure, now())
+      if (failure && resetAt !== undefined) {
+        const deps = { now, sleep, note: (t: string) => safeNote(input, t) }
+        await waitForCompactQuota(resetAt, failure.cause, {
+          ...deps,
+          ...(input.signal ? { signal: input.signal } : {}),
+          ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+        })
+        continue
+      }
+      // A quota error with no future reset is retried like a transient one.
+      if (failure?.errorClass === "transient" || failure?.recovery === "wait_for_quota") {
         const capped = ++failures >= COMPACT_MAX_SUMMARY_FAILURES
         // Once a stream broke after partial text, a second failure (or the
         // cap) keeps the newest partial summary instead of asking again. That

@@ -4,13 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-15T12:30:00-0500"
+updated-at: "2026-12-15T13:30:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
   - id: "2026-12-15-stream-idle-300s-quota-wait"
     type: fix
     status: unreleased
-    detail: "Phase 0 of the antigravity stall fix (research PLAN track A). (1) The default mid-stream idle budget with no open block is now 300 s (was 30 s): DEFAULT_STREAM_IDLE_TIMEOUT_MS = DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS in src/llm/transport/watchdog.ts. Reason: Gemini sends a functionCall with all its args in one SSE frame, so a big tool argument gives 30 to 146 s of silence with no open block, and the 30 s budget cut each attempt. After an in-block canonical ping, the no-block budget is the keepalive budget (90 s): keepaliveIdleTimeout = min(idle, keepalive), the keepalive budget is no longer raised to the no-block idle. resolveStreamTimeouts: with no explicit and no env idle value, an env silent-block value also sets the no-block idle. Explicit SendOptions.streamIdleTimeoutMs (wrap-up 10 s) and MINIMAL_AGENT_STREAM_IDLE_TIMEOUT_MS still win. (2) After message_stop, a body that stays open closes after postStopGraceMs (default 10 s) of silence, with no error, no onStall and no retry (before: no limit). (3) classifyError(err, nowMs?) turns a transient rate_limit_error with a Retry-After longer than LONG_RETRY_AFTER_MS (300 s) into recoverable + wait_for_quota with resetAt = now + Retry-After and resetSource retry-after (before: a blind sleep, 5.5 days in one live case). A 5xx is not changed. The agent loop and withRetry pass the retry clock now. SYSTEM_CLOCK.sleep sleeps in slices of at most 60 s (MAX_SLEEP_SLICE_MS, sliceSleep). (4) The wrap-up final turn does not retry an error with resetAt or retryAfterMs (wrapUpMayRetry)."
+    detail: "Phase 0 of the antigravity stall fix (research PLAN track A). (1) The default mid-stream idle budget with no open block is now 300 s (was 30 s): DEFAULT_STREAM_IDLE_TIMEOUT_MS = DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS in src/llm/transport/watchdog.ts. Reason: Gemini sends a functionCall with all its args in one SSE frame, so a big tool argument gives 30 to 146 s of silence with no open block, and the 30 s budget cut each attempt. After an in-block canonical ping, the no-block budget is the keepalive budget (90 s): keepaliveIdleTimeout = min(idle, keepalive), the keepalive budget is no longer raised to the no-block idle. resolveStreamTimeouts: with no explicit and no env idle value, an env silent-block value also sets the no-block idle. Explicit SendOptions.streamIdleTimeoutMs (wrap-up 10 s) and MINIMAL_AGENT_STREAM_IDLE_TIMEOUT_MS still win. (2) After message_stop, a body that stays open closes after postStopGraceMs (default 10 s) of silence, with no error, no onStall and no retry (before: no limit). (3) classifyError(err, nowMs?) turns a transient rate_limit_error with a Retry-After longer than LONG_RETRY_AFTER_MS (300 s) into recoverable + wait_for_quota with resetAt = now + Retry-After and resetSource retry-after (before: a blind sleep, 5.5 days in one live case).. The agent loop and withRetry pass the retry clock now. SYSTEM_CLOCK.sleep sleeps in slices of at most 60 s (MAX_SLEEP_SLICE_MS, sliceSleep). (4) The wrap-up final turn does not retry an error with resetAt (a quota wait), and retries a short Retry-After only when retryAfterMs <= left - WRAP_UP_RETRY_MIN_MS (wrapUpRetryWaitMs). Review fixes: (5) the Retry-After promotion applies to each transient error type, not only rate_limit_error. (6) A compaction summary with a quota wait waits until resetAt (src/agent/run-compact-quota-wait.ts) and keeps the history, no stub. (7) resolveStreamTimeouts clamps both block budgets up to a configured no-block idle; the watchdog clamps neither. (8) The post-stop close aborts with PostStopCloseError (isPostStopClose)."
   - id: "2026-11-27-plugin-prompt-diet-tests"
     type: chore
     status: unreleased
@@ -501,6 +501,17 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
     at most 60 s.
   - The wrap-up final turn does not retry an error with `resetAt` or
     `retryAfterMs`.
+  - Review fixes (same day): the Retry-After promotion applies to each
+    transient error type (a 503 with a multi-day Retry-After is a quota
+    wait too). A compaction summary that gets a quota wait waits until
+    `resetAt` (note "waiting for quota reset at <ISO>"), sends again and
+    keeps the history: it never commits the stub for a quota wait.
+    `resolveStreamTimeouts` clamps both block budgets up to a configured
+    no-block idle (explicit or env), the watchdog clamps neither. The
+    post-stop close aborts with a typed `PostStopCloseError`
+    (`isPostStopClose`). The wrap-up final turn retries a short
+    Retry-After when `retryAfterMs <= left - WRAP_UP_RETRY_MIN_MS`
+    (`wrapUpRetryWaitMs`), after the wait.
 
 - 2026-11-20: **BREAKING: token estimation is a provider -> model decision.**
   Core holds no ratio, no formula default and no hardcoded number.

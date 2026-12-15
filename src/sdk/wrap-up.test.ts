@@ -30,10 +30,12 @@ import {
   WRAP_UP_MAX_ATTEMPTS,
   WRAP_UP_MIN_BUDGET_MS,
   WRAP_UP_REASON,
+  WRAP_UP_RETRY_MIN_MS,
   WrapUpAbortError,
   type WrapUpReason,
   wrapUpBudgetMs,
   wrapUpContent,
+  wrapUpRetryWaitMs,
   wrapUpTools,
 } from "./wrap-up.ts"
 
@@ -336,6 +338,63 @@ describe("AgentCore.run wrap-up: review cases", () => {
     expect(result.outcome).toBe("truncated")
     expect(budgetOf(logs)).toBe(32_000)
     expect(sent.length).toBe(2)
+  })
+
+  it("m4: the final turn retries a short Retry-After that fits, after the wait", async () => {
+    let t = 0
+    const slept: number[] = []
+    const clock: RetryClock = {
+      now: () => t,
+      sleep: async (ms) => {
+        slept.push(ms)
+        t += ms
+      },
+    }
+    const ac = new AbortController()
+    const sent: Sent[] = []
+    const shortWait = Object.assign(new Error("429"), {
+      errorClass: "transient",
+      streamErrorType: "rate_limit_error",
+      retryAfterMs: 5_000,
+    })
+    const { agent } = core(
+      transport(sent, async (n, opts) => {
+        if (n === 1) {
+          setTimeout(() => ac.abort(REASON), 5)
+          return await hangUntil(opts.signal)
+        }
+        if (n === 2) throw shortWait
+        return reported
+      }),
+      async () => ({ content: "ok", isError: false }),
+      { retry: { clock, random: () => 0.5 } },
+    )
+    const result = await drain(agent.run("go", { signal: ac.signal }))
+    expect(result.outcome).toBe("truncated")
+    // The first send, the failed final request, and its ONE retry.
+    expect(sent.length).toBe(3)
+    expect(slept).toEqual([5_000])
+  })
+
+  it("m4: wrapUpRetryWaitMs retries only a transient error that fits the budget", () => {
+    const base = { errorClass: "transient" as const, cause: "rate_limit_error", error: null }
+    // No Retry-After: no wait, when the retry minimum is left.
+    expect(wrapUpRetryWaitMs(base, WRAP_UP_RETRY_MIN_MS)).toBe(0)
+    expect(wrapUpRetryWaitMs(base, WRAP_UP_RETRY_MIN_MS - 1)).toBeUndefined()
+    // A Retry-After that fits: wait it. One that does not fit: no retry.
+    expect(wrapUpRetryWaitMs({ ...base, retryAfterMs: 5_000 }, 40_000)).toBe(5_000)
+    expect(wrapUpRetryWaitMs({ ...base, retryAfterMs: 28_000 }, 40_000)).toBe(28_000)
+    expect(wrapUpRetryWaitMs({ ...base, retryAfterMs: 28_001 }, 40_000)).toBeUndefined()
+    // A quota wait never retries.
+    const quota = {
+      ...base,
+      errorClass: "recoverable" as const,
+      recovery: "wait_for_quota" as const,
+      resetAt: 1,
+    }
+    expect(wrapUpRetryWaitMs(quota, 40_000)).toBeUndefined()
+    expect(wrapUpRetryWaitMs({ ...base, resetAt: 1 }, 40_000)).toBeUndefined()
+    expect(wrapUpRetryWaitMs(undefined, 40_000)).toBeUndefined()
   })
 
   it("MAJ-2: with less than the retry minimum left, a transient error gets no retry", async () => {

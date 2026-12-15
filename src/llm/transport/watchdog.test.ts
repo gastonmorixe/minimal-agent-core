@@ -15,6 +15,8 @@ import type { CanonicalEvent } from "../canonical-events.ts"
 
 import {
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  isPostStopClose,
+  PostStopCloseError,
   type StallInfo,
   type WatchdogError,
   type WatchdogPhaseControl,
@@ -314,8 +316,8 @@ describe("withStreamWatchdog", () => {
   }, 15_000)
 
   it("uses the 300 s default no-block budget when the caller gives none", async () => {
-    // A Gemini-style wire: no block is open while the model builds a large
-    // tool argument (round2/spec/PLAN.md track A). 40 s of that silence must
+    // A provider that sends a tool call whole in one frame: no block is open
+    // while the model builds a large tool argument. 40 s of that silence must
     // not trip: the budget in force is 300 s, not 30 s.
     const events: CanonicalEvent[] = [START, { type: "message_stop" }]
     const budgets: number[] = []
@@ -393,6 +395,23 @@ describe("withStreamWatchdog", () => {
     expect(got).toEqual(events)
     expect(stall).toBeUndefined()
     expect(Date.now() - t0).toBeLessThan(5000)
+  }, 10_000)
+
+  it("m2: a post-stop close aborts the wire with a typed reason, not a user abort", async () => {
+    const events: CanonicalEvent[] = [START, { type: "message_stop" }]
+    let reason: unknown
+    const makeStream = (signal: AbortSignal): AsyncIterable<CanonicalEvent> => {
+      signal.addEventListener("abort", () => {
+        reason = signal.reason
+      })
+      return attempt(events, { stall: true })(signal)
+    }
+    await collect(withStreamWatchdog(makeStream, { postStopGraceMs: 50 }))
+    expect(reason).toBeInstanceOf(PostStopCloseError)
+    expect(isPostStopClose(reason)).toBe(true)
+    // A user abort (no reason, or another error) is not a post-stop close.
+    expect(isPostStopClose(abortError())).toBe(false)
+    expect(isPostStopClose(undefined)).toBe(false)
   }, 10_000)
 
   it("reverts to ordinary idle after thinking_stop", async () => {

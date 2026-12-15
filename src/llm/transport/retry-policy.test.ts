@@ -114,13 +114,35 @@ describe("classifyError", () => {
       expect(c?.recovery).toBeUndefined()
       expect(c?.resetAt).toBeUndefined()
     }
-    // Only a rate limit: a long Retry-After on a 5xx stays a retry.
-    const overloaded = Object.assign(new Error("503"), {
+  })
+
+  it("m3: turns a 5xx with a long Retry-After into a quota wait too", () => {
+    const overloaded = (retryAfterMs: number) =>
+      Object.assign(new Error("503"), {
+        errorClass: "transient",
+        streamErrorType: "overloaded_error",
+        retryAfterMs,
+      })
+    const now = 1_000_000
+    // A multi-day 503 is a visible wait with a reset time, not a blind sleep.
+    expect(classifyError(overloaded(475_774_000), now)).toMatchObject({
+      errorClass: "recoverable",
+      recovery: "wait_for_quota",
+      resetAt: now + 475_774_000,
+      resetSource: "retry-after",
+      cause: "overloaded_error",
+    })
+    // A short one stays a plain retry.
+    expect(classifyError(overloaded(LONG_RETRY_AFTER_MS), now)).toMatchObject({
       errorClass: "transient",
-      streamErrorType: "overloaded_error",
+      retryAfterMs: LONG_RETRY_AFTER_MS,
+    })
+    // A permanent error with a long Retry-After is not promoted.
+    const permanent = Object.assign(new Error("400"), {
+      errorClass: "permanent",
       retryAfterMs: 475_774_000,
     })
-    expect(classifyError(overloaded, now)?.errorClass).toBe("transient")
+    expect(classifyError(permanent, now)?.errorClass).toBe("permanent")
   })
 
   it("treats a recoverable error with no known action as transient", () => {

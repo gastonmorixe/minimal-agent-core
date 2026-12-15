@@ -247,6 +247,28 @@ describe("stream timeout env overrides", () => {
     expect(t.responseHeadersTimeoutMs({ url: REMOTE })).toBe(30_000)
   })
 
+  it("m1: clamps both block budgets up to a configured no-block idle, the same way", () => {
+    // env idle 30 s, env silent 5 s: the block budgets stay at 30 s, never 5 s.
+    const t = resolveStreamTimeouts({
+      explicit: {},
+      env: { [STREAM_IDLE_TIMEOUT_ENV]: "30000", [SILENT_BLOCK_IDLE_TIMEOUT_ENV]: "5000" },
+    })
+    expect(t.streamIdleTimeoutMs).toBe(30_000)
+    expect(t.silentBlockIdleTimeoutMs).toBe(30_000)
+    expect(t.keepaliveSilentBlockIdleTimeoutMs).toBe(30_000)
+    // env idle 120 s with no env silent: keepalive 90 s rises to 120 s, silent stays 300 s.
+    const u = resolveStreamTimeouts({ explicit: {}, env: { [STREAM_IDLE_TIMEOUT_ENV]: "120000" } })
+    expect(u.silentBlockIdleTimeoutMs).toBe(300_000)
+    expect(u.keepaliveSilentBlockIdleTimeoutMs).toBe(120_000)
+    // An explicit value is a floor too (wrap-up 10 s is under both defaults).
+    const w = resolveStreamTimeouts({ explicit: { streamIdleTimeoutMs: 10_000 }, env: {} })
+    expect(w.silentBlockIdleTimeoutMs).toBe(300_000)
+    expect(w.keepaliveSilentBlockIdleTimeoutMs).toBe(90_000)
+    // With no idle value, the 300 s default is no floor: keepalive stays 90 s.
+    const d = resolveStreamTimeouts({ explicit: {}, env: {} })
+    expect(d.keepaliveSilentBlockIdleTimeoutMs).toBe(90_000)
+  })
+
   it("ignores a bad env value with one diagnostic and keeps the default", () => {
     const { diagnostics, warns } = recordingDiagnostics()
     const env = {

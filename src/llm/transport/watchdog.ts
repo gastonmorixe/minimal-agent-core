@@ -72,10 +72,10 @@ export const DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS = 5 * 60_000
 /**
  * Default mid-stream idle budget with no open block: matches
  * `SendOptions.streamIdleTimeoutMs`. It is the same as the silent-block
- * budget (stopgap for SPEC-LIVE-3, round2/spec/PLAN.md track A).
+ * budget (a stopgap, see the phase-0 entry in `docs/CHANGELOG.md`).
  *
- * Reason: some wires send a tool call with its full arguments in one frame
- * at the end (Gemini `functionCall`). No block is open while the model
+ * Reason: a provider can send a tool call whole, with its full arguments,
+ * in one frame at the end. No block is open while the model
  * builds a large argument, and the wire is silent for 30-146 s. The old
  * 30 s budget cut healthy streams every time. An explicit value (wrap-up
  * uses 10 s) or the env override still wins.
@@ -96,6 +96,25 @@ export const DEFAULT_ATTEMPT_HARD_TIMEOUT_MS = 30 * 60_000
 export const DEFAULT_RESPONSE_HEADERS_TIMEOUT_MS = 120_000
 
 export type WatchdogAbortReason = "stream_idle" | "attempt_too_long" | "stream_truncated"
+
+/**
+ * The abort reason of a post-stop close: the message is complete, and the
+ * watchdog closes a body that stays open. It is not a user abort and not a
+ * failure. Its name stays `AbortError`, so each quiet abort path still
+ * applies. A logger reads `kind` (or {@link isPostStopClose}) to skip it.
+ */
+export class PostStopCloseError extends Error {
+  readonly kind = "post_stop_close"
+  constructor() {
+    super("post-stop close: the message is complete")
+    this.name = "AbortError"
+  }
+}
+
+/** True when `reason` (an abort reason or a thrown error) is a post-stop close. */
+export function isPostStopClose(reason: unknown): reason is PostStopCloseError {
+  return (reason as { kind?: unknown } | null)?.kind === "post_stop_close"
+}
 
 /**
  * Which attempt phase the stall was detected in.
@@ -167,8 +186,9 @@ export interface WatchdogOptions {
   streamIdleTimeoutMs?: number
   /**
    * Idle budget while a thinking or tool-input block is open (mid-stream).
-   * Defaults to {@link DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS}. Must be ≥ the
-   * ordinary idle timeout to be useful; smaller values are clamped up.
+   * Defaults to {@link DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS}. It must be at
+   * least the ordinary idle timeout to be useful. The watchdog does not
+   * clamp it (`resolveStreamTimeouts` does).
    */
   silentBlockIdleTimeoutMs?: number
   /**
@@ -246,12 +266,12 @@ export async function* withStreamWatchdog(
   opts: WatchdogOptions = {},
 ): AsyncIterable<CanonicalEvent> {
   const idleTimeout = opts.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
-  const silentBlockIdleTimeout = Math.max(
-    idleTimeout,
-    opts.silentBlockIdleTimeoutMs ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS,
-  )
-  // Not clamped up to the no-block idle: with the 300 s default idle, a clamp
-  // would turn the 90 s keepalive budget into 300 s.
+  // The watchdog clamps neither block budget: it uses the values that it
+  // gets. A clamp up to the no-block idle would turn the 90 s keepalive
+  // budget into the 300 s default idle. The caller clamps both budgets the
+  // same way (`resolveStreamTimeouts`: up to a configured no-block idle).
+  const silentBlockIdleTimeout =
+    opts.silentBlockIdleTimeoutMs ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS
   const keepaliveSilentBlockIdleTimeout =
     opts.keepaliveSilentBlockIdleTimeoutMs ?? silentBlockIdleTimeout
   // No-block budget after an in-block ping: never above the keepalive budget.
@@ -327,7 +347,8 @@ export async function* withStreamWatchdog(
       // close the wire after the grace and end the attempt with no error.
       if (Date.now() - lastEventAt >= postStopGrace) {
         closedAfterStop = true
-        ac.abort()
+        // A typed reason: the logs must not show this close as a user abort.
+        ac.abort(new PostStopCloseError())
       }
       return
     }

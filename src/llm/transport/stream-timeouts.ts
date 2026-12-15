@@ -23,10 +23,10 @@
  *   - `headers-wait-body`: 120 s (at least the pre-headers budget). The
  *     server accepted the request; the wait is now prefill, not a dead link.
  * - **Mid-stream idle** (no open block): 300 s, the same as the silent-block
- *   budget, env-overridable (stopgap for SPEC-LIVE-3, round2/spec/PLAN.md
- *   track A). It was 30 s. A wire that sends a tool call in one frame at
- *   the end (Gemini) is silent with no open block while the model builds a
- *   large argument, so 30 s cut healthy streams. After an in-block `ping`,
+ *   budget, env-overridable (a stopgap, see `docs/CHANGELOG.md`). It was
+ *   30 s. A provider that sends a tool call whole in one frame at the end
+ *   is silent with no open block while the model builds a large argument,
+ *   so 30 s cut healthy streams. After an in-block `ping`,
  *   the no-block budget drops to the keepalive budget (90 s) too: the wire
  *   sends pings, so a long silence in any phase is a real stall. Thus the
  *   no-block budget is never above the block budget in force.
@@ -243,9 +243,20 @@ export function resolveStreamTimeouts(input: StreamTimeoutInput): ResolvedStream
     diagnostics,
   )
 
-  // An env value replaces both silent-block budgets.
-  const silentBlockIdleTimeoutMs = envSilent ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS
-  const keepaliveSilentBlockIdleTimeoutMs = envSilent ?? KEEPALIVE_SILENT_BLOCK_IDLE_TIMEOUT_MS
+  // An env value replaces both silent-block budgets. Both are clamped the
+  // same way: up to a configured no-block idle (explicit or env), as before
+  // the 300 s stopgap. So env idle 30 s and env silent 5 s give 30 s block
+  // budgets, not 5 s. The 300 s default idle is no floor: it would turn the
+  // 90 s keepalive budget into 300 s.
+  const idleFloor = explicit.streamIdleTimeoutMs ?? envIdle ?? 0
+  const silentBlockIdleTimeoutMs = Math.max(
+    idleFloor,
+    envSilent ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS,
+  )
+  const keepaliveSilentBlockIdleTimeoutMs = Math.max(
+    idleFloor,
+    envSilent ?? KEEPALIVE_SILENT_BLOCK_IDLE_TIMEOUT_MS,
+  )
   // With no explicit or env idle value, the no-block budget follows the
   // silent-block budget (DEFAULT_STREAM_IDLE_TIMEOUT_MS with no env). Thus a
   // shorter env silent-block value also makes the no-block budget shorter.

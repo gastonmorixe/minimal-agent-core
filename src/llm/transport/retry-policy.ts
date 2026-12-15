@@ -69,10 +69,24 @@ const RECOVERY_ACTIONS: ReadonlySet<string> = new Set<RecoveryAction>([
 ])
 
 /**
- * Longest `Retry-After` of a rate limit that the loop sleeps as a plain retry.
- * A longer one is a quota wait: {@link classifyError} turns it into
+ * Longest `Retry-After` of a transient error that the loop sleeps as a plain
+ * retry. A longer one is a quota wait: {@link classifyError} turns it into
  * `wait_for_quota` with a reset time, so the host shows a visible wait (a
- * 429 with a 5.5-day `Retry-After` once slept as `retrying`).
+ * 429 with a 5.5-day `Retry-After` once slept as `retrying`). This applies to
+ * each transient error type, also a 5xx.
+ *
+ * Two thresholds, two different facts:
+ *
+ * - A provider plugin can set `resetAt` itself when the body says that the
+ *   quota is full (for example a quota detail or a "resets in" text). A
+ *   plugin uses a low floor for this (60 s in the antigravity plugin,
+ *   `QUOTA_MIN_WAIT_MS`). The body proves a quota, so a 2-minute reset is
+ *   already a quota wait.
+ * - Core sees only a `Retry-After` number, with no proof of a quota. A
+ *   short one (up to 300 s) is a normal rate-limit window: core sleeps it as
+ *   a retry. Only a longer one is promoted. 300 s keeps a slow window of a
+ *   few minutes on the retry path, and stops a multi-day value from a blind
+ *   sleep.
  */
 export const LONG_RETRY_AFTER_MS = 300_000
 
@@ -185,10 +199,10 @@ function readClass(v: unknown): ErrorClass | undefined {
  * `retryable: true`) is transient. Connection-level failures with no tag are
  * tagged `network_error` first.
  *
- * A transient rate limit with a `Retry-After` over {@link LONG_RETRY_AFTER_MS}
- * becomes `recoverable` + `wait_for_quota`, with
- * `resetAt = nowMs + retryAfterMs` (`resetSource: "retry-after"`). This
- * covers every provider.
+ * A transient error (any type) with a `Retry-After` over
+ * {@link LONG_RETRY_AFTER_MS} becomes `recoverable` + `wait_for_quota`, with
+ * `resetAt = nowMs + retryAfterMs` (`resetSource: "retry-after"`). The
+ * `cause` stays the original tag. This covers every provider.
  *
  * @param err - The error that the send or the stream threw.
  * @param nowMs - Current time, epoch ms. Give the retry clock time, so the
@@ -205,11 +219,14 @@ export function classifyError(
 }
 
 /**
- * A transient rate limit with a long `Retry-After` is a quota wait, not a
- * blind sleep. Other errors pass with no change.
+ * A transient error with a long `Retry-After` is a quota wait, not a blind
+ * sleep. This is for each error type: a 503 with a multi-day `Retry-After`
+ * must also show a visible wait with a reset time. A cap at the backoff
+ * ceiling is not used: it ignores the server wait and sends again each
+ * minute for days. Other errors pass with no change.
  */
 function promoteLongRetryAfter(c: ClassifiedError, nowMs: number): ClassifiedError {
-  if (c.errorClass !== "transient" || !SLOW_RETRY_TAGS.has(c.cause)) return c
+  if (c.errorClass !== "transient") return c
   if (c.retryAfterMs === undefined || c.retryAfterMs <= LONG_RETRY_AFTER_MS) return c
   return {
     ...c,
@@ -267,8 +284,8 @@ function classifyStamped(err: unknown): ClassifiedError | undefined {
 /**
  * The wait before the next attempt of a transient (or recovered) error.
  *
- * - `Retry-After` wins when present. A rate limit with a long one is a quota
- *   wait already ({@link classifyError}), so it does not come here.
+ * - `Retry-After` wins when present. A long one is a quota wait already
+ *   ({@link classifyError}), so it does not come here.
  * - A terminal-less close uses the progress-aware curve (a multi-second floor
  *   once the model was already producing output).
  * - Otherwise full jitter over `base * 2^(attempt-1)`, capped by the ceiling.
