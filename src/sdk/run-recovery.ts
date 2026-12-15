@@ -28,6 +28,8 @@ export interface RetryStatus {
   nextDelayMs: number
   resetAt?: number
   cause: string
+  /** True on a repeat of the same wait (the time left), see `StatusFields.heartbeat`. */
+  heartbeat?: boolean
 }
 
 /** What the steps need from the core. */
@@ -91,14 +93,19 @@ export async function waitToRetry(
   const { delayMs, curve } = quota
     ? { delayMs: resetAt - now, curve: "quota" as const }
     : retryDelayMs(error, attempt, host.policy)
-  host.emitStatus({
+  const status: RetryStatus = {
     phase: quota ? "waiting_for_quota" : "retrying",
     attempt: attempt + 1,
     nextDelayMs: delayMs,
     ...(quota ? { resetAt } : {}),
     cause: error.cause,
-  })
+  }
+  host.emitStatus(status)
   await waitBeforeRetry({
+    // SPEC-FLEET-8: each beat of a long wait is one more `status` event, so
+    // a host that reads the event stream (stream-json) sees a live process.
+    onHeartbeat: (beat) =>
+      host.emitStatus({ ...status, nextDelayMs: beat.nextDelayMs ?? 0, heartbeat: true }),
     error,
     nextAttempt: attempt + 1,
     delayMs,

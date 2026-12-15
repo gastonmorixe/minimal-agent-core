@@ -473,6 +473,8 @@ export class AgentCore {
       ),
       ...compactOptsArgs(opts, this.defaultPluginEvents, this.syntheticText, this.sideband),
       signal,
+      // SPEC-FLEET-8: a compaction quota wait is a `status` event and beats.
+      onWaitStatus: (fields) => this.emit({ type: "status", ...fields }),
       appendNote: (text) => this.sessionPersistence?.appendNote(text),
       appendCompact: (rec) => this.sessionPersistence?.appendCompact?.(rec),
     })

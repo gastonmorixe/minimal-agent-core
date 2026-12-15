@@ -479,7 +479,11 @@ export const LEGACY_EVENT_KINDS: readonly AgentEventType[] = [
 
 /**
  * The kinds the stream-json route (`--output-format stream-json`) passes.
- * It is the legacy nine plus the closing `run_finished` line. When the host
+ * It is the legacy nine plus `status` and the closing `run_finished` line.
+ * `status` (SPEC-FLEET-8) carries the tool runs and the waits, with one
+ * `heartbeat: true` repeat every 30 s of a long wait. A watcher of the stream
+ * (the sub-agent supervisor) thus sees a live process during a quota wait
+ * that is hours long. When the host
  * knows the session info, the first line is a {@link SessionStartedLine}
  * (not an event kind, so it is not in this list). Each stream-json line also
  * carries a {@link StreamJsonEnvelope} (`sessionId`, `seq`, `ts`). The json
@@ -493,6 +497,7 @@ export const LEGACY_EVENT_KINDS: readonly AgentEventType[] = [
  */
 export const STREAM_JSON_EVENT_KINDS: readonly AgentEventType[] = [
   ...LEGACY_EVENT_KINDS,
+  "status",
   "run_finished",
 ]
 

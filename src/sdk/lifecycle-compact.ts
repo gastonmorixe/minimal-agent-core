@@ -61,6 +61,8 @@ export interface CompactWithLifecycleInput {
   onProgress?: CompactRequestOpts["onProgress"]
   writeStream?: CompactRequestOpts["writeStream"]
   onSummaryAttempt?: CompactRequestOpts["onSummaryAttempt"]
+  /** Gets the status of a quota wait and its heartbeats (SPEC-FLEET-8). */
+  onWaitStatus?: (fields: import("../bus/status-port.ts").StatusFields) => void
   appendNote?: (text: string) => void
   appendCompact?: (rec: {
     reason: CompactReason
@@ -131,6 +133,7 @@ export async function compactWithLifecycle(
     ...(input.onProgress ? { onProgress: input.onProgress } : {}),
     ...(input.writeStream ? { writeStream: input.writeStream } : {}),
     ...(input.onSummaryAttempt ? { onSummaryAttempt: input.onSummaryAttempt } : {}),
+    ...(input.onWaitStatus ? { onWaitStatus: input.onWaitStatus } : {}),
     appendNote: input.appendNote,
     appendCompact: input.appendCompact,
     // Item 8: compact requests pass message.willSend like agent sends.

@@ -20,6 +20,7 @@ import {
   ALL_EVENT_KINDS,
   JsonlEventSink,
   LEGACY_EVENT_KINDS,
+  STREAM_JSON_EVENT_KINDS,
 } from "./events.ts"
 import type { ToolExecResult } from "./ports.ts"
 
@@ -84,6 +85,18 @@ describe("event kind filtering (S18)", () => {
     // outside the legacy nine (user_message, run_finished, ...), which this
     // sink must NOT see.
     expect(kinds.size).toBeLessThan(ALL_EVENT_KINDS.length)
+  })
+
+  it("stream-json passes status (SPEC-FLEET-8), the json route does not", async () => {
+    // A watcher of the stream-json stdout (the sub-agent supervisor) needs
+    // the tool and wait statuses to see a live process.
+    expect(STREAM_JSON_EVENT_KINDS).toContain("status")
+    expect(STREAM_JSON_EVENT_KINDS).toContain("run_finished")
+    expect(LEGACY_EVENT_KINDS).not.toContain("status")
+    const seen: AgentEventType[] = []
+    const sink = { emit: (e: AgentEvent) => seen.push(e.type), kinds: STREAM_JSON_EVENT_KINDS }
+    await drainRun(toolTurnCore(sink), "go")
+    expect(seen).toContain("status")
   })
 
   it("a sink that lists every kind sees the new ones too", async () => {

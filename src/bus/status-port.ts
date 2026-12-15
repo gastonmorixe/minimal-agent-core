@@ -45,6 +45,13 @@ export interface StatusFields {
   resetAt?: number
   /** Short cause code: the error's retry tag, or its class. */
   cause?: string
+  /**
+   * True on a repeat of an open wait (SPEC-FLEET-8): the same wait, with
+   * `nextDelayMs` set to the time that is left. It shows that the process
+   * is alive. A host that shows one block or notice for each wait skips it,
+   * or only updates its countdown.
+   */
+  heartbeat?: boolean
 }
 
 /** One open activity: a request, a tool call, or a wait. */

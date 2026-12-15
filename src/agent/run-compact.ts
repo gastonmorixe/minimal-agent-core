@@ -37,6 +37,7 @@ import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 import { type AuthResult, authResultToProviderAuth } from "../auth/auth.ts"
 import { providerPeerToken, resolveStoredProviderAuth } from "../auth/auth-strategies.ts"
 import { NOOP_PLUGIN_EVENTS, type PluginEventsPort } from "../bus/plugin-events-port.ts"
+import type { StatusFields } from "../bus/status-port.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import {
   CompactBusyError,
@@ -172,6 +173,12 @@ export interface RunCompactInput {
    * (with `sleep`, a test waits no real time). Default `Date.now`.
    */
   now?: () => number
+  /**
+   * Gets the `waiting_for_quota` status of a summary quota wait, then one
+   * heartbeat with the time left every 30 s (SPEC-FLEET-8). The agent core
+   * emits each one as a `status` event. Must not throw.
+   */
+  onWaitStatus?: (fields: StatusFields) => void
   /**
    * Optional progress sink for the local-summary LLM stream. Called per
    * text delta with approximate output tokens; also forwarded to the
@@ -791,6 +798,7 @@ async function runLocalSummary(
           ...deps,
           ...(input.signal ? { signal: input.signal } : {}),
           ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+          ...(input.onWaitStatus ? { onStatus: input.onWaitStatus } : {}),
         })
         continue
       }

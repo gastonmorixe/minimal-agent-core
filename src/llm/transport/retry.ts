@@ -56,7 +56,7 @@
  * @module llm/transport/retry
  */
 
-import { NOOP_STATUS_PORT } from "../../bus/status-port.ts"
+import { NOOP_STATUS_PORT, type StatusFields } from "../../bus/status-port.ts"
 import { type Diagnostics, processDiagnostics } from "../../diagnostics/hub.ts"
 import { CoreError } from "../../errors/core-error.ts"
 
@@ -69,6 +69,7 @@ import {
   SYSTEM_CLOCK,
   TERMINAL_LESS_TAG,
 } from "./retry-policy.ts"
+import { sleepWithHeartbeat } from "./status-heartbeat.ts"
 import type { StreamedResponse } from "./types.ts"
 import { isWrapUpAbort, WrapUpAbortError } from "./wrap-up-abort.ts"
 
@@ -111,6 +112,11 @@ export interface RetryWait {
   policy?: RetryPolicyOptions
   /** Where the `api.retry` diagnostic goes (S20). */
   diagnostics: Diagnostics
+  /**
+   * Gets each heartbeat of a long wait (the time left, `heartbeat: true`).
+   * The agent loop emits it as a `status` event (SPEC-FLEET-8).
+   */
+  onHeartbeat?: (fields: StatusFields) => void
 }
 
 /**
@@ -146,15 +152,28 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
       ...(sustained ? { sustained: true } : {}),
     },
   )
-  const status = (w.policy?.statusPort ?? NOOP_STATUS_PORT).open({
+  const fields: StatusFields = {
     phase: curve === "quota" ? "waiting_for_quota" : "retrying",
     attempt: nextAttempt,
     nextDelayMs: delayMs,
     cause: c.cause,
     ...(curve === "quota" && c.resetAt !== undefined ? { resetAt: c.resetAt } : {}),
-  })
+  }
+  const status = (w.policy?.statusPort ?? NOOP_STATUS_PORT).open(fields)
+  const clock = w.policy?.clock ?? SYSTEM_CLOCK
   try {
-    await (w.policy?.clock ?? SYSTEM_CLOCK).sleep(delayMs, w.signal)
+    // SPEC-FLEET-8: a long wait reports the time left every 30 s, on the
+    // port and on the event channel, so a watcher sees a live process.
+    await sleepWithHeartbeat(
+      delayMs,
+      w.signal,
+      (leftMs) => {
+        const beat: StatusFields = { ...fields, nextDelayMs: leftMs, heartbeat: true }
+        status.update(beat)
+        w.onHeartbeat?.(beat)
+      },
+      { now: () => clock.now(), sleep: (ms, signal) => clock.sleep(ms, signal) },
+    )
   } finally {
     status.clear()
   }

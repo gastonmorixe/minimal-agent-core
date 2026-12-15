@@ -153,9 +153,85 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     const { agent, events } = core(sendFn, clock)
     const result = await drain(agent.run("go"))
     expect(result.outcome).toBe("completed")
-    expect(clock.sleeps).toEqual([3_600_000])
+    // SPEC-FLEET-8: the 1 h wait sleeps in 30 s steps and ends at the reset.
+    expect(clock.sleeps).toHaveLength(120)
+    expect(clock.sleeps.reduce((a, b) => a + b, 0)).toBe(3_600_000)
+    expect(clock.now()).toBe(resetAt)
     const wait = events.find((e) => e.type === "status")
     expect(wait).toMatchObject({ phase: "waiting_for_quota", resetAt, nextDelayMs: 3_600_000 })
+    expect(wait).not.toHaveProperty("heartbeat")
+  })
+
+  it("a 2 h quota wait emits a status heartbeat every 30 s and ends at the reset", async () => {
+    const clock = fakeClock()
+    const startedAt = clock.now()
+    const resetAt = startedAt + 7_200_000
+    const sendFn = flaky(1, () =>
+      Object.assign(new Error("quota"), {
+        errorClass: "recoverable",
+        recovery: "wait_for_quota",
+        resetAt,
+        streamErrorType: "rate_limit_error",
+      }),
+    )
+    const times: number[] = []
+    const { agent, events } = core(sendFn, clock, {
+      eventSink: {
+        emit: (e) => {
+          events.push(e)
+          if (e.type === "status") times.push(clock.now())
+        },
+      },
+    })
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    expect(sendFn.calls()).toBe(2)
+    const waits = events.filter((e) => e.type === "status")
+    const beats = waits.filter((e) => e.type === "status" && e.heartbeat === true)
+    // One start status, then one beat after each 30 s step but the last.
+    expect(waits).toHaveLength(240)
+    expect(beats).toHaveLength(239)
+    expect(beats[0]).toMatchObject({
+      phase: "waiting_for_quota",
+      resetAt,
+      nextDelayMs: 7_200_000 - 30_000,
+      heartbeat: true,
+    })
+    expect(beats.at(-1)).toMatchObject({ nextDelayMs: 30_000 })
+    // No gap between two status events is more than 30 s.
+    const gaps = times.slice(1).map((t, i) => t - (times[i] ?? 0))
+    expect(Math.max(...gaps)).toBe(30_000)
+    expect(clock.now()).toBe(resetAt)
+  })
+
+  it("an abort during a long quota wait stops the heartbeats", async () => {
+    const clock = fakeClock()
+    const resetAt = clock.now() + 7_200_000
+    const sendFn = flaky(1, () =>
+      Object.assign(new Error("quota"), {
+        errorClass: "recoverable",
+        recovery: "wait_for_quota",
+        resetAt,
+        streamErrorType: "rate_limit_error",
+      }),
+    )
+    const controller = new AbortController()
+    let slept = 0
+    const abortingClock: RetryClock = {
+      now: () => clock.now(),
+      sleep: async (ms, signal) => {
+        slept++
+        if (slept === 4) controller.abort()
+        await clock.sleep(ms, signal)
+        signal?.throwIfAborted()
+      },
+    }
+    const { agent, events } = core(sendFn, abortingClock)
+    const result = await drain(agent.run("go", { signal: controller.signal })).catch((e) => e)
+    expect(result).toBeDefined()
+    const beats = events.filter((e) => e.type === "status" && e.heartbeat === true)
+    expect(beats).toHaveLength(3)
+    expect(sendFn.calls()).toBe(1)
   })
 
   it("shows a 5.5-day Retry-After as a quota wait with a reset time", async () => {
@@ -174,7 +250,7 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     // Non-terminal: the wait ends at the reset and the run resumes by itself.
     expect(result.outcome).toBe("completed")
     expect(sendFn.calls()).toBe(2)
-    const waits = events.filter((e) => e.type === "status")
+    const waits = events.filter((e) => e.type === "status" && e.heartbeat !== true)
     expect(waits).toHaveLength(1)
     expect(waits[0]).toMatchObject({
       phase: "waiting_for_quota",
