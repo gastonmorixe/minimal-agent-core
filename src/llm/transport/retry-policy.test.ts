@@ -6,7 +6,44 @@
 
 import { describe, expect, it } from "bun:test"
 
-import { classifyError, DEFAULT_RETRY_CEILING_MS, retryDelayMs } from "./retry-policy.ts"
+import {
+  classifyError,
+  DEFAULT_RETRY_CEILING_MS,
+  LONG_RETRY_AFTER_MS,
+  MAX_SLEEP_SLICE_MS,
+  retryDelayMs,
+  sliceSleep,
+} from "./retry-policy.ts"
+
+describe("sliceSleep", () => {
+  it("waits a long time as short timers, never one long timer", async () => {
+    let now = 0
+    const timers: number[] = []
+    const sleep = async (ms: number) => {
+      timers.push(ms)
+      now += ms
+    }
+    await sliceSleep(475_774_000, undefined, { now: () => now, sleep })
+    expect(now).toBe(475_774_000)
+    expect(Math.max(...timers)).toBe(MAX_SLEEP_SLICE_MS)
+  })
+
+  it("keeps a short wait as one timer, and stops on an abort", async () => {
+    const timers: number[] = []
+    let now = 0
+    await sliceSleep(30_000, undefined, {
+      now: () => now,
+      sleep: async (ms) => {
+        timers.push(ms)
+        now += ms
+      },
+    })
+    expect(timers).toEqual([30_000])
+    const ac = new AbortController()
+    ac.abort()
+    await expect(sliceSleep(475_774_000, ac.signal)).rejects.toBeDefined()
+  })
+})
 
 describe("classifyError", () => {
   it("reads the class an adapter stamped on the error", () => {
@@ -52,6 +89,38 @@ describe("classifyError", () => {
       attemptProgress: { sawReasoning: false, sawText: false, completedToolCalls: 1 },
     })
     expect(classifyError(err)?.errorClass).toBe("permanent")
+  })
+
+  it("turns a rate limit with a long Retry-After into a quota wait", () => {
+    const rateLimit = (retryAfterMs: number) =>
+      Object.assign(new Error("429"), {
+        errorClass: "transient",
+        streamErrorType: "rate_limit_error",
+        retryAfterMs,
+      })
+    const now = 1_000_000
+    // 475 774 s (5.5 days, session 704531a6): a visible quota wait, not a sleep.
+    expect(classifyError(rateLimit(475_774_000), now)).toMatchObject({
+      errorClass: "recoverable",
+      recovery: "wait_for_quota",
+      resetAt: now + 475_774_000,
+      resetSource: "retry-after",
+      cause: "rate_limit_error",
+    })
+    // At or under the cap: the fast path does not change.
+    for (const ms of [30_000, LONG_RETRY_AFTER_MS]) {
+      const c = classifyError(rateLimit(ms), now)
+      expect(c).toMatchObject({ errorClass: "transient", retryAfterMs: ms })
+      expect(c?.recovery).toBeUndefined()
+      expect(c?.resetAt).toBeUndefined()
+    }
+    // Only a rate limit: a long Retry-After on a 5xx stays a retry.
+    const overloaded = Object.assign(new Error("503"), {
+      errorClass: "transient",
+      streamErrorType: "overloaded_error",
+      retryAfterMs: 475_774_000,
+    })
+    expect(classifyError(overloaded, now)?.errorClass).toBe("transient")
   })
 
   it("treats a recoverable error with no known action as transient", () => {

@@ -14,6 +14,7 @@ import { describe, expect, it } from "bun:test"
 import type { CanonicalEvent } from "../canonical-events.ts"
 
 import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   type StallInfo,
   type WatchdogError,
   type WatchdogPhaseControl,
@@ -311,6 +312,88 @@ describe("withStreamWatchdog", () => {
     expect(caught?.stallPhase).toBe("mid-stream")
     expect(Date.now() - t0).toBeLessThan(5000)
   }, 15_000)
+
+  it("uses the 300 s default no-block budget when the caller gives none", async () => {
+    // A Gemini-style wire: no block is open while the model builds a large
+    // tool argument (round2/spec/PLAN.md track A). 40 s of that silence must
+    // not trip: the budget in force is 300 s, not 30 s.
+    const events: CanonicalEvent[] = [START, { type: "message_stop" }]
+    const budgets: number[] = []
+    await collect(
+      withStreamWatchdog(attempt(events), {
+        onBlockState: (st) => budgets.push(st.idleBudgetMs),
+      }),
+    )
+    expect(DEFAULT_STREAM_IDLE_TIMEOUT_MS).toBe(300_000)
+    expect(budgets).toEqual([300_000, 300_000])
+    expect(budgets[0]).toBeGreaterThan(40_000)
+  })
+
+  it("does not cut a no-block silence below the budget, then message_stop", async () => {
+    // Scaled form of "40 s of silence, then message_stop" (budget 3 s, silence 1.5 s).
+    const silentThenStop = async function* (): AsyncIterable<CanonicalEvent> {
+      yield START
+      await new Promise((r) => setTimeout(r, 1500))
+      yield { type: "message_stop" }
+    }
+    let stall: StallInfo | undefined
+    const got = await collect(
+      withStreamWatchdog(silentThenStop, {
+        streamIdleTimeoutMs: 3000,
+        onStall: (i) => {
+          stall = i
+        },
+      }),
+    )
+    expect(stall).toBeUndefined()
+    expect(got.map((e) => e.type)).toEqual(["message_start", "message_stop"])
+  }, 10_000)
+
+  it("caps the no-block budget at the keepalive budget after an in-block ping", async () => {
+    const events: CanonicalEvent[] = [
+      START,
+      { type: "thinking_start", index: 0 },
+      { type: "ping" },
+      { type: "thinking_stop", index: 0 },
+      { type: "message_stop" },
+    ]
+    const budgets: Array<{ phase?: string; budget: number }> = []
+    await collect(
+      withStreamWatchdog(attempt(events), {
+        keepaliveSilentBlockIdleTimeoutMs: 90_000,
+        onBlockState: (st) => budgets.push({ phase: st.phase, budget: st.idleBudgetMs }),
+      }),
+    )
+    expect(budgets).toEqual([
+      { phase: "stream", budget: 300_000 },
+      { phase: "thinking", budget: 300_000 },
+      { phase: "thinking", budget: 90_000 },
+      // The wire sends pings: the no-block budget is not above the block budget.
+      { phase: "stream", budget: 90_000 },
+      { phase: "stream", budget: 90_000 },
+    ])
+  })
+
+  it("closes a body that stays open after message_stop, with no error", async () => {
+    const events: CanonicalEvent[] = [
+      START,
+      { type: "message_delta", stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: "message_stop" },
+    ]
+    let stall: StallInfo | undefined
+    const t0 = Date.now()
+    const got = await collect(
+      withStreamWatchdog(attempt(events, { stall: true }), {
+        postStopGraceMs: 50,
+        onStall: (i) => {
+          stall = i
+        },
+      }),
+    )
+    expect(got).toEqual(events)
+    expect(stall).toBeUndefined()
+    expect(Date.now() - t0).toBeLessThan(5000)
+  }, 10_000)
 
   it("reverts to ordinary idle after thinking_stop", async () => {
     const afterThinking: CanonicalEvent[] = [

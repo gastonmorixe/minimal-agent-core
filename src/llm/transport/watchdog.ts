@@ -20,6 +20,9 @@
  *      Fires `attempt_too_long`.
  *   3. **truncation** : the body closes cleanly but `message_stop` never
  *      arrived. Fires `stream_truncated`.
+ *   4. **post-stop close** : `message_stop` arrived but the body stays open.
+ *      After `postStopGraceMs` of silence the watchdog aborts the wire and
+ *      ends the attempt with no error (the message is complete).
  *
  * # Silent-block-aware idle (Grok / OpenAI Responses 37b74c04, Anthropic a8f44b2f)
  *
@@ -35,7 +38,8 @@
  * While such a block is open we use {@link DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS}
  * (5 min; 90 s after a canonical `ping` inside an open silent block, see
  * `keepaliveSilentBlockIdleTimeoutMs`) instead of the ordinary mid-stream
- * idle budget. Which block is open comes from the shared {@link StreamBlockTracker}, the same fold that feeds
+ * idle budget. After such a ping, the ordinary budget is also capped at the
+ * keepalive budget. Which block is open comes from the shared {@link StreamBlockTracker}, the same fold that feeds
  * the live status, so the watchdog and the host's status row agree.
  *
  * # Abort classification priority
@@ -56,8 +60,6 @@ import type { CanonicalEvent } from "../canonical-events.ts"
 
 import { type StreamBlockState, StreamBlockTracker } from "./stream-block-tracker.ts"
 
-/** Default mid-stream idle timeout : matches `SendOptions.streamIdleTimeoutMs`. */
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 30_000
 /**
  * Idle budget while a silent-tolerant block (thinking, tool input) is open
  * (mid-stream only).
@@ -67,6 +69,23 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 30_000
  * ceiling remains the ultimate bound.
  */
 export const DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS = 5 * 60_000
+/**
+ * Default mid-stream idle budget with no open block: matches
+ * `SendOptions.streamIdleTimeoutMs`. It is the same as the silent-block
+ * budget (stopgap for SPEC-LIVE-3, round2/spec/PLAN.md track A).
+ *
+ * Reason: some wires send a tool call with its full arguments in one frame
+ * at the end (Gemini `functionCall`). No block is open while the model
+ * builds a large argument, and the wire is silent for 30-146 s. The old
+ * 30 s budget cut healthy streams every time. An explicit value (wrap-up
+ * uses 10 s) or the env override still wins.
+ */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS
+/**
+ * Grace after `message_stop` for the body to close. After it, the watchdog
+ * aborts the wire and ends the attempt cleanly (the message is complete).
+ */
+export const DEFAULT_POST_STOP_GRACE_MS = 10_000
 /** Default hard per-attempt ceiling : matches `SendOptions.attemptHardTimeoutMs`. */
 export const DEFAULT_ATTEMPT_HARD_TIMEOUT_MS = 30 * 60_000
 /**
@@ -156,8 +175,9 @@ export interface WatchdogOptions {
    * Silent-block budget once the attempt has yielded a canonical `ping` event
    * while a silent block was open (the wire has proven a periodic keepalive,
    * so a shorter budget is safe). A ping outside a silent block does not
-   * count. Defaults to the silent-block budget (no change). Clamped up to the
-   * ordinary idle.
+   * count. Defaults to the silent-block budget (no change). After such a
+   * ping, this value is also the upper limit of the no-block budget: the wire
+   * sends pings, so a long silence in any phase is a real stall.
    */
   keepaliveSilentBlockIdleTimeoutMs?: number
   /**
@@ -173,6 +193,11 @@ export interface WatchdogOptions {
    */
   onBlockState?: (state: StreamBlockState & { idleBudgetMs: number }, changed: boolean) => void
   attemptHardTimeoutMs?: number
+  /**
+   * Silence after `message_stop` before the watchdog closes a body that
+   * stays open. Defaults to {@link DEFAULT_POST_STOP_GRACE_MS}.
+   */
+  postStopGraceMs?: number
   /**
    * Pre-stream deadline in ms (attempt start → first response body activity:
    * non-empty body bytes via lifecycle hooks; CanonicalEvent is fallback).
@@ -225,11 +250,14 @@ export async function* withStreamWatchdog(
     idleTimeout,
     opts.silentBlockIdleTimeoutMs ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS,
   )
-  const keepaliveSilentBlockIdleTimeout = Math.max(
-    idleTimeout,
-    opts.keepaliveSilentBlockIdleTimeoutMs ?? silentBlockIdleTimeout,
-  )
+  // Not clamped up to the no-block idle: with the 300 s default idle, a clamp
+  // would turn the 90 s keepalive budget into 300 s.
+  const keepaliveSilentBlockIdleTimeout =
+    opts.keepaliveSilentBlockIdleTimeoutMs ?? silentBlockIdleTimeout
+  // No-block budget after an in-block ping: never above the keepalive budget.
+  const keepaliveIdleTimeout = Math.min(idleTimeout, keepaliveSilentBlockIdleTimeout)
   const hardTimeout = opts.attemptHardTimeoutMs ?? DEFAULT_ATTEMPT_HARD_TIMEOUT_MS
+  const postStopGrace = opts.postStopGraceMs ?? DEFAULT_POST_STOP_GRACE_MS
   let preStreamTimeout = opts.responseHeadersTimeoutMs ?? DEFAULT_RESPONSE_HEADERS_TIMEOUT_MS
   let headersWaitBodyTimeout: number | undefined = opts.headersWaitBodyTimeoutMs
 
@@ -245,6 +273,8 @@ export async function* withStreamWatchdog(
   let streamStarted = false
   let headersReceived = false
   let messageStopReceived = false
+  /** True when the watchdog closed a body that stayed open after `message_stop`. */
+  let closedAfterStop = false
   /** True after a canonical `ping` event inside an open silent block. */
   let keepaliveSeen = false
   let reason: WatchdogAbortReason | null = null
@@ -279,7 +309,9 @@ export async function* withStreamWatchdog(
       ? keepaliveSeen
         ? keepaliveSilentBlockIdleTimeout
         : silentBlockIdleTimeout
-      : idleTimeout
+      : keepaliveSeen
+        ? keepaliveIdleTimeout
+        : idleTimeout
 
   const currentStallPhase = (): StallPhase => (streamStarted ? "mid-stream" : "pre-stream")
 
@@ -289,7 +321,16 @@ export async function* withStreamWatchdog(
   }
 
   const timer = setInterval(() => {
-    if (messageStopReceived || ac.signal.aborted || reason !== null) return
+    if (ac.signal.aborted || reason !== null) return
+    if (messageStopReceived) {
+      // The message is complete. A body that does not close is not a stall:
+      // close the wire after the grace and end the attempt with no error.
+      if (Date.now() - lastEventAt >= postStopGrace) {
+        closedAfterStop = true
+        ac.abort()
+      }
+      return
+    }
     const elapsedMs = Date.now() - startedAt
 
     if (!streamStarted) {
@@ -354,6 +395,9 @@ export async function* withStreamWatchdog(
   try {
     for await (const ev of makeStream(ac.signal)) {
       if (reason !== null) throw fail(reason)
+      // Drop events after the post-stop close (an abort can make a codec
+      // yield a synthetic error).
+      if (closedAfterStop) return
 
       // Fallback body-phase transition / idle refresh when network hooks absent.
       markBodyActivity()
@@ -368,6 +412,7 @@ export async function* withStreamWatchdog(
     }
   } catch (err) {
     if (reason !== null) throw fail(reason)
+    if (closedAfterStop) return
     throw err
   } finally {
     clearInterval(timer)

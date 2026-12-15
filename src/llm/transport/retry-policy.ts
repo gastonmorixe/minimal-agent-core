@@ -68,6 +68,14 @@ const RECOVERY_ACTIONS: ReadonlySet<string> = new Set<RecoveryAction>([
   "wait_for_quota",
 ])
 
+/**
+ * Longest `Retry-After` of a rate limit that the loop sleeps as a plain retry.
+ * A longer one is a quota wait: {@link classifyError} turns it into
+ * `wait_for_quota` with a reset time, so the host shows a visible wait (a
+ * 429 with a 5.5-day `Retry-After` once slept as `retrying`).
+ */
+export const LONG_RETRY_AFTER_MS = 300_000
+
 const FAST_BASE_DELAY_MS = 200
 const SLOW_BASE_DELAY_MS = 30_000
 /** Floor for pre-stream stalls so multi-MB bodies are not re-sent every ~100ms (MA-882492). */
@@ -84,6 +92,8 @@ export interface ClassifiedError {
   retryAfterMs?: number
   /** Quota reset time, epoch ms. */
   resetAt?: number
+  /** Where `resetAt` came from: `retry-after` when a long `Retry-After` made it. */
+  resetSource?: "retry-after"
   /** Watchdog stall phase, for the pre-stream curve. */
   stallPhase?: "pre-stream" | "mid-stream"
   /** What the failed attempt produced, for the terminal-less curve. */
@@ -108,8 +118,32 @@ export interface RetryClock {
   sleep(ms: number, signal?: AbortSignal): Promise<void>
 }
 
+/**
+ * Longest single timer of a wait, in ms. A timer over 2^31-1 ms fires after
+ * 1 ms in Bun, and a long timer drifts when the machine sleeps. So a long
+ * wait (a quota reset days away) is a chain of short timers on the wall clock.
+ */
+export const MAX_SLEEP_SLICE_MS = 60_000
+
+/**
+ * Sleep `ms` as a chain of timers of at most {@link MAX_SLEEP_SLICE_MS}. The
+ * end is fixed on the wall clock at the start. Rejects when `signal` aborts.
+ */
+export async function sliceSleep(
+  ms: number,
+  signal?: AbortSignal,
+  deps: { now?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> } = {},
+): Promise<void> {
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? abortableSleep
+  const endsAt = now() + Math.max(0, ms)
+  do {
+    await sleep(Math.min(MAX_SLEEP_SLICE_MS, Math.max(0, endsAt - now())), signal)
+  } while (now() < endsAt)
+}
+
 /** The real clock. */
-export const SYSTEM_CLOCK: RetryClock = { now: () => Date.now(), sleep: abortableSleep }
+export const SYSTEM_CLOCK: RetryClock = { now: () => Date.now(), sleep: sliceSleep }
 
 /** Tunables shared by the loop and the side-call retry. All optional. */
 export interface RetryPolicyOptions {
@@ -151,10 +185,42 @@ function readClass(v: unknown): ErrorClass | undefined {
  * `retryable: true`) is transient. Connection-level failures with no tag are
  * tagged `network_error` first.
  *
+ * A transient rate limit with a `Retry-After` over {@link LONG_RETRY_AFTER_MS}
+ * becomes `recoverable` + `wait_for_quota`, with
+ * `resetAt = nowMs + retryAfterMs` (`resetSource: "retry-after"`). This
+ * covers every provider.
+ *
+ * @param err - The error that the send or the stream threw.
+ * @param nowMs - Current time, epoch ms. Give the retry clock time, so the
+ *   wait from `resetAt` is the `Retry-After`. Default `Date.now()`.
  * @returns The classified error, or `undefined` for a user abort or an error
  *   with no class (a bug, which the caller rethrows).
  */
-export function classifyError(err: unknown): ClassifiedError | undefined {
+export function classifyError(
+  err: unknown,
+  nowMs: number = Date.now(),
+): ClassifiedError | undefined {
+  const c = classifyStamped(err)
+  return c ? promoteLongRetryAfter(c, nowMs) : undefined
+}
+
+/**
+ * A transient rate limit with a long `Retry-After` is a quota wait, not a
+ * blind sleep. Other errors pass with no change.
+ */
+function promoteLongRetryAfter(c: ClassifiedError, nowMs: number): ClassifiedError {
+  if (c.errorClass !== "transient" || !SLOW_RETRY_TAGS.has(c.cause)) return c
+  if (c.retryAfterMs === undefined || c.retryAfterMs <= LONG_RETRY_AFTER_MS) return c
+  return {
+    ...c,
+    errorClass: "recoverable",
+    recovery: "wait_for_quota",
+    resetAt: nowMs + c.retryAfterMs,
+    resetSource: "retry-after",
+  }
+}
+
+function classifyStamped(err: unknown): ClassifiedError | undefined {
   if (err == null || isAbortError(err)) return undefined
   const tagged: unknown = tagTransientNetworkError(err)
   const e = tagged as ErrorClassFields & { streamErrorType?: unknown; retryable?: unknown }
@@ -201,7 +267,8 @@ export function classifyError(err: unknown): ClassifiedError | undefined {
 /**
  * The wait before the next attempt of a transient (or recovered) error.
  *
- * - `Retry-After` wins when present.
+ * - `Retry-After` wins when present. A rate limit with a long one is a quota
+ *   wait already ({@link classifyError}), so it does not come here.
  * - A terminal-less close uses the progress-aware curve (a multi-second floor
  *   once the model was already producing output).
  * - Otherwise full jitter over `base * 2^(attempt-1)`, capped by the ceiling.

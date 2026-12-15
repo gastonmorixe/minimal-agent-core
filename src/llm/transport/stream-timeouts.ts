@@ -22,7 +22,14 @@
  *     succeed (see `pre-stream-streak.ts` for the retry count).
  *   - `headers-wait-body`: 120 s (at least the pre-headers budget). The
  *     server accepted the request; the wait is now prefill, not a dead link.
- * - **Mid-stream idle**: 30 s (unchanged), env-overridable.
+ * - **Mid-stream idle** (no open block): 300 s, the same as the silent-block
+ *   budget, env-overridable (stopgap for SPEC-LIVE-3, round2/spec/PLAN.md
+ *   track A). It was 30 s. A wire that sends a tool call in one frame at
+ *   the end (Gemini) is silent with no open block while the model builds a
+ *   large argument, so 30 s cut healthy streams. After an in-block `ping`,
+ *   the no-block budget drops to the keepalive budget (90 s) too: the wire
+ *   sends pings, so a long silence in any phase is a real stall. Thus the
+ *   no-block budget is never above the block budget in force.
  *
  * An explicit `SendOptions.responseHeadersTimeoutMs` (wrap-up, tests) is
  * fixed: it ignores the URL, the sub-phase and the retry count. An env
@@ -236,11 +243,16 @@ export function resolveStreamTimeouts(input: StreamTimeoutInput): ResolvedStream
     diagnostics,
   )
 
-  const streamIdleTimeoutMs =
-    explicit.streamIdleTimeoutMs ?? envIdle ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
   // An env value replaces both silent-block budgets.
   const silentBlockIdleTimeoutMs = envSilent ?? DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS
   const keepaliveSilentBlockIdleTimeoutMs = envSilent ?? KEEPALIVE_SILENT_BLOCK_IDLE_TIMEOUT_MS
+  // With no explicit or env idle value, the no-block budget follows the
+  // silent-block budget (DEFAULT_STREAM_IDLE_TIMEOUT_MS with no env). Thus a
+  // shorter env silent-block value also makes the no-block budget shorter.
+  const streamIdleTimeoutMs =
+    explicit.streamIdleTimeoutMs ??
+    envIdle ??
+    (envSilent === undefined ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : silentBlockIdleTimeoutMs)
   const fixed = explicit.responseHeadersTimeoutMs
 
   const responseHeadersTimeoutMs = (fact: PreStreamFact = {}): number => {

@@ -241,6 +241,38 @@ describe("AgentCore.run wrap-up", () => {
     expect(sent.length).toBe(1 + WRAP_UP_MAX_ATTEMPTS)
   })
 
+  it("the final turn does not retry a quota or Retry-After 429", async () => {
+    const quota = Object.assign(new Error("quota"), {
+      errorClass: "recoverable",
+      recovery: "wait_for_quota",
+      resetAt: Number.MAX_SAFE_INTEGER,
+      streamErrorType: "rate_limit_error",
+    })
+    const retryAfter = Object.assign(new Error("429"), {
+      errorClass: "transient",
+      streamErrorType: "rate_limit_error",
+      retryAfterMs: 30_000,
+    })
+    for (const failure of [quota, retryAfter]) {
+      const sent: Sent[] = []
+      const ac = new AbortController()
+      const { agent } = core(
+        transport(sent, async (n, opts) => {
+          if (n === 1) {
+            setTimeout(() => ac.abort(REASON), 5)
+            return await hangUntil(opts.signal)
+          }
+          throw failure
+        }),
+        async () => ({ content: "ok", isError: false }),
+      )
+      const result = await drain(agent.run("go", { signal: ac.signal }))
+      expect(result.outcome).toBe("truncated")
+      // The first send and ONE final request: no retry.
+      expect(sent.length).toBe(2)
+    }
+  })
+
   it("a user abort still ends the run as aborted", async () => {
     const ac = new AbortController()
     const { agent, events } = core(

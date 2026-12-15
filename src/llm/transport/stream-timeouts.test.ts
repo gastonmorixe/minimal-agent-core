@@ -58,7 +58,22 @@ describe("stream timeout defaults", () => {
     expect(LOCAL_RESPONSE_HEADERS_TIMEOUT_MS).toBe(120_000)
     expect(HEADERS_WAIT_BODY_TIMEOUT_MS).toBe(120_000)
     expect(MAX_RESPONSE_HEADERS_TIMEOUT_MS).toBe(240_000)
-    expect(DEFAULT_STREAM_IDLE_TIMEOUT_MS).toBe(30_000)
+    // Stopgap for SPEC-LIVE-3: the no-block budget is the silent-block budget.
+    expect(DEFAULT_STREAM_IDLE_TIMEOUT_MS).toBe(300_000)
+  })
+
+  it("uses 300 s no-block idle when no explicit or env value is set", () => {
+    const t = resolveStreamTimeouts({ explicit: {}, env: {} })
+    expect(t.streamIdleTimeoutMs).toBe(300_000)
+  })
+
+  it("lets the env silent-block value also set the no-block idle", () => {
+    const t = resolveStreamTimeouts({
+      explicit: {},
+      env: { [SILENT_BLOCK_IDLE_TIMEOUT_ENV]: "60000" },
+    })
+    expect(t.streamIdleTimeoutMs).toBe(60_000)
+    expect(t.silentBlockIdleTimeoutMs).toBe(60_000)
   })
 
   it("uses 90 s silent-block idle after a keepalive ping, else 300 s", () => {
@@ -240,7 +255,7 @@ describe("stream timeout env overrides", () => {
       [RESPONSE_HEADERS_TIMEOUT_ENV]: "-5",
     }
     const t = resolveStreamTimeouts({ explicit: {}, env, diagnostics })
-    expect(t.streamIdleTimeoutMs).toBe(30_000)
+    expect(t.streamIdleTimeoutMs).toBe(300_000)
     expect(t.silentBlockIdleTimeoutMs).toBe(300_000)
     expect(t.keepaliveSilentBlockIdleTimeoutMs).toBe(90_000)
     expect(t.responseHeadersTimeoutMs({ url: REMOTE })).toBe(60_000)
@@ -304,7 +319,7 @@ describe("stream timeout env overrides", () => {
       env: { [STREAM_IDLE_TIMEOUT_ENV]: "" },
       diagnostics,
     })
-    expect(t.streamIdleTimeoutMs).toBe(30_000)
+    expect(t.streamIdleTimeoutMs).toBe(300_000)
     expect(warns).toHaveLength(0)
   })
 

@@ -158,6 +158,50 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     expect(wait).toMatchObject({ phase: "waiting_for_quota", resetAt, nextDelayMs: 3_600_000 })
   })
 
+  it("shows a 5.5-day Retry-After as a quota wait with a reset time", async () => {
+    const clock = fakeClock()
+    const retryAfterMs = 475_774_000
+    const resetAt = clock.now() + retryAfterMs
+    const sendFn = flaky(1, () =>
+      Object.assign(new Error("429"), {
+        errorClass: "transient",
+        streamErrorType: "rate_limit_error",
+        retryAfterMs,
+      }),
+    )
+    const { agent, events } = core(sendFn, clock)
+    const result = await drain(agent.run("go"))
+    // Non-terminal: the wait ends at the reset and the run resumes by itself.
+    expect(result.outcome).toBe("completed")
+    expect(sendFn.calls()).toBe(2)
+    const waits = events.filter((e) => e.type === "status")
+    expect(waits).toHaveLength(1)
+    expect(waits[0]).toMatchObject({
+      phase: "waiting_for_quota",
+      resetAt,
+      nextDelayMs: retryAfterMs,
+      cause: "rate_limit_error",
+    })
+  })
+
+  it("keeps a short Retry-After on the plain retry path", async () => {
+    const clock = fakeClock()
+    const sendFn = flaky(1, () =>
+      Object.assign(new Error("429"), {
+        errorClass: "transient",
+        streamErrorType: "rate_limit_error",
+        retryAfterMs: 30_000,
+      }),
+    )
+    const { agent, events } = core(sendFn, clock)
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    expect(clock.sleeps).toEqual([30_000])
+    const wait = events.find((e) => e.type === "status")
+    expect(wait).toMatchObject({ phase: "retrying", nextDelayMs: 30_000 })
+    expect(wait && "resetAt" in wait ? wait.resetAt : undefined).toBeUndefined()
+  })
+
   it("compacts on a context overflow, then retries", async () => {
     const clock = fakeClock()
     const sendFn = flaky(1, () =>

@@ -882,7 +882,10 @@ describe("canonicalSendFn — status phase lifecycle", () => {
     const last = block[block.length - 1]
     expect(last?.phase).toBe("stream")
     expect(last?.toolName).toBeNull()
-    expect(last?.idleBudgetMs).toBe(DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+    // After the in-block ping, the no-block budget is capped at the keepalive budget.
+    expect(last?.idleBudgetMs).toBe(
+      Math.min(DEFAULT_STREAM_IDLE_TIMEOUT_MS, KEEPALIVE_SILENT_BLOCK_IDLE_TIMEOUT_MS),
+    )
     // Data only: core never sends a label or a verdict on the activity.
     for (const p of patches) expect(Object.keys(p)).not.toContain("label")
   }, 5_000)

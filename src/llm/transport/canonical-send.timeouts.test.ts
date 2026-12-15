@@ -267,7 +267,10 @@ describe("canonicalSendFn — watchdog limits", () => {
     process.env[STREAM_IDLE_TIMEOUT_ENV] = "0"
     const bad = await budgets("timeouts-model")
     expect(bad.thinking).toBe(90_000)
-    expect(bad.stream).toBe(DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+    // The in-block ping caps the 300 s no-block default at the keepalive budget.
+    expect(bad.stream).toBe(90_000)
+    const noPing = await budgets("timeouts-model", {}, false)
+    expect(noPing.stream).toBe(DEFAULT_STREAM_IDLE_TIMEOUT_MS)
   }, 5_000)
 
   it("an explicit SendOptions value (wrap-up) wins over env", async () => {

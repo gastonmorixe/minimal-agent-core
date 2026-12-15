@@ -245,7 +245,7 @@ export async function* withRetry(
       return result.value
     } catch (err) {
       if (isWrapUpAbort(opts.signal)) throw new WrapUpAbortError()
-      const c = classifyError(err)
+      const c = classifyError(err, clock.now())
       if (c?.errorClass !== "transient") {
         // Post-tool terminal-less close: never send the same body again.
         if (c?.cause === TERMINAL_LESS_TAG) {

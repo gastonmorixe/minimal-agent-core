@@ -44,7 +44,7 @@ import { closeInterruptedToolCalls } from "../agent/history-repair.ts"
 import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolUseBlock } from "../llm/messages.ts"
-import { classifyError } from "../llm/transport/retry-policy.ts"
+import { type ClassifiedError, classifyError } from "../llm/transport/retry-policy.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
 import {
   isWrapUpAbort,
@@ -213,7 +213,7 @@ function appendNote(host: WrapUpHost, wrap: WrapUpReason): void {
 
 /**
  * Send the final request: at most {@link WRAP_UP_MAX_ATTEMPTS}. A retry
- * only follows a transient error, and only when
+ * only follows a transient error with no mandated wait, and only when
  * {@link WRAP_UP_RETRY_MIN_MS} or more stays before `endsAt`.
  */
 async function* sendFinal(
@@ -227,7 +227,8 @@ async function* sendFinal(
     if (req.signal?.aborted) return undefined
     const sent = yield* host.send(req, round)
     if (sent.kind === "response") return sent.response
-    const errorClass = classifyError(sent.err)?.errorClass
+    const failure = classifyError(sent.err, now())
+    const errorClass = failure?.errorClass
     const left = endsAt - now()
     host.diagnostics.warn("agent.wrap-up-failed", `final turn attempt ${attempt} failed`, {
       attempt,
@@ -235,9 +236,19 @@ async function* sendFinal(
       errorClass: errorClass ?? "unclassified",
       leftMs: left,
     })
-    if (errorClass !== "transient" || left < WRAP_UP_RETRY_MIN_MS) return undefined
+    if (!wrapUpMayRetry(failure) || left < WRAP_UP_RETRY_MIN_MS) return undefined
   }
   return undefined
+}
+
+/**
+ * The final request is sent again with no wait. So only a transient error
+ * with no server-mandated wait gets the retry. A quota wait, a reset time or
+ * a `Retry-After` means an immediate send fails the same way.
+ */
+function wrapUpMayRetry(failure: ClassifiedError | undefined): boolean {
+  if (failure?.errorClass !== "transient") return false
+  return failure.resetAt === undefined && failure.retryAfterMs === undefined
 }
 
 /**

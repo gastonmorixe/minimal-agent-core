@@ -178,8 +178,8 @@ export interface SendOptions {
    * yet), the attempt is aborted and the outer retry loop tries again.
    * Wire bytes are authoritative; CanonicalEvent yields are a fallback.
    *
-   * Env `MINIMAL_AGENT_STREAM_IDLE_TIMEOUT_MS`, else `30_000` (30 seconds).
-   * An explicit value wins. Guards against a stream that streams
+   * Env `MINIMAL_AGENT_STREAM_IDLE_TIMEOUT_MS`, else the silent-block budget
+   * (300 s, see `stream-timeouts.ts`). An explicit value wins. Guards against a stream that streams
    * partial content then stops without a terminator. Set lower in tests for
    * fast deterministic coverage.
    */

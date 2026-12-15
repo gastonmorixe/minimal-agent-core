@@ -942,7 +942,7 @@ export class AgentCore {
           break
         }
         if (signal?.aborted) this.stopAborted()
-        const error = classifyError(sent.err)
+        const error = classifyError(sent.err, clock.now())
         // An error with no class is a bug, not a wire failure: it propagates.
         if (!error) throw sent.err
         // The target changed while this attempt ran: its error is for the old
