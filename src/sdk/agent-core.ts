@@ -1160,8 +1160,10 @@ export class AgentCore {
       })
       this.messages.push({ role: "user", content })
       // S50: the round's response, its tool results, and the next round's
-      // user content are all persisted above. Checkpoint now, so a crash
-      // right after this point resumes at the next round.
+      // user content (one `user` record) are persisted above. Not persisted
+      // on purpose: turn content provider blocks and `batchContext` (see
+      // `buildRoundUserContent`). Checkpoint now, so a crash right after
+      // this point resumes at the next round.
       this.checkpointRound(rounds, streaks)
     }
 

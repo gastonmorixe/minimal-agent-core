@@ -15,7 +15,7 @@
 import { afterEach, describe, expect, it } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
-import type { Message } from "../client/types.ts"
+import type { ContentBlock, Message } from "../client/types.ts"
 import type { CanonicalRequest } from "../llm/canonical-request.ts"
 import { defaultCapabilities } from "../llm/capabilities.ts"
 import {
@@ -263,6 +263,50 @@ describe("AgentCore host ports (S17): inputQueue / compactSource", () => {
       .filter((m) => m.role === "user")
       .at(-1)
     expect(JSON.stringify(lastUser)).toContain("queued while the tool ran")
+  })
+
+  it("the queued text is in the one round `user` record, not a second record (S2 4.1)", async () => {
+    let round = 0
+    const sendFn: TransportFn = async function* () {
+      round++
+      if (round === 1) {
+        return {
+          blocks: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+          text: "",
+          stopReason: "tool_use",
+        } as StreamedResponse
+      }
+      yield "done"
+      return ok
+    }
+    const records: unknown[][] = []
+    const { agent } = core(sendFn, {
+      toolExecutor: { execute: async () => ({ content: "ok", isError: false }) },
+      sessionPersistence: {
+        appendUser: (content: string | ContentBlock[]) => {
+          records.push(Array.isArray(content) ? content : [])
+          return "id"
+        },
+        appendAssistant: () => {},
+        appendToolResult: () => {},
+        appendNote: () => {},
+        appendRewind: () => {},
+      } as unknown as import("./ports.ts").SessionPersistence,
+      ports: {
+        inputQueue: {
+          take: () => (round === 1 ? "queued while the tool ran" : null),
+        },
+      },
+    })
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    // The first user message, then ONE record for the round: tool results
+    // are absent (core wrote them as `tool_result` records) and the queued
+    // text is there.
+    expect(records).toHaveLength(2)
+    const roundRecord = JSON.stringify(records[1])
+    expect(roundRecord).toContain("queued while the tool ran")
+    expect(roundRecord).not.toContain("tool_result")
   })
 
   it("resolves media tokens in queued host text, the same as in the turn's own text", async () => {

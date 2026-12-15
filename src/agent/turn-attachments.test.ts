@@ -212,6 +212,46 @@ describe("combineTurnDrains", () => {
     const combined = combineTurnDrains([a, b])
     expect(combined?.consumeAll().map((x) => (x as { text: string }).text)).toEqual(["a", "b"])
   })
+
+  it("commit calls each drain, and one bad drain does not stop the others (S2 4.4)", () => {
+    const called: string[] = []
+    const a: TurnContentDrain = {
+      consumeAll: () => [],
+      commit: () => {
+        called.push("a")
+      },
+    }
+    // No `commit` method (the memory collector shape): must not throw.
+    const noCommit: TurnContentDrain = { consumeAll: () => [] }
+    const throwing: TurnContentDrain = {
+      consumeAll: () => [],
+      commit: () => {
+        called.push("boom")
+        throw new Error("bad drain")
+      },
+    }
+    const last: TurnContentDrain = {
+      consumeAll: () => [],
+      commit: () => {
+        called.push("last")
+      },
+    }
+    const combined = combineTurnDrains([a, noCommit, throwing, last])
+    expect(() => combined?.commit?.()).not.toThrow()
+    expect(called).toEqual(["a", "boom", "last"])
+  })
+
+  it("a single drain keeps its own commit", () => {
+    let committed = 0
+    const only: TurnContentDrain = {
+      consumeAll: () => [],
+      commit: () => {
+        committed++
+      },
+    }
+    combineTurnDrains([only])?.commit?.()
+    expect(committed).toBe(1)
+  })
 })
 
 // ---------------------------------------------------------------------------

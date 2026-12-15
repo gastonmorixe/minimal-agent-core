@@ -381,7 +381,6 @@ export async function nextRoundContent(
   if (queuedText) {
     const queued = await resolveUserText(deps, queuedText)
     content.push(...queued)
-    if (queued.length > 0) deps.sessionPersistence?.appendUser(queued)
     ports.inputQueue?.injected?.(queuedText)
   }
   return { content, queuedText }

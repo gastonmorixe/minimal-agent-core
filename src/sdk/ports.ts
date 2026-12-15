@@ -356,6 +356,12 @@ export interface PromptContributor {
   /** Save-echo blocks collected after a turn completes. */
   saveEchoes?(): ContentBlock[]
   /**
+   * Core calls this one time per user-message seam, AFTER the content of the
+   * seam is in the session log (spec S2 4.4). A contributor that writes no
+   * durable record omits it.
+   */
+  saveEchoesCommitted?(): void
+  /**
    * The holder of the base prompt providers of THIS host, read per request.
    * Returns undefined when the host has none.
    */

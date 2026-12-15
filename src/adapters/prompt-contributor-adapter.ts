@@ -49,6 +49,11 @@ export interface TurnAttachmentProducer {
 /** The save-echo collector: drains buffered memory-saved blocks. */
 export interface SaveEchoCollector {
   consumeAll(): ContentBlock[]
+  /**
+   * Tells the collector that the drained blocks are in the session log
+   * (spec S2 4.4). A collector that keeps no durable cursor omits it.
+   */
+  commit?(): void
 }
 
 /** Fixed collaborators for the adapter. All optional; each is null-on-absent. */
@@ -166,5 +171,14 @@ export class PromptContributorAdapter implements PromptContributor {
    */
   saveEchoes(): ContentBlock[] {
     return this.saveEcho?.consumeAll() ?? []
+  }
+
+  /**
+   * Tell the save-echo collector that the seam's content is persisted. Core
+   * calls it after the record write, and not when the write throws (spec S2
+   * 4.4). A collector with no `commit` (the memory plugin) is unchanged.
+   */
+  saveEchoesCommitted(): void {
+    this.saveEcho?.commit?.()
   }
 }

@@ -339,6 +339,43 @@ describeSb("first user message assembly", () => {
     const t = lastTexts(requests[1])
     expect(t.slice(0, 3)).toEqual(["tool_result", w("mb"), w("ma")])
   })
+
+  it("mid-turn session context is in the ONE round `user` record, after tool results (S2 4.1)", async () => {
+    let agent: AgentCore | undefined
+    const records: unknown[][] = []
+    const { sendFn } = recorder([
+      {
+        blocks: [{ type: "tool_use", id: "t1", name: "x", input: {} }],
+        text: "",
+        stopReason: "tool_use",
+      },
+    ])
+    agent = core(sendFn, {
+      toolRegistry: { list: () => [{ name: "x", description: "x", input_schema: {} }] },
+      toolExecutor: {
+        execute: async () => {
+          agent?.addSessionContext(["ma"])
+          return { content: "ok", isError: false }
+        },
+      },
+      sessionPersistence: {
+        appendUser: (content: unknown) => {
+          records.push(Array.isArray(content) ? content : [])
+          return "id"
+        },
+        appendAssistant: () => {},
+        appendToolResult: () => {},
+        appendNote: () => {},
+        appendRewind: () => {},
+      } as unknown as AgentCoreConfig["sessionPersistence"],
+    })
+    await drain(agent.run("go"))
+    // The first user message, then ONE record for the round with the context.
+    expect(records).toHaveLength(2)
+    const round = records[1] ?? []
+    expect(round.map((b) => (b as { type: string }).type)).toEqual(["text"])
+    expect(JSON.stringify(round)).toContain(w("ma"))
+  })
 })
 
 describeSb("position is ignored on other channels", () => {

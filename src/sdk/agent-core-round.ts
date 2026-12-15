@@ -26,6 +26,7 @@ import type { HostPorts } from "./host-ports.ts"
 import type {
   AgentCoreConfig,
   ModeProvider,
+  PromptContributor,
   SessionPersistence,
   ToolAdvertisementFilter,
   ToolRegistry,
@@ -36,7 +37,6 @@ import {
   type SessionContextQueue,
   type SessionContextSideband,
   type SessionContextTake,
-  sessionTakeBlocks,
 } from "./session-context.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
@@ -124,8 +124,9 @@ export async function appendInitialUserTurn(
     orphanRepair.length > 0
       ? initialUserContent.filter((b) => b.type !== "tool_result")
       : initialUserContent
-  if (userRecordContent.length > 0) {
-    deps.persistence?.appendUser(userRecordContent)
+  if (deps.persistence) {
+    if (userRecordContent.length > 0) deps.persistence.appendUser(userRecordContent)
+    commitContributors(deps.promptContributors)
   }
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
 }
@@ -142,10 +143,16 @@ export interface RoundUserContentDeps extends NextRoundContentDeps {
 
 /**
  * The user message after a tool round. Session context (for example after a
- * mid-turn compaction) goes after the tool results, and is persisted before
- * the queued text, in the same order. `batchContext` (the `tool.didBatch`
- * listener context) goes last, after the turn content providers. Like the
- * provider blocks, it is not persisted on its own.
+ * mid-turn compaction) goes after the tool results, then the stream-interrupted
+ * note, the mode attachment, the turn attachment blocks and save echoes, and
+ * the queued host text, in the order the model sees them. One `user` record
+ * holds all of that non-tool-result content, in that order (spec S2 4.1):
+ * two records for one round lose the first one on restore. `batchContext`
+ * (the `tool.didBatch` listener context) goes last, after the turn content
+ * providers. Like the provider blocks, it is not persisted on its own.
+ *
+ * After the record write, `saveEchoesCommitted` tells each contributor that
+ * the content of this seam is in the session log (spec S2 4.4).
  */
 export async function buildRoundUserContent(
   deps: RoundUserContentDeps,
@@ -158,8 +165,6 @@ export async function buildRoundUserContent(
   },
 ): Promise<ContentBlock[]> {
   const sessionTake = deps.sessionContext.take(deps.sideband, deps.messages)
-  const sessionBlocks = sessionTakeBlocks(sessionTake)
-  if (sessionBlocks.length > 0) deps.sessionPersistence?.appendUser(sessionBlocks)
   const { content, queuedText } = await nextRoundContent(
     deps,
     opts.toolResults,
@@ -167,6 +172,11 @@ export async function buildRoundUserContent(
     opts.ports,
   )
   insertSessionTake(content, sessionTake)
+  const record = content.filter((b) => b.type !== "tool_result")
+  if (deps.sessionPersistence) {
+    if (record.length > 0) deps.sessionPersistence.appendUser(record)
+    commitContributors(deps.promptContributors)
+  }
   const tp = deps.turnContentProviders
   if (tp.length > 0) {
     await appendRoundTurnContent(content, tp, opts.round, opts.salvaged, deps.diagnostics)
@@ -174,6 +184,24 @@ export async function buildRoundUserContent(
   content.push(...opts.batchContext)
   if (queuedText) deps.emit({ type: "user_message", text: queuedText, queued: true })
   return content
+}
+
+/**
+ * Tell every contributor that the content of this user-message seam is in the
+ * session log (spec S2 4.4). Each call is in its own `try`: one contributor
+ * that throws does not stop the others. The call is one time per seam, also
+ * when no drain gave a block: a drain that moves its cursor in a tool handler
+ * (the report gate) has its batch in a `tool_result` record, written before
+ * the seam.
+ */
+function commitContributors(contributors: readonly PromptContributor[]): void {
+  for (const c of contributors) {
+    try {
+      c.saveEchoesCommitted?.()
+    } catch {
+      // A bad contributor must not stop the commit of the others.
+    }
+  }
 }
 
 /**

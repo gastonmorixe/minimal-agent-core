@@ -67,6 +67,13 @@ export interface TurnAttachmentProducer {
  */
 export interface TurnContentDrain {
   consumeAll(): ContentBlock[]
+  /**
+   * Core calls this one time per user-message seam, AFTER the content of the
+   * seam is in the session log (spec S2 4.4). A drain with no session
+   * persistence gets no call. A persist that throws gets no call. A drain
+   * that does not write a durable record needs no `commit`: omit it.
+   */
+  commit?(): void
 }
 
 /**
@@ -219,9 +226,11 @@ export async function instantiateTurnAttachments(
 }
 
 /**
- * Fold multiple drains into the single `{consumeAll}` the Agent's
+ * Fold multiple drains into the single `{consumeAll, commit}` the Agent's
  * `saveEcho` param accepts. Returns `null` for an empty list so the
  * caller can pass it straight through (`saveEcho: null` = feature off).
+ * `commit` calls the `commit` of each drain that has one, each in its own
+ * `try`: one drain that throws does not stop the others (spec S2 4.4).
  */
 export function combineTurnDrains(drains: readonly TurnContentDrain[]): TurnContentDrain | null {
   if (drains.length === 0) return null
@@ -231,6 +240,15 @@ export function combineTurnDrains(drains: readonly TurnContentDrain[]): TurnCont
       const out: ContentBlock[] = []
       for (const d of drains) out.push(...d.consumeAll())
       return out
+    },
+    commit(): void {
+      for (const d of drains) {
+        try {
+          d.commit?.()
+        } catch {
+          // A bad drain must not stop the commit of the others.
+        }
+      }
     },
   }
 }
