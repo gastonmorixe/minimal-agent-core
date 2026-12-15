@@ -646,6 +646,9 @@ describe("SDK port boundaries scanner", () => {
     // agent-core.ts (agent/context-compact, was an inline import() type), and
     // turn-settle.ts (5: events, lifecycle, stop-policy, llm/transport, moved
     // out of agent-core.ts for max-lines). No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(145)
+    // +1 (OP-14 idle beat): idle-heartbeat.ts (kept out of agent-core.ts for
+    // max-lines) type-imports `AgentEvent`/`StatusEvent` (./events). No
+    // forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(146)
   })
 })

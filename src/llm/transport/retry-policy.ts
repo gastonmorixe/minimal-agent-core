@@ -33,6 +33,7 @@ import {
   decideTerminalLessRecovery,
   readAttemptProgress,
 } from "./attempt-progress.ts"
+import type { IntervalFn } from "./status-heartbeat.ts"
 
 /** Default ceiling for one backoff wait. `Retry-After` and quota waits ignore it. */
 export const DEFAULT_RETRY_CEILING_MS = 60_000
@@ -130,6 +131,11 @@ export interface RetryClock {
   now(): number
   /** Resolve after `ms`, or reject when `signal` aborts. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>
+  /**
+   * A repeating timer for the idle beat of a run (`sdk/idle-heartbeat.ts`).
+   * Absent: a real `unref` timer. A test gives one that its fake clock moves.
+   */
+  interval?: IntervalFn
 }
 
 /**

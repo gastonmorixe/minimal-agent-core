@@ -75,6 +75,11 @@ export interface SendAttemptDeps {
   thinkingDisplay: "summarized" | "omitted" | undefined
   defaultStatusPort: StatusPort | undefined
   defaultPluginEvents: PluginEventsPort | undefined
+  /**
+   * Wraps the status port of the request, so the idle beat of the run reads
+   * the phase (`sending`, then `receiving`) (OP-14). Absent: no wrap.
+   */
+  tapStatusPort?: (port: StatusPort | undefined) => StatusPort
   cacheTtl: CacheTtl
   /** Prompt-cache flags + F2b latch (`cache-send-policy.ts`). Absent: today's request. */
   cacheSend?: CacheSendState
@@ -161,6 +166,9 @@ async function* sendOnce(
     if (req.emitDeltas) deps.emit({ type: "text_delta", id: `${round}:text`, text })
     return text
   }
+  // A per-call port in req.sendOpts wins over the construction-time default.
+  const port = req.sendOpts.statusPort ?? deps.defaultStatusPort
+  const statusPort = deps.tapStatusPort ? deps.tapStatusPort(port) : port
   try {
     const gen = deps.sendFn({
       auth: deps.auth,
@@ -186,10 +194,10 @@ async function* sendOnce(
         ? { thinking: { type: "adaptive" as const, display: deps.thinkingDisplay } }
         : {}),
       // Construction-time defaults (S23, S28); a per-call value in
-      // req.sendOpts below wins.
-      ...(deps.defaultStatusPort ? { statusPort: deps.defaultStatusPort } : {}),
+      // req.sendOpts below wins. The status port is set after it.
       ...(deps.defaultPluginEvents ? { pluginEvents: deps.defaultPluginEvents } : {}),
       ...req.sendOpts,
+      ...(statusPort ? { statusPort } : {}),
       ...(onThinkingDelta ? { onThinkingDelta } : {}),
       ...(req.emitDeltas ? { onBlockEdge: blockEdgeEmitter(deps.emit, round) } : {}),
       ...(req.signal ? { signal: req.signal } : {}),

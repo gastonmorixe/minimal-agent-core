@@ -75,6 +75,7 @@ import type { AgentEvent, EventSink } from "./events.ts"
 import type { HookContextEntry } from "./hook-context.ts"
 import { compactSessionFacts, toolExecContext } from "./host-facts.ts"
 import { type HostPorts, runPorts } from "./host-ports.ts"
+import { type IdleHeartbeat, startRunHeartbeat } from "./idle-heartbeat.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
 import type {
   AbortSignalProvider,
@@ -191,6 +192,8 @@ export class AgentCore {
   private pendingTurnMarker: "aborted" | "resumed" | null = null
   /** The run signal, the round request and the round, for a wrap-up (`wrap-up.ts`). */
   private wrapUp: WrapUpState = {}
+  /** The idle beat of the active run (OP-14): a `status` beat after 30 s with no event. */
+  private idleBeat: IdleHeartbeat | undefined
   private eventSink: EventSink | null
   /** Injected diagnostics handle (S20): the session scope when a runtime owns this core. */
   private readonly diagnostics: Diagnostics
@@ -505,6 +508,7 @@ export class AgentCore {
     const sink = this.eventSink
     if (!sink) return
     if (!this.kindFilter.accepts(event.type)) return
+    this.idleBeat?.noteEvent(event)
     this.sinkGuard.call(() => sink.emit(event))
   }
 
@@ -646,6 +650,7 @@ export class AgentCore {
         thinkingDisplay: this.thinkingDisplay,
         defaultStatusPort: this.defaultStatusPort,
         defaultPluginEvents: this.defaultPluginEvents,
+        ...(this.idleBeat ? { tapStatusPort: this.idleBeat.tapStatusPort } : {}),
         cacheTtl: this.cacheTtl,
         cacheSend: this.cacheSend,
         auth: this.auth,
@@ -754,6 +759,10 @@ export class AgentCore {
     // Each step runs in the step scope, so a compact awaited inside a step
     // fails at once (compact-job.ts rule 4).
     const turn = await this.compactJob.enterTurn()
+    // OP-14: a status beat when the run is silent for 30 s (a long request or tool).
+    const takesStatus = this.kindFilter.accepts("status")
+    const beat = startRunHeartbeat(takesStatus, this.retryPolicy.clock, (e) => this.emit(e))
+    this.idleBeat = beat
     try {
       const result = yield* this.compactJob.scopeTurn(turn, this.runTurn(userText, opts))
       this.emit({ type: "run_finished", outcome: result.outcome })
@@ -781,6 +790,8 @@ export class AgentCore {
       this.emit({ type: "run_finished", outcome: aborted ? "aborted" : "failed" })
       throw thrown
     } finally {
+      beat?.stop()
+      if (this.idleBeat === beat) this.idleBeat = undefined
       this.targetChange.running = false
       this.targetChange.settle(this.messages)
       this.compactJob.leaveTurn(turn)

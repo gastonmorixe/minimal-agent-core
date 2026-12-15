@@ -14,7 +14,7 @@ import { createDiagnostics } from "../../diagnostics/hub.ts"
 
 import { waitBeforeRetry } from "./retry.ts"
 import type { ClassifiedError, RetryClock } from "./retry-policy.ts"
-import { STATUS_HEARTBEAT_MS, sleepWithHeartbeat } from "./status-heartbeat.ts"
+import { STATUS_HEARTBEAT_MS, sleepWithHeartbeat, systemInterval } from "./status-heartbeat.ts"
 
 function fakeClock(): RetryClock & { sleeps: number[] } {
   let now = 5_000_000
@@ -177,5 +177,22 @@ describe("waitForCompactQuota heartbeat", () => {
       note: () => {},
     })
     expect(clock.sleeps).toEqual([60_000, 60_000])
+  })
+})
+
+describe("systemInterval (the real timer of the idle beat)", () => {
+  it("ticks again and again, a throwing tick does not end it, and stop ends it", async () => {
+    let ticks = 0
+    const stop = systemInterval(5, () => {
+      ticks++
+      if (ticks === 1) throw new Error("tick is broken")
+    })
+    await new Promise((resolve) => AbortSignal.timeout(60).addEventListener("abort", resolve))
+    stop()
+    const atStop = ticks
+    expect(atStop).toBeGreaterThanOrEqual(3)
+    await new Promise((resolve) => AbortSignal.timeout(40).addEventListener("abort", resolve))
+    expect(ticks).toBe(atStop)
+    stop()
   })
 })
