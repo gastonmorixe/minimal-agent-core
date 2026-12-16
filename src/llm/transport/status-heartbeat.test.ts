@@ -147,6 +147,37 @@ describe("waitBeforeRetry heartbeat (status port)", () => {
   })
 })
 
+describe("waitBeforeRetry message text (Q2c)", () => {
+  it("shows a long wait as 5d 12h with the local reset time, not 475200.0s", async () => {
+    const clock = fakeClock()
+    const lines: string[] = []
+    const error: ClassifiedError = {
+      errorClass: "recoverable",
+      recovery: "wait_for_quota",
+      cause: "rate_limit_error",
+      resetAt: clock.now() + 475_200_000,
+      error: new Error("quota"),
+    }
+    await waitBeforeRetry({
+      error,
+      nextAttempt: 2,
+      delayMs: 475_200_000,
+      curve: "quota",
+      elapsedMs: 0,
+      policy: { clock },
+      diagnostics: createDiagnostics({
+        emit: (e) => {
+          lines.push(e.message)
+        },
+      }),
+    })
+    const line = lines.find((l) => l.includes("waiting for quota reset")) ?? ""
+    expect(line).toContain("after 5d 12h")
+    expect(line).not.toContain("475200.0s")
+    expect(line).toMatch(/\(reset at \d{2}:\d{2}\)/)
+  })
+})
+
 describe("waitForCompactQuota heartbeat", () => {
   it("reports the wait one time, then a heartbeat every 30 s, and ends at the reset", async () => {
     const clock = fakeClock()

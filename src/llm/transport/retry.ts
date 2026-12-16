@@ -97,6 +97,14 @@ function formatElapsedLong(ms: number): string {
   return `${seconds}s`
 }
 
+/** The local clock time of a quota reset, for a diagnostic line (` at 14:05`), or "". */
+function resetClockText(resetAt: number | undefined): string {
+  if (resetAt === undefined || !Number.isFinite(resetAt)) return ""
+  const d = new Date(resetAt)
+  const pad = (n: number): string => String(n).padStart(2, "0")
+  return ` (reset at ${pad(d.getHours())}:${pad(d.getMinutes())})`
+}
+
 /** One wait before the next attempt. */
 export interface RetryWait {
   /** The error that failed the last attempt. */
@@ -129,9 +137,13 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
   const retries = nextAttempt - 1
   const sustained = retries > 1 && (retries - 1) % RETRY_SUSTAINED_WARN_EVERY === 0
   const what = curve === "quota" ? "waiting for quota reset" : `${curve} retry`
+  // A long wait reads as `1d 4h`, not as `475200.0s`; with a reset time the
+  // line also names the local time of the reset (Q2c).
+  const after = delayMs >= 60_000 ? formatElapsedLong(delayMs) : `${(delayMs / 1000).toFixed(1)}s`
+  const until = resetClockText(c.resetAt)
   w.diagnostics.warn(
     "api.retry",
-    `${c.cause}: ${what}, attempt ${nextAttempt} after ${(delayMs / 1000).toFixed(1)}s, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
+    `${c.cause}: ${what}, attempt ${nextAttempt} after ${after}${until}, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
     {
       "error-type": c.cause,
       "error-class": c.errorClass,
