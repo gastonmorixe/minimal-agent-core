@@ -340,7 +340,6 @@ export function buildTurnSystemPrompt(deps: TurnSystemDeps) {
 export interface NextRoundContentDeps extends UserTextDeps {
   modeProvider?: { consumePendingAttachment?(): ContentBlock | null } | null
   promptContributors: PromptContributor[]
-  sessionPersistence?: { appendUser(content: ContentBlock[]): string } | null
   /** The core's synthetic text resolver for the attachments. Omitted: "" (no provider). */
   text?: SyntheticTextResolver
   /** Reads the kind of a save echo ({@link markAttachmentBlock}). Omitted: no mark. */

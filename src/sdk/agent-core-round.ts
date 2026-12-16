@@ -133,6 +133,8 @@ export async function appendInitialUserTurn(
 
 /** What {@link buildRoundUserContent} needs from the core. */
 export interface RoundUserContentDeps extends NextRoundContentDeps {
+  /** Where the one `user` record of the round is saved (S2 4.1). */
+  readonly sessionPersistence?: { appendUser(content: ContentBlock[]): string } | null
   readonly sideband: NonNullable<NextRoundContentDeps["sideband"]> & SessionContextSideband
   readonly diagnostics: Diagnostics
   readonly sessionContext: SessionContextQueue

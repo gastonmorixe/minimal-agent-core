@@ -86,7 +86,6 @@ describe("AgentCore turn content providers", () => {
 })
 
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 // Spec S2 4.1 and 4.4: one `user` record per round, and the drain `commit`.
 // ---------------------------------------------------------------------------
 
@@ -125,6 +124,7 @@ interface RunOpts {
   withPersistence?: boolean
   modeAt?: (call: number) => ContentBlock | null
   queued?: (round: number) => string | null
+  commitThrows?: boolean
 }
 
 async function runRound(opts: RunOpts): Promise<AgentCore> {
@@ -164,7 +164,19 @@ async function runRound(opts: RunOpts): Promise<AgentCore> {
     },
     sendFn,
     sideband: NO_SIDEBAND,
-    promptContributors: [drainContributor(opts.pending, opts.steps)],
+    promptContributors: [
+      ...(opts.commitThrows
+        ? [
+            {
+              saveEchoes: () => [],
+              saveEchoesCommitted: () => {
+                throw new Error("bad drain")
+              },
+            } satisfies PromptContributor,
+          ]
+        : []),
+      drainContributor(opts.pending, opts.steps),
+    ],
     ...(opts.withPersistence === false
       ? {}
       : { sessionPersistence: recordingPersistence(opts.steps, opts.throwOnUser ?? false) }),
@@ -260,6 +272,13 @@ describe("S2 4.4: the drain `commit` call", () => {
     const steps: Step[] = []
     await runRound({ steps, pending: [], withPersistence: false })
     expect(steps).toEqual([])
+  })
+
+  it("a throwing commit of one contributor does not stop the others or the turn (W6-3)", async () => {
+    const steps: Step[] = []
+    const agent = await runRound({ steps, pending: [], commitThrows: true })
+    expect(steps.filter((s) => s[0] === "commit")).toHaveLength(2)
+    expect(agent.messages.length).toBeGreaterThan(0)
   })
 
   it("is not called when appendUser throws", async () => {
