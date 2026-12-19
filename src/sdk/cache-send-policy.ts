@@ -66,14 +66,35 @@ export function keepsThinkingHistory(
   return entry.capabilities.priorThinking === "keep-all"
 }
 
-/** The options for `withRollingCacheBreakpoint` of one send. */
+/**
+ * Anthropic accepts at most 4 `cache_control` breakpoints in one request.
+ * Keep it equal to `MAX_CACHE_MARKERS` in `plugin-api/src/llm/cache-marker-cap.ts`.
+ * That wire cap is the final guard. This send-policy cap makes `SendOptions`,
+ * the `message.willSend` listeners and the live snapshot see the same markers
+ * that the wire sends.
+ */
+export const MAX_CACHE_BREAKPOINTS = 4
+
+/** The message markers of one send: the rolling tail marker and the anchor. */
+const MESSAGE_MARKERS_WITH_ANCHOR = 2
+
+/**
+ * The options for `withRollingCacheBreakpoint` of one send. `system` is the
+ * system prompt of the same request. When its markers plus the tail marker
+ * and the anchor go above {@link MAX_CACHE_BREAKPOINTS}, the anchor drops
+ * (3 system markers today). The tail marker always stays.
+ */
 export function rollingCacheOptions(
   state: CacheSendState | undefined,
   keepThinking: boolean,
+  // Structural type, not `SystemBlock`: it keeps sdk free of a transport import.
+  system?: readonly { readonly cache_control?: unknown }[],
 ): RollingCacheOptions {
   const out: RollingCacheOptions = {}
+  const systemMarkers = system?.filter((b) => b.cache_control !== undefined).length ?? 0
+  const anchorFits = systemMarkers + MESSAGE_MARKERS_WITH_ANCHOR <= MAX_CACHE_BREAKPOINTS
   // No state (a caller without a core config) gets the default: anchor ON.
-  if (state?.anchor !== false) out.anchor = true
+  if (state?.anchor !== false && anchorFits) out.anchor = true
   if (keepThinking) out.keepThinking = true
   return out
 }

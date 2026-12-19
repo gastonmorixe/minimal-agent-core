@@ -175,7 +175,7 @@ async function* sendOnce(
       messages: withRollingCacheBreakpoint(
         deps.messages,
         deps.cacheTtl,
-        rollingCacheOptions(deps.cacheSend, keepThinking),
+        rollingCacheOptions(deps.cacheSend, keepThinking, req.system),
       ),
       model: deps.model,
       selectedProviderId: deps.providerId,

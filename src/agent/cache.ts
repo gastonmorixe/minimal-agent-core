@@ -17,10 +17,11 @@ import type { ContentBlock, Message } from "../llm/messages.ts"
  * markers in messages stripped. The `ttl` bucket is configurable via the
  * second argument and defaults to {@link DEFAULT_CACHE_TTL} (`"1h"`); it must
  * match the TTL given to the system-prompt breakpoints so the whole cached
- * prefix uses one bucket. Live 2.1.118 traffic uses exactly one rolling tail
- * breakpoint per request; combined with the two static system-prompt
- * breakpoints (instructions + session guidance) this stays under the API's
- * 4-breakpoint limit while letting the cached prefix grow turn-over-turn.
+ * prefix uses one bucket. The request has up to 3 static system-prompt
+ * breakpoints (instructions, after-instructions, session context), this
+ * rolling tail breakpoint, and the optional anchor. The API accepts at most 4
+ * breakpoints, so the send policy (`sdk/cache-send-policy.ts`) turns the
+ * anchor off when 3 system breakpoints exist.
  *
  * "Cache-eligible" excludes `thinking` / `redacted_thinking` blocks: the
  * Anthropic API forbids modifying those in the latest assistant message, and
@@ -82,7 +83,7 @@ export function withRollingCacheBreakpoint(
   // an assistant prefill (`capabilities.assistantPrefill`), or a
   // forked/resumed session whose last record is a long interleaved-thinking
   // turn. Walk back to the last NON-thinking block and mark that instead; if
-  // every trailing block is thinking, skip the breakpoint this turn (the two
+  // every trailing block is thinking, skip the breakpoint this turn (the
   // static system-prompt breakpoints still cache the bulk of the prefix).
   const idx = lastEligibleIndex(blocks)
   if (idx >= 0) blocks[idx] = { ...blocks[idx], cache_control: { type: "ephemeral", ttl } }
@@ -100,7 +101,8 @@ export interface RollingCacheOptions {
    * F1. Also mark the last cache-eligible block of the message just before
    * the latest assistant message. That block is the tail of the previous
    * request, so the server finds the previous write there even when the new
-   * tail is more than 20 blocks (the lookback window) after it.
+   * tail is more than 20 blocks (the lookback window) after it. The caller
+   * keeps the total at 4 breakpoints or fewer (see `rollingCacheOptions`).
    */
   anchor?: boolean
   /**
