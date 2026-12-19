@@ -43,6 +43,7 @@ import type { NetworkClient } from "../../network/client.ts"
 import { defaultNetworkClient } from "../../network/index.ts"
 import { createNetworkObserveApi } from "../../network/wire-observer.ts"
 import { aggregateAllPeriods, aggregateUsage, scanUsageEvents } from "../../quota/usage-stats.ts"
+import type { LiveForkPort } from "../../sdk/live-fork.ts"
 import { getSessionTokens, runAsAuxUsage } from "../../session/session-tokens.ts"
 import type { SidebandReader } from "../../sideband/types.ts"
 import type { RunModeFact, TargetSnapshot } from "../types.ts"
@@ -50,6 +51,7 @@ import type { RunModeFact, TargetSnapshot } from "../types.ts"
 import type { CapabilityToken, PluginHost } from "./capabilities.ts"
 import { createBlobsReadApi } from "./providers/blobs-read.ts"
 import { createContextCompactApi } from "./providers/context-compact.ts"
+import { createLlmForkApi } from "./providers/llm-fork.ts"
 import { createLlmSideRequest, type LlmSideDeps } from "./providers/llm-side.ts"
 import {
   createSessionFilesApi,
@@ -148,12 +150,19 @@ export interface BuildHostOptions {
    * gets one warning. Default `false`.
    */
   noSessionFiles?: boolean
+  /**
+   * `llm:fork`: the fork port of the live core, for a host with ONE session
+   * for each process and no session scope (the CLI). A session scope port
+   * (`SessionScope.liveFork`) wins. Absent or `undefined`: kind
+   * `"unavailable"`.
+   */
+  liveFork?: () => LiveForkPort | undefined
 }
 
 /** The capability-host options that the plugin loader passes through to {@link buildPluginHost}. */
 export type LoaderHostOptions = Pick<
   BuildHostOptions,
-  "sessionsDir" | "shutdownSignal" | "runMode" | "isOwnedSession" | "noSessionFiles"
+  "sessionsDir" | "shutdownSignal" | "runMode" | "isOwnedSession" | "noSessionFiles" | "liveFork"
 >
 
 /**
@@ -299,6 +308,15 @@ export function buildPluginHost(opts: BuildHostOptions): PluginHost {
               ),
             // One bounded side call with a rich result (SPEC §3a M1, M2, M6).
             request: createLlmSideRequest(llmSideDeps(opts)),
+          }),
+        }
+      : {}),
+    ...(has("llm:fork")
+      ? {
+          // Replay the live request of the session (memory summary spec 5.3.3).
+          llmFork: createLlmForkApi({
+            ...(opts.liveFork ? { liveFork: opts.liveFork } : {}),
+            ...(opts.shutdownSignal ? { shutdownSignal: opts.shutdownSignal } : {}),
           }),
         }
       : {}),

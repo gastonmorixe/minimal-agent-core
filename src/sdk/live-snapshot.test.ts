@@ -10,7 +10,9 @@ import { describe, expect, it } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
+import { runInSessionScope, type SessionScope } from "../infra/session-scope.ts"
 import type { Message } from "../llm/messages.ts"
+import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 
 import { LiveSnapshotHolder, withLiveSnapshot } from "./live-snapshot.ts"
@@ -88,7 +90,7 @@ describe("withLiveSnapshot: capture (test 1)", () => {
     expect(JSON.stringify(frozen.messages)).toBe(last.messages)
     expect(snap).toMatchObject({
       v: 1,
-      sid: "sid-1",
+      sid: transportSessionId(),
       round: 3,
       model: "m-1",
       providerId: "p-1",
@@ -176,5 +178,69 @@ describe("withLiveSnapshot: immutability (test 2)", () => {
     expect(after?.json).toContain("original")
     expect(after?.json).not.toContain("mutated")
     expect(sha(after!.json)).toBe(sha(before!.json))
+  })
+})
+
+describe("withLiveSnapshot: phase 3 review fixes", () => {
+  it("records the pre-willSend history length and hash as liveMessageCount", async () => {
+    const history: Message[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "a" },
+    ]
+    const holder = new LiveSnapshotHolder(() => history)
+    const send = withLiveSnapshot(recorder([]), holder)
+    // A message.willSend listener added one message: the wire has 3.
+    await drain(send(request([...history, { role: "user", content: "added by a hook" }])))
+    const snap = holder.current()
+    expect(snap?.messageCount).toBe(3)
+    expect(snap?.liveMessageCount).toBe(2)
+    expect(snap?.historyHash).toBe(sha(JSON.stringify(history)))
+  })
+
+  it("with 2 sends in flight, the last one to START wins", async () => {
+    const holder = new LiveSnapshotHolder()
+    const send = withLiveSnapshot(recorder([]), holder)
+    const older = send(request([{ role: "user", content: "older" }]))
+    await older.next()
+    const newer = send(request([{ role: "user", content: "newer" }]))
+    await newer.next()
+    await drain(newer)
+    await drain(older)
+    expect(holder.current()?.json).toContain("newer")
+  })
+
+  it("a serialize failure sends with no candidate and never breaks the send", async () => {
+    const holder = new LiveSnapshotHolder()
+    const wire: Wire[] = []
+    const opts = request([{ role: "user", content: "hi" }], {
+      tools: [{ name: "Bad", input_schema: { big: 1n } }],
+    })
+    const send = withLiveSnapshot(async function* () {
+      wire.push({ system: "", tools: "", messages: "" })
+      yield "ok"
+      return DONE
+    }, holder)
+    await drain(send(opts))
+    expect(wire).toHaveLength(1)
+    expect(holder.current()).toBeUndefined()
+  })
+
+  it("takes the sid from the session scope, like the transport", async () => {
+    const holder = new LiveSnapshotHolder()
+    const send = withLiveSnapshot(recorder([]), holder)
+    const scope = { sid: "scope-sid" } as unknown as SessionScope
+    await runInSessionScope(scope, () => drain(send(request([]))))
+    expect(holder.current()?.sid).toBe("scope-sid")
+    await drain(send(request([])))
+    expect(holder.current()?.sid).toBe(transportSessionId())
+  })
+
+  it("hash.all covers the credential name", async () => {
+    const a = new LiveSnapshotHolder()
+    const b = new LiveSnapshotHolder()
+    await drain(withLiveSnapshot(recorder([]), a)(request([])))
+    await drain(withLiveSnapshot(recorder([]), b)(request([], { credentialName: "Home" })))
+    expect(a.current()?.json).toBe(b.current()?.json)
+    expect(a.current()?.hash.all).not.toBe(b.current()?.hash.all)
   })
 })

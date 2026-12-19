@@ -657,6 +657,11 @@ describe("SDK port boundaries scanner", () => {
     // +3 (memory summary phase 3): live-snapshot.ts (kept out of agent-core.ts
     // for max-lines/810) type-imports llm/transport, sideband/types and
     // ./ports for the send chain. No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(155)
+    // +4 (memory summary phase 4, live fork): live-snapshot.ts type-imports
+    // llm/messages (the history guard), and the new live-fork.ts (kept out
+    // of agent-core.ts for max-lines/810) type-imports the plugin-api fork
+    // contract, llm/messages and llm/transport/types. No forbidden boundary
+    // is crossed (the `violations` assertion above stays empty).
+    expect(typeOnlySdkImportCount(result)).toBe(159)
   })
 })

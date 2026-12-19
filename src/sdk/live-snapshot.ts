@@ -17,7 +17,9 @@
 
 import { createHash } from "node:crypto"
 
+import type { Message } from "../llm/messages.ts"
 import { estimateTokensForModel } from "../llm/token-estimate.ts"
+import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import { selectedTransport } from "../llm/transport/select-transport.ts"
 import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 import type { SidebandApi } from "../sideband/types.ts"
@@ -28,7 +30,7 @@ import { withSessionSideband, wrapTransportWithLifecycle } from "./with-lifecycl
 /** The frozen copy of one live request (spec 5.3.2). */
 export interface LivePrefixSnapshot {
   readonly v: 1
-  /** The session id of the send's diagnostics handle. Empty when it has none. */
+  /** The session id that the transport sent with (scope sid, else process sid). */
   readonly sid: string
   /** Epoch ms when the committed call started. */
   readonly capturedAt: number
@@ -39,8 +41,20 @@ export interface LivePrefixSnapshot {
   readonly credentialName?: string
   /** JSON text of the frozen fields (spec 5.3.2 `FrozenSend`). Parsed at replay. */
   readonly json: string
-  /** Number of messages in `json`. The final reply, if any, is at this index in live history. */
+  /** Number of messages in `json` (after `message.willSend`). */
   readonly messageCount: number
+  /**
+   * Length of the core history when the call started, before
+   * `message.willSend`. The final reply, if any, is at this index in live
+   * history. Without a history source: {@link messageCount}.
+   */
+  readonly liveMessageCount: number
+  /**
+   * Sha256 hex of the JSON of the first {@link liveMessageCount} messages of
+   * the core history. A fork refuses when that prefix changed in place.
+   * Absent without a history source.
+   */
+  readonly historyHash?: string
   /** Sha256 hex of the JSON of each part. An absent part hashes the empty string. */
   readonly hash: { system: string; tools: string; messages: string; all: string }
   readonly approxTokens: number
@@ -69,13 +83,51 @@ export const LIVE_SNAPSHOT_MAX_CHARS = 8 * 1024 * 1024
 /** A serialized request, taken when the call starts. */
 interface Candidate {
   readonly epoch: number
+  /** Start order. A later start wins over an earlier one. */
+  readonly seq: number
   readonly capturedAt: number
   readonly opts: SendOptions
   readonly json: string
   readonly parts: Readonly<Partial<Record<(typeof FROZEN_KEYS)[number], string>>>
+  readonly liveMessageCount: number
+  readonly historyHash?: string
+}
+
+/**
+ * The live objects of the committed send that `json` does not keep. A fork
+ * sends with them. They are references, never serialized.
+ */
+export interface LiveSendRefs {
+  readonly auth: SendOptions["auth"]
+  readonly networkClient?: SendOptions["networkClient"]
+  readonly diagnostics?: SendOptions["diagnostics"]
+  readonly sideband?: SendOptions["sideband"]
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex")
+
+/**
+ * The `hash.all` of a snapshot: the frozen JSON with the target.
+ *
+ * @param s - The snapshot fields that the hash covers.
+ * @returns Sha256 hex.
+ */
+export function snapshotHashAll(
+  s: Pick<LivePrefixSnapshot, "model" | "providerId" | "credentialName" | "json">,
+): string {
+  return sha256(JSON.stringify([s.model, s.providerId ?? null, s.credentialName ?? null, s.json]))
+}
+
+/**
+ * The history hash of the first `count` messages.
+ *
+ * @param history - The core history.
+ * @param count - The prefix length.
+ * @returns Sha256 hex of the JSON of the prefix.
+ */
+export function historyPrefixHash(history: readonly Message[], count: number): string {
+  return sha256(JSON.stringify(history.slice(0, count)))
+}
 
 /** Serialize the frozen fields one time. The parts make `json` and the hashes. */
 function serialize(opts: SendOptions): Pick<Candidate, "json" | "parts"> {
@@ -105,17 +157,49 @@ function inputTokensOf(response: StreamedResponse | undefined): number | undefin
  */
 export class LiveSnapshotHolder {
   private snapshot: LivePrefixSnapshot | undefined
+  private refs: LiveSendRefs | undefined
   private epoch = 0
   private commits = 0
+  private starts = 0
+  private lastCommittedSeq = 0
+  /** The transport under the snapshot wrapper. A fork sends with it. */
+  private rawTransport: TransportFn = selectedTransport
+
+  /**
+   * Make an empty holder.
+   *
+   * @param history - The core history (pre-hook). Absent: no stale guard.
+   */
+  constructor(readonly history?: () => readonly Message[]) {}
 
   /** The committed snapshot, or `undefined` when there is none. */
   current(): LivePrefixSnapshot | undefined {
     return this.snapshot
   }
 
+  /** The live objects of the committed send, or `undefined` with no snapshot. */
+  sendRefs(): LiveSendRefs | undefined {
+    return this.snapshot ? this.refs : undefined
+  }
+
+  /** The transport under the snapshot wrapper: it commits nothing. */
+  transport(): TransportFn {
+    return this.rawTransport
+  }
+
+  /**
+   * Set the transport under the snapshot wrapper ({@link withLiveSnapshot} calls it).
+   *
+   * @param raw - The inner transport.
+   */
+  bindTransport(raw: TransportFn): void {
+    this.rawTransport = raw
+  }
+
   /** Drop the snapshot and each candidate in flight (a non-append change to history). */
   clear(): void {
     this.snapshot = undefined
+    this.refs = undefined
     this.epoch++
   }
 
@@ -131,13 +215,28 @@ export class LiveSnapshotHolder {
   }
 
   /**
-   * Serialize a request when its call starts.
+   * Serialize a request when its call starts. Snapshot code never breaks a
+   * send: a serialize failure (a BigInt, a cycle) gives no candidate.
    *
    * @param opts - The final send options.
-   * @returns The candidate to give to {@link commit}.
+   * @returns The candidate to give to {@link commit}, or `undefined`.
    */
-  start(opts: SendOptions): Candidate {
-    return { epoch: this.epoch, capturedAt: Date.now(), opts, ...serialize(opts) }
+  start(opts: SendOptions): Candidate | undefined {
+    try {
+      const history = this.history?.()
+      const liveMessageCount = history ? history.length : opts.messages.length
+      return {
+        epoch: this.epoch,
+        seq: ++this.starts,
+        capturedAt: Date.now(),
+        opts,
+        ...serialize(opts),
+        liveMessageCount,
+        ...(history ? { historyHash: historyPrefixHash(history, liveMessageCount) } : {}),
+      }
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -150,29 +249,42 @@ export class LiveSnapshotHolder {
    */
   commit(c: Candidate, response: StreamedResponse | undefined): void {
     if (c.epoch !== this.epoch) return
+    // Two sends in flight: the later START wins, also when it ends first.
+    if (c.seq <= this.lastCommittedSeq) return
+    this.lastCommittedSeq = c.seq
     if (c.json.length > LIVE_SNAPSHOT_MAX_CHARS) {
       this.snapshot = undefined
+      this.refs = undefined
       return
     }
     const model = c.opts.model ?? ""
     const providerId = c.opts.selectedProviderId
     const liveInputTokens = inputTokensOf(response)
+    const credentialName = c.opts.credentialName
     this.commits++
+    this.refs = {
+      auth: c.opts.auth,
+      ...(c.opts.networkClient ? { networkClient: c.opts.networkClient } : {}),
+      ...(c.opts.diagnostics ? { diagnostics: c.opts.diagnostics } : {}),
+      ...(c.opts.sideband ? { sideband: c.opts.sideband } : {}),
+    }
     this.snapshot = {
       v: 1,
-      sid: c.opts.diagnostics?.sessionId ?? "",
+      sid: transportSessionId(),
       capturedAt: c.capturedAt,
       round: this.commits,
       model,
       ...(providerId !== undefined ? { providerId } : {}),
-      ...(c.opts.credentialName !== undefined ? { credentialName: c.opts.credentialName } : {}),
+      ...(credentialName !== undefined ? { credentialName } : {}),
       json: c.json,
       messageCount: c.opts.messages.length,
+      liveMessageCount: c.liveMessageCount,
+      ...(c.historyHash !== undefined ? { historyHash: c.historyHash } : {}),
       hash: {
         system: sha256(c.parts.system ?? ""),
         tools: sha256(c.parts.tools ?? ""),
         messages: sha256(c.parts.messages ?? ""),
-        all: sha256(JSON.stringify([model, providerId ?? null, c.json])),
+        all: snapshotHashAll({ model, providerId, credentialName, json: c.json }),
       },
       approxTokens:
         estimateTokensForModel(model, c.json, providerId) ?? Math.ceil(c.json.length / 4),
@@ -195,6 +307,7 @@ const isLive = (opts: SendOptions): boolean =>
  * @returns The wrapped transport.
  */
 export function withLiveSnapshot(inner: TransportFn, holder: LiveSnapshotHolder): TransportFn {
+  holder.bindTransport(inner)
   return async function* liveSnapshotSend(opts: SendOptions) {
     const candidate = isLive(opts) ? holder.start(opts) : undefined
     const response = yield* inner(opts)

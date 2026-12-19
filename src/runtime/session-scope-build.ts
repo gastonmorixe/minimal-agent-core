@@ -40,5 +40,6 @@ export function buildSessionScope(
     tokens: new SessionTokenCounter(() =>
       outputSharesContextWindow(core.getModel(), core.getProviderId()),
     ),
+    liveFork: core.liveForkPort(),
   }
 }

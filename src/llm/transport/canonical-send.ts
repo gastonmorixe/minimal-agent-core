@@ -58,7 +58,11 @@ import {
   signalQuotaRefresh,
 } from "../../quota/quota-broadcast.ts"
 import { getSessionId } from "../../session/session-id.ts"
-import { addSessionEstimatedUsage, addSessionUsage } from "../../session/session-tokens.ts"
+import {
+  addSessionEstimatedUsage,
+  addSessionUsage,
+  runAsAuxUsage,
+} from "../../session/session-tokens.ts"
 import type { CanonicalEvent } from "../canonical-events.ts"
 import { sendOptionsToCanonical } from "../codec/request-codec.ts"
 import { assembleStreamedResponse } from "../codec/stream-assembler.ts"
@@ -70,6 +74,7 @@ import { lookupTokenEstimator } from "../token-estimate.ts"
 
 import { type AuthRefreshState, withAuthRefresh } from "./auth-refresh.ts"
 import { createBlockStatusPublisher } from "./block-status-publisher.ts"
+import { currentForkSend } from "./fork-send.ts"
 import { preStreamStreakKey, preStreamStreaks } from "./pre-stream-streak.ts"
 import { processRequestInspector, requestSnapshot } from "./request-inspector.ts"
 import { withRetry } from "./retry.ts"
@@ -165,6 +170,17 @@ function resolveRequestProviderId(opts: SendOptions): string | undefined {
 }
 
 /**
+ * The session id that the transport gives the provider (`RunContext.sessionId`)
+ * and puts in the pre-stream streak key: the session scope sid, else the
+ * process session id.
+ *
+ * @returns The session id of the send in progress.
+ */
+export function transportSessionId(): string {
+  return currentSessionScope()?.sid ?? getSessionId()
+}
+
+/**
  * Stream a request through the canonical layer and retry transient errors
  * forever (side calls outside the agent loop, such as plugin `llm.complete`).
  *
@@ -216,6 +232,8 @@ export async function* canonicalAttemptFn(
   // no wire request (a failure before the wire), it is published in the
   // `finally` below, without headers and body.
   const inspector = opts.requestInspector ?? processRequestInspector()
+  // A live fork (spec 5.3.6): its own streak key and a tag in the inspector.
+  const fork = currentForkSend()
   let inspected = false
   // No subscriber: no closure (zero cost).
   const publishRequest = !inspector.hasSubscribers()
@@ -227,7 +245,7 @@ export async function* canonicalAttemptFn(
           () => ({
             sessionId: diagnostics.sessionId,
             ts: (diagnostics.now ?? Date.now)(),
-            request: requestSnapshot(opts, wire, providerId),
+            request: requestSnapshot(opts, wire, providerId, fork),
             diagnostics,
           }),
           diagnostics,
@@ -279,11 +297,8 @@ export async function* canonicalAttemptFn(
   // Pre-stream retries of this send target. The agent loop calls this
   // function once for each attempt, so the count lives in the transport
   // (pre-stream-streak.ts), keyed like the provider conversation below.
-  const streakKey = preStreamStreakKey(
-    currentSessionScope()?.sid ?? getSessionId(),
-    providerId,
-    opts.model,
-  )
+  const streakKey =
+    preStreamStreakKey(transportSessionId(), providerId, opts.model) + (fork ? "\0fork" : "")
 
   // One attempt = run() guarded by the watchdog, bridged to the legacy
   // string/StreamedResponse contract + lifecycle callbacks.
@@ -331,7 +346,7 @@ export async function* canonicalAttemptFn(
           // Empty string forced a new UUID every round → never continued.
           // A scoped session (many sessions in one process) uses its own id,
           // so two sessions never share one provider conversation.
-          sessionId: currentSessionScope()?.sid ?? getSessionId(),
+          sessionId: transportSessionId(),
           networkClient: attemptClient.client,
           // The session sideband API (AgentCore passes it on the send
           // options). A provider reads or renders tags with it.
@@ -412,6 +427,10 @@ export async function* canonicalAttemptFn(
   // Quota refresh events go to the send's `pluginEvents` port (spec S28).
   const quotaEvents = opts.pluginEvents ?? NOOP_PLUGIN_EVENTS
 
+  // A fork adds its usage to the aux bucket, never to `turns` (spec 5.3.4 step 9).
+  const countUsage = (add: () => void): void =>
+    fork ? runAsAuxUsage({ purpose: fork.purpose, model: opts.model ?? "" }, add) : add()
+
   // The status handle stays bound for the whole attempt and is torn down in
   // finally, mirroring the legacy client's outer try/finally.
   try {
@@ -419,7 +438,7 @@ export async function* canonicalAttemptFn(
     // Fold the full usage record (thinking and cache TTL split included)
     // into the session totals and repaint the quota footer.
     if (hasBilledTokens(finalStream.usage)) {
-      addSessionUsage(finalStream.usage)
+      countUsage(() => addSessionUsage(finalStream.usage))
       rebroadcastQuotaForSessionUpdate(quotaEvents)
     } else {
       // Provider did not report billed usage (ollama/cursor/generic).
@@ -450,7 +469,7 @@ export async function* canonicalAttemptFn(
             })
             .join("\n")
       if (estimator && transcriptText.trim().length > 0) {
-        addSessionEstimatedUsage(estimator(transcriptText))
+        countUsage(() => addSessionEstimatedUsage(estimator(transcriptText)))
         rebroadcastQuotaForSessionUpdate(quotaEvents)
       }
     }

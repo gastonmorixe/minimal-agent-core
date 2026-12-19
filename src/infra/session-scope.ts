@@ -33,6 +33,7 @@ import type {
   SubagentModelRecommendation,
   TargetSnapshot,
 } from "../plugins/types.ts"
+import type { LiveForkPort } from "../sdk/live-fork.ts"
 import type { SessionTokenCounter } from "../session/session-tokens.ts"
 
 /** The live facts of one session, for the shared parts of a process. */
@@ -49,6 +50,8 @@ export interface SessionScope {
   recommendSubagentModels(): SubagentModelRecommendation[]
   /** The token counters of this session only. */
   readonly tokens: SessionTokenCounter
+  /** The fork port of the session core (`llm:fork`). Absent: no fork. */
+  readonly liveFork?: LiveForkPort
 }
 
 const store = new AsyncLocalStorage<SessionScope>()

@@ -223,6 +223,16 @@ describe("runtime session plugin scope", () => {
     runtime.close()
   })
 
+  it("the scope carries the fork port of its own session core (llm:fork)", () => {
+    const runtime = createRuntime()
+    const a = openScoped(runtime, "model-a", "prov-a")
+    const b = openScoped(runtime, "model-b", "prov-b")
+    expect(a.pluginScope()?.liveFork).toBe(a.agentCore().liveForkPort())
+    expect(a.pluginScope()?.liveFork).not.toBe(b.pluginScope()?.liveFork)
+    expect(a.pluginScope()?.liveFork?.available().ok).toBe(false)
+    runtime.close()
+  })
+
   it("a session without pluginScope keeps the loader's own identity (one-session hosts)", async () => {
     const runtime = createRuntime()
     const id = randomUUID()

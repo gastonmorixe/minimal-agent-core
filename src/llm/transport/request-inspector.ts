@@ -138,6 +138,17 @@ export interface RequestSnapshot {
    * when the attempt made no wire request or the body is not a JSON object.
    */
   readonly body?: Readonly<Record<string, unknown>>
+  /**
+   * Set only on the request of a live fork (memory summary spec 5.3.6), with
+   * the usage purpose of the fork. Absent on a live request.
+   */
+  readonly fork?: RequestForkTag
+}
+
+/** The tag of a live fork request (memory summary spec 5.3.6). */
+export interface RequestForkTag {
+  /** The usage purpose of the fork, for example `summary`. */
+  readonly purpose: string
 }
 
 /** The wire facts of the primary stream request (from the network layer). */
@@ -274,12 +285,14 @@ function hasCacheControl(block: unknown): boolean {
  * @param providerId - The resolved provider id of the request (see
  *   `resolveRequestProviderId` in `canonical-send.ts`). Default:
  *   `opts.selectedProviderId`.
+ * @param fork - The fork facts, when the request is a live fork.
  * @returns The by-reference view of the request.
  */
 export function requestSnapshot(
   opts: SendOptions,
   wire?: RequestWireView,
   providerId: string | undefined = opts.selectedProviderId,
+  fork?: RequestForkTag,
 ): RequestSnapshot {
   const system = opts.system ?? []
   const messages = opts.messages
@@ -307,6 +320,7 @@ export function requestSnapshot(
     cache: { system: cacheSystem, messages: cacheMessages },
     ...(wire?.headers ? { headers: redactHeaders(wire.headers) } : {}),
     ...wireBodyField(wire?.body),
+    ...(fork ? { fork: { purpose: fork.purpose } } : {}),
   }
 }
 

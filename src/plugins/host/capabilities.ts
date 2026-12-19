@@ -25,6 +25,7 @@
 import type { ProviderSessionInfo } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkObserveApi } from "@minimal-agent/core/plugin-api/net/types"
 import type {
+  LlmForkApi,
   LlmSideRequest,
   LlmSideResult,
   ResolvedUtilityModel,
@@ -71,6 +72,7 @@ export type CapabilityToken =
   | "models:register"
   | "session-info:read"
   | "llm:complete"
+  | "llm:fork"
   | "usage:read"
   | "context:compact"
   | "paths"
@@ -93,6 +95,7 @@ export const KNOWN_CAPABILITIES: readonly CapabilityToken[] = [
   "models:register",
   "session-info:read",
   "llm:complete",
+  "llm:fork",
   "usage:read",
   "context:compact",
   "paths",
@@ -650,6 +653,13 @@ export interface LlmCompleteApi {
 // Side-call and session-title contract types. The leaf package is the single
 // source; the host re-exports them so the two copies cannot drift.
 export type {
+  LlmForkApi,
+  LlmForkAvailability,
+  LlmForkErrorReason,
+  LlmForkKind,
+  LlmForkRequest,
+  LlmForkResult,
+  LlmForkTail,
   LlmSideOutputSchema,
   LlmSidePurpose,
   LlmSideReason,
@@ -743,6 +753,8 @@ export interface PluginHost {
   readonly modelsRegistry?: ModelsRegisterApi
   readonly sessionInfo?: SessionInfoReadApi
   readonly llm?: LlmCompleteApi
+  /** `llm:fork` : replay the live request of the session (`./providers/llm-fork.ts`). */
+  readonly llmFork?: LlmForkApi
   readonly usage?: UsageReadApi
   readonly compact?: ContextCompactApi
   readonly paths?: PathsApi

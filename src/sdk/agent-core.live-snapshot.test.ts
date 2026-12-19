@@ -14,6 +14,7 @@ import type { CanonicalEvent } from "../llm/canonical-events.ts"
 import { clearModelRegistry, clearProviderRegistry } from "../llm/model-registry.ts"
 import { clearProviderPlugins } from "../llm/provider-plugin.ts"
 import { registerTestProvider, sseBodyFromEvents } from "../llm/test-fixtures.ts"
+import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
 import { NetworkClient, NetworkResponse } from "../network/index.ts"
 import { COMPACT_TEST_TEXT } from "../test-utils/compact-test-text.ts"
@@ -132,7 +133,8 @@ describe("AgentCore live snapshot: commit", () => {
     await drain(built.core.run("hello"))
     const snap = snapshotOf(built.core)
     const wire = built.sent.at(-1)
-    expect(snap?.sid).toBe("sid-live")
+    // The transport sid (scope sid, else process sid), not the diagnostics sid.
+    expect(snap?.sid).toBe(transportSessionId())
     expect(snap?.model).toBe("model-a")
     expect(snap?.providerId).toBe(PROV)
     expect(JSON.parse(snap?.json ?? "{}").messages).toEqual(

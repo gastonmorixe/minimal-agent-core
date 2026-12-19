@@ -18,6 +18,7 @@
  * @module types/host-capabilities
  */
 
+import type { CanonicalUsage } from "../llm/canonical-events.ts"
 import type { Capabilities } from "../llm/capabilities.ts"
 import type { NetworkObserveApi } from "../net/types.ts"
 import type { ProviderSessionInfo } from "../llm/provider-plugin.ts"
@@ -56,6 +57,7 @@ export type CapabilityToken =
   | "models:register"
   | "session-info:read"
   | "llm:complete"
+  | "llm:fork"
   | "usage:read"
   | "context:compact"
   | "paths"
@@ -887,6 +889,120 @@ export type LlmSideReason =
   | "invalid-json"
 
 // ---------------------------------------------------------------------------
+// llm:fork (memory summary spec 5.3.3)
+// ---------------------------------------------------------------------------
+
+/** Where the instruction goes after the replayed live request. See {@link LlmForkRequest.tail}. */
+export type LlmForkTail = "with-last-reply" | "prefix" | "merge"
+
+/** Request for {@link LlmForkApi.forkLive}. */
+export interface LlmForkRequest {
+  /** Plain text of the tail instruction. */
+  instruction: string
+  /** Usage purpose for the aux bucket. The same union as side calls. */
+  purpose: LlmSidePurpose
+  /**
+   * Default `"with-last-reply"`: the final assistant reply of the turn, then
+   * the instruction as a new user message. `"prefix"`: the instruction as a
+   * second user message. `"merge"`: the instruction as the last text block of
+   * the last user message.
+   */
+  tail?: LlmForkTail
+  /** Abort the fork. The host shutdown signal also aborts it. */
+  signal?: AbortSignal
+  /** Hard timeout in ms. Default 120000. */
+  timeoutMs?: number
+  /** Refuse when the snapshot is smaller than this. Default: the model min cache size, else 1024. */
+  minPrefixTokens?: number
+}
+
+/**
+ * How a fork ended. A request was sent only for `ok`, `tool-call`, `error`
+ * and `aborted` (`error` can also end a fork before the send). Every other
+ * kind sent nothing.
+ *
+ * - `ok`: the model answered with text only.
+ * - `tool-call`: the model called a tool. No tool ran. `text` holds the text before it.
+ * - `error`: a failure, with {@link LlmForkResult.reason} and `detail`.
+ * - `aborted`: the caller signal or the host shutdown.
+ * - `tail-invalid`: the final reply is missing, or has a `tool_use` with no result.
+ * - `unavailable`: the host has no fork port for this session.
+ * - `unsupported`: the provider can not fork (a bidi stream provider).
+ * - `no-snapshot`: no live request was committed yet.
+ * - `stale-snapshot`: the live history changed in place after the commit.
+ * - `prefix-too-small`: the snapshot is below the minimum prefix.
+ * - `privacy-blocked`: a `message.willSend` listener halted the fork.
+ * - `prefix-changed`: a `message.willSend` listener changed the frozen prefix.
+ * - `busy`: a fork for this session already runs.
+ */
+export type LlmForkKind =
+  | "ok"
+  | "tool-call"
+  | "error"
+  | "aborted"
+  | "tail-invalid"
+  | "unavailable"
+  | "unsupported"
+  | "no-snapshot"
+  | "stale-snapshot"
+  | "prefix-too-small"
+  | "privacy-blocked"
+  | "prefix-changed"
+  | "busy"
+
+/** Why a fork ended with kind `"error"`. */
+export type LlmForkErrorReason = "timeout" | "auth" | "transport" | "other"
+
+/** Result of {@link LlmForkApi.forkLive}. Never thrown: read `kind`. */
+export interface LlmForkResult {
+  /** How the fork ended. */
+  kind: LlmForkKind
+  /** True only for kind `"ok"`. */
+  ok: boolean
+  /** The text blocks of the answer. With kind `"tool-call"`: the text before the tool call. */
+  text: string
+  /** Token usage of the fork. Set when a request was sent and its usage is known. */
+  usage?: CanonicalUsage
+  /** From the model price entry, when known. */
+  costUsd?: number
+  durationMs: number
+  /** `hash.all` of the replayed snapshot. Empty with no snapshot. */
+  prefixHash: string
+  /** cacheRead + input + cacheWrite of the live call that made the snapshot. */
+  liveInputTokens?: number
+  model: string
+  provider: string
+  stopReason?: string
+  /** Set with kind `"error"` (and only then). */
+  reason?: LlmForkErrorReason
+  /** Short error text (no secrets, max 200 chars). Always set with kind `"error"`. */
+  detail?: string
+}
+
+/** What {@link LlmForkApi.available} reports. */
+export interface LlmForkAvailability {
+  /** True when a fresh committed snapshot exists for this session. */
+  ok: boolean
+  prefixHash?: string
+  approxTokens?: number
+  ageMs?: number
+}
+
+/**
+ * `llm:fork` : replay the last live request of the session, with one
+ * instruction after it, through the same transport and credential. The fork
+ * reads the provider cache of the live prefix. It never writes the live
+ * history, runs no tool and emits no live event. One fork in flight per
+ * session.
+ */
+export interface LlmForkApi {
+  /** True when a fresh committed snapshot exists for this session. */
+  available(): LlmForkAvailability
+  /** Run one fork. Never throws. */
+  forkLive(req: LlmForkRequest): Promise<LlmForkResult>
+}
+
+// ---------------------------------------------------------------------------
 // sessions:meta (session titles)
 // ---------------------------------------------------------------------------
 
@@ -1100,6 +1216,8 @@ export interface PluginHost {
   readonly modelsRegistry?: ModelsRegisterApi
   readonly sessionInfo?: SessionInfoReadApi
   readonly llm?: LlmCompleteApi
+  /** `llm:fork` : replay the live request of the session (see {@link LlmForkApi}). */
+  readonly llmFork?: LlmForkApi
   readonly usage?: UsageReadApi
   readonly compact?: ContextCompactApi
   readonly paths?: PathsApi

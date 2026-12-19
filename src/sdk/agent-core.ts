@@ -81,7 +81,7 @@ import { compactSessionFacts, toolExecContext } from "./host-facts.ts"
 import { type HostPorts, runPorts } from "./host-ports.ts"
 import { type IdleHeartbeat, startRunHeartbeat } from "./idle-heartbeat.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
-import { LiveSnapshotHolder, liveSendChain } from "./live-snapshot.ts"
+import { LiveSnapshotHolder, liveForkPortOf, liveSendChain } from "./live-fork.ts"
 import type {
   AbortSignalProvider,
   AgentCoreConfig,
@@ -173,7 +173,9 @@ export class AgentCore {
   private thinkingDisplay: "summarized" | "omitted" | undefined
   private sendFn: TransportFn
   /** The last live request sent with success (spec 5.3). Cleared on a non-append history change. */
-  private readonly liveSnapshot = new LiveSnapshotHolder()
+  private readonly liveSnapshot = new LiveSnapshotHolder(() => this.messages)
+  /** The fork port of this core (memory summary spec 5.3.3): replays the last live request. */
+  readonly liveForkPort = liveForkPortOf(this.liveSnapshot)
   private networkClient: import("../network/index.ts").NetworkClient | undefined
   private toolRegistry: ToolRegistry
   private toolFilter: ToolAdvertisementFilter | null
@@ -283,9 +285,7 @@ export class AgentCore {
     this.cacheTtl = config.cacheTtl ?? DEFAULT_CACHE_TTL
     this.cacheSend = createCacheSendState(config)
     this.systemPromptOverrides = config.systemPromptOverrides
-    if (config.initialMessages && config.initialMessages.length > 0) {
-      for (const m of config.initialMessages) this.messages.push(m)
-    }
+    for (const m of config.initialMessages ?? []) this.messages.push(m)
   }
 
   getModel(): string {
