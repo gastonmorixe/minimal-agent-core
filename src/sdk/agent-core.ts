@@ -20,7 +20,6 @@ import {
   repairOrphanedToolUse as repairOrphanedToolUseImpl,
   rollbackPendingTurn as rollbackPendingTurnImpl,
 } from "../agent/history-repair.ts"
-import type { AskUserFn } from "../agent/preflight-pipeline.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
@@ -120,7 +119,7 @@ import {
 } from "./target-switch.ts"
 import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
-import { settleTurn } from "./turn-settle.ts"
+import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
 import type { WrapUpState } from "./wrap-up.ts"
 import { isWrapUpAbort, runWrapUpTurn, wrapUpAsAbort } from "./wrap-up.ts"
@@ -176,6 +175,8 @@ export class AgentCore {
   private readonly liveSnapshot = new LiveSnapshotHolder(() => this.messages)
   /** The fork port of this core (memory summary spec 5.3.3): replays the last live request. */
   readonly liveForkPort = liveForkPortOf(this.liveSnapshot)
+  /** Run source, main usage, cost and duration on the lifecycle payloads (phase 5). */
+  private readonly turnFacts = new TurnFacts()
   private networkClient: import("../network/index.ts").NetworkClient | undefined
   private toolRegistry: ToolRegistry
   private toolFilter: ToolAdvertisementFilter | null
@@ -249,13 +250,14 @@ export class AgentCore {
     this.credentialName = config.credentialName
     this.credentialNames = config.credentialNames
     this.auth = config.auth
-    this.lifecycle = config.lifecycle ?? NOOP_LIFECYCLE
+    this.lifecycle = this.turnFacts.port(config.lifecycle ?? NOOP_LIFECYCLE)
     this.maxStopHookHalts = resolveMaxStopHookHalts(config.maxStopHookHalts)
     this.maxConcurrentToolCalls = config.maxConcurrentToolCalls
     this.sessionFacts = config.sessionFacts
     this.diagnostics = config.diagnostics ?? processDiagnostics()
     // The session sideband API rides each send to the provider RunContext.
-    this.sendFn = liveSendChain(config.sendFn, config.sideband, this.lifecycle, this.liveSnapshot)
+    const chain = liveSendChain(config.sendFn, config.sideband, this.lifecycle, this.liveSnapshot)
+    this.sendFn = this.turnFacts.wrapSend(chain)
     this.networkClient = config.networkClient
     this.toolRegistry = config.toolRegistry
     this.toolFilter = config.toolFilter ?? null
@@ -711,58 +713,10 @@ export class AgentCore {
    */
   async *run(
     userText: string,
-    opts?: Partial<SendOptions> & {
-      signal?: AbortSignal
-      askUser?: AskUserFn
-      /**
-       * Opt in to realtime token-delta events (`text_delta` / `thinking_delta`)
-       * and their `block_started` / `block_stopped` edges on the
-       * {@link EventSink}. OFF by default so the buffered `json` mode and
-       * the frozen SDK golden (which do not opt in) see no deltas — only the
-       * live `stream-json` path passes `true`. Additive: when off, the emitted
-       * event stream is byte-identical to before Phase 3.
-       */
-      emitDeltas?: boolean
-      /**
-       * Continue the turn a permanent error paused (outcome `waiting`), or
-       * that a crash or a restart left unfinished, from its last completed
-       * round checkpoint (S50) instead of starting a new turn. `userText`
-       * is ignored when the checkpoint has rounds already: the host fixed
-       * the cause and nothing new was typed.
-       */
-      resume?: boolean
-      /**
-       * JSON Schema for structured output, for THIS run only (D1). Every
-       * model request of the run sends it (`outputConfig.format`) instead
-       * of the session-level `outputSchema`. The session value comes back
-       * after the run, also on an error or an abort.
-       */
-      outputSchema?: object
-      /**
-       * Sampling temperature for THIS run only (D4). Sent on every model
-       * request of the run whose model accepts temperature. A model with
-       * `acceptsTemperature: false` gets no temperature, and the run reports
-       * it once as an `agent.temperature-ignored` warn diagnostic. The run
-       * goes on. Gone after the run, also on an error or an abort.
-       */
-      temperature?: number
-      /**
-       * Strict structured output for THIS run only (R2). No effect without a
-       * schema. A model with `structuredOutputs: false` gets one
-       * `llm.strict-unsupported` warn per run. Gone after the run, also on
-       * an error or an abort.
-       */
-      outputStrict?: boolean
-      /**
-       * Hook context entries (for example from `turn.willStart`) for THIS
-       * turn. They go into the first user message: "before" entries before
-       * the prompt, the rest after it, wrapped like the other hook context.
-       * Ignored on a `resume`.
-       */
-      additionalContext?: readonly HookContextEntry[]
-    },
+    opts?: AgentRunOptions,
   ): AsyncGenerator<string, TurnResult, undefined> {
     let aborted = false
+    this.turnFacts.start(opts?.source) // phase 5: source, usage, cost on each turn end
     this.runOutputSchema = opts?.outputSchema ?? this.pendingRunOutputSchema
     this.pendingRunOutputSchema = undefined
     this.runTemp = startRunTemperature(opts?.temperature, this.runTemp.pending)
@@ -802,6 +756,7 @@ export class AgentCore {
       const fields = fatalErrorFields(thrown)
       if (fields) this.emit({ type: "error", ...fields })
       aborted = thrown instanceof Error && thrown.name === "AbortError"
+      this.turnFacts.fail(this.lifecycle, thrown) // the turn end of an abort or an error
       this.emit({ type: "run_finished", outcome: aborted ? "aborted" : "failed" })
       throw thrown
     } finally {
@@ -817,6 +772,7 @@ export class AgentCore {
       // never continues a turn the user cancelled. A crash keeps it.
       aborted ||= Boolean(opts?.signal?.aborted)
       if (aborted && this.checkpoint.round > 0) this.checkpointRound(0)
+      this.turnFacts.end()
     }
   }
 
@@ -835,6 +791,7 @@ export class AgentCore {
       temperature: _runTemperature,
       outputStrict: _runStrict,
       additionalContext,
+      source: _runSource,
       onBlockEdge: _hostEdge,
       ...sendOpts
     } = opts ?? {}

@@ -357,6 +357,13 @@ export interface PromptSubmittedPayload {
   queuePos: number
   /** Origin of the text (see {@link PromptSource}). */
   source?: PromptSource
+  /**
+   * The raw source of a `prompt.inject` emit (for example `"memory-summary"`
+   * or `"cron:abc"`), with no prefix. Set only when `source` is `"inject"`
+   * and the emit named a source. `source` stays `"inject"`. Absent on older
+   * hosts.
+   */
+  injectSource?: string
 }
 
 /**

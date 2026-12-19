@@ -117,7 +117,10 @@ export const CHANNELS = [
     permission: "hooks:turn.didStart",
   },
   /**
-   * Emitted after the model finishes responding.
+   * Emitted after the model finishes responding. Payload `TurnEndPayload`
+   * `{ok, aborted?, error?, usage?, durationMs?, costUsd?, source?}`. Core
+   * fills `usage`, `costUsd` and `durationMs` for the main turn only, and
+   * `source` from the run option. `turn.aborted` has the same payload.
    */
   {
     name: "turn.didEnd",

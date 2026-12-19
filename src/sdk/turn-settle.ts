@@ -15,6 +15,10 @@ import type { AgentEvent } from "./events.ts"
 import type { LifecyclePort } from "./lifecycle.ts"
 import type { TurnOutcome } from "./stop-policy.ts"
 
+// AgentCore imports these from here, to keep its import list short.
+export type { AgentRunOptions } from "./run-options.ts"
+export { TurnFacts } from "./turn-facts.ts"
+
 /** The facts of the turn at its end. */
 export interface TurnSettleState {
   outcome: TurnOutcome

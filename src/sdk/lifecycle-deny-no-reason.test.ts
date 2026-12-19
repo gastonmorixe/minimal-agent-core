@@ -106,7 +106,9 @@ describe("a deny with no reason still denies", () => {
       kind: "LifecycleDeniedError",
       fields: { hook: "tool.didBatch", additionalContext: [] },
     })
-    expect(turnEnds[0]).toEqual({ ok: false, error: "tool.didBatch" })
+    // Phase 5 adds the run facts (durationMs) to the payload.
+    expect(turnEnds[0]).toMatchObject({ ok: false, error: "tool.didBatch" })
+    expect(turnEnds).toHaveLength(1)
   })
 
   it("recovery diagnostic: a CoreError gives its kind and fields, not only the class name", () => {

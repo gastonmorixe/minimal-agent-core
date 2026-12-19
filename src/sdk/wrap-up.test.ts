@@ -534,7 +534,9 @@ describe("AgentCore.run wrap-up: review cases", () => {
       { lifecycle: { turnEnd: (p) => void ends.push(p) } },
     )
     await drain(agent.run("go", { signal: ac.signal }))
-    expect(ends).toEqual([{ ok: false, aborted: true, error: "wrap_up" }])
+    // Phase 5 adds the run facts (durationMs) to the payload.
+    expect(ends).toHaveLength(1)
+    expect(ends[0]).toMatchObject({ ok: false, aborted: true, error: "wrap_up" })
   })
 
   it("MIN-2: a throw in the final turn still gives run_finished truncated", async () => {

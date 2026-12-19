@@ -72,6 +72,13 @@ export interface SessionRunOptions {
    * Ignored on a `resume`.
    */
   additionalContext?: readonly HookContextEntry[]
+  /**
+   * The raw source of this run, for example `"memory-summary"` for a
+   * `prompt.inject` turn. Forwarded unchanged to `AgentCore.run`, which puts
+   * it on `TurnWillStartPayload.source` and `TurnEndPayload.source`. Never
+   * sent to the model. Absent for a typed prompt.
+   */
+  source?: string
 }
 
 /**
@@ -325,6 +332,7 @@ export class Session {
             emitDeltas: options.emitDeltas ?? true,
             ...(options.resume !== undefined ? { resume: options.resume } : {}),
             ...(options.askUser ? { askUser: options.askUser } : {}),
+            ...(options.source !== undefined ? { source: options.source } : {}),
             ...(options.additionalContext !== undefined && options.additionalContext.length > 0
               ? { additionalContext: options.additionalContext }
               : {}),

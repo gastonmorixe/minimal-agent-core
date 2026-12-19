@@ -16,6 +16,7 @@
  */
 
 import { LifecycleDeniedError, type LifecycleDeniedHook } from "../errors/lifecycle.ts"
+import type { CanonicalUsage } from "../llm/canonical-events.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 
 import { cleanHookContext, type HookContextEntry } from "./hook-context.ts"
@@ -126,6 +127,13 @@ export interface TurnWillStartPayload {
   sid?: string
   /** Active agent mode id, when a mode is active. */
   agentMode?: string
+  /**
+   * The raw source of the run, for example `"memory-summary"` for a
+   * `prompt.inject` turn. The core lifecycle port fills it from the `source`
+   * run option while the run lasts. A host that emits the channel itself
+   * fills it. Absent for a typed prompt.
+   */
+  source?: string
 }
 
 /** Chain payload for `turn.willStop`: the loop is about to end the turn. */
@@ -257,10 +265,27 @@ export interface SessionLifecyclePayload {
   model?: string
 }
 
+/**
+ * Payload of `turn.didEnd` / `turn.aborted` ({@link LifecyclePort.turnEnd}).
+ * Core fills the optional facts at every end of an `AgentCore.run`, also on
+ * an abort and an error. A host that emits the channel itself may omit them.
+ */
 export interface TurnEndPayload {
   ok: boolean
   aborted?: boolean
   error?: string
+  /**
+   * Summed usage of the main-turn model responses of this run. Side calls
+   * (titles, quota) and live forks are not in it: each reports its own
+   * usage. Absent when no response reported usage.
+   */
+  usage?: CanonicalUsage
+  /** Wall time of the run, in ms, from its start to this end. */
+  durationMs?: number
+  /** Price of {@link usage} in USD. Absent when a model of the run has no price. */
+  costUsd?: number
+  /** The `source` run option (`AgentCore.run`, `SessionRunOptions`), for example `"memory-summary"`. */
+  source?: string
 }
 
 export interface CwdDidChangePayload {

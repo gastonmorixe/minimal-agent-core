@@ -662,6 +662,9 @@ describe("SDK port boundaries scanner", () => {
     // of agent-core.ts for max-lines/810) type-imports the plugin-api fork
     // contract, llm/messages and llm/transport/types. No forbidden boundary
     // is crossed (the `violations` assertion above stays empty).
-    expect(typeOnlySdkImportCount(result)).toBe(159)
+    // 159 -> 166 (memory summary phase 5): type-only edges of the new
+    // sdk/turn-facts.ts and sdk/run-options.ts (helpers that keep agent-core.ts
+    // under max-lines) and CanonicalUsage on TurnEndPayload. No forbidden edge.
+    expect(typeOnlySdkImportCount(result)).toBe(166)
   })
 })
