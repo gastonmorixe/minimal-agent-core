@@ -327,6 +327,11 @@ export interface RunModeFact {
   providerId?: string
   /** `--dry-run`: plugins must not make network side calls. */
   dryRun?: boolean
+  /**
+   * The live target of the session (not the boot model), read at dispatch
+   * time, so it follows a `/model` switch. Absent on a host with no target.
+   */
+  target?: TargetSnapshot
 }
 
 /**

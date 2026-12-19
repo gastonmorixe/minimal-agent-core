@@ -40,10 +40,10 @@ import type {
 
 import { plainCountdown } from "./countdown.ts"
 import { buildHandlerEnv, type HandlerStdio } from "./handler-env.ts"
-import { defineRunFact, resolveRunModeFact } from "./run-mode-fact.ts"
+import { defineRunFact, resolveRunModeFact, type TargetGetter } from "./run-mode-fact.ts"
 import { scopedAgent } from "./session-scope-ctx.ts"
 
-export { defineRunFact, resolveRunModeFact } from "./run-mode-fact.ts"
+export { defineRunFact, resolveRunModeFact, runFactOpts } from "./run-mode-fact.ts"
 
 import { createShapeAwareEmit } from "./shape-emit.ts"
 
@@ -150,7 +150,12 @@ export interface EventSubHostOptions {
    */
   hostFor?: () => PluginHost | undefined
   /** The run-mode fact that the host process computes. Called at event time. */
-  runMode?: () => RunModeFact | undefined
+  runMode?: (() => RunModeFact | undefined) | undefined
+  /**
+   * The live target of the loader (`ctx.run.target`). Called at dispatch time.
+   * The target of the current session scope wins over it.
+   */
+  target?: TargetGetter
   /** Env for the sub-agent check. Default `process.env`. */
   env?: NodeJS.ProcessEnv
   /** Hook contexts only: the host countdown (`ctx.countdown`). Default {@link plainCountdown}. */
@@ -227,7 +232,7 @@ export function registerEventSub(
       const host = hostFor?.()
       if (host) handlerCtx.host = host
       // Eager: the fact of the event time, also when a handler keeps the ctx.
-      const run = resolveRunModeFact(hostOpts.runMode, hostOpts.env)
+      const run = resolveRunModeFact(hostOpts.runMode, hostOpts.env, hostOpts.target)
       if (run) handlerCtx.run = run
       return sub.invoke(handlerCtx)
     } catch (e) {
@@ -314,7 +319,7 @@ export function registerHookSub(
   listCommands?: () => CommandInfo[],
   stdio?: HandlerStdio,
   diagnostics?: DiagnosticEmitter,
-  runOpts: Pick<EventSubHostOptions, "hostFor" | "runMode" | "env" | "countdown" | "sideband"> = {},
+  runOpts: EventSubHostOptions = {},
 ): void {
   const label = `${packageDir}:${sub.definition.id}`
   const channel = sub.definition.channel
@@ -348,7 +353,7 @@ export function registerHookSub(
     } catch (e) {
       logger(`${label}: host build failed: ${e instanceof Error ? e.message : String(e)}`)
     }
-    defineRunFact(handlerCtx, runOpts.runMode, runOpts.env)
+    defineRunFact(handlerCtx, runOpts.runMode, runOpts.env, runOpts.target)
     // An approval gate (`failClosed`) rethrows, so the bus halts the chain.
     if (sub.definition.failClosed === true) return sub.invoke(payload, handlerCtx)
     try {

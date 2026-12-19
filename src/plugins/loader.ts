@@ -625,7 +625,7 @@ export class PluginLoader {
     let sbApi = NO_SIDEBAND
     // A plugin gets the display read scope only with `sessions:read` (F3).
     const subOpts = (pkg: LoadedPlugin) => ({
-      runMode: opts.runMode,
+      ...runFactOpts(opts.runMode, () => loaderRef?.targetSource?.()),
       sideband: () => sidebandForPlugin(sbApi, pkg.manifest.capabilities),
       ...(opts.countdown ? { countdown: opts.countdown } : {}),
       hostFor: () => loaderRef?.capabilityHostFor(pkg.manifest.id),
@@ -1467,7 +1467,7 @@ import {
   runContractCheck,
 } from "./loader/contract-owners.ts"
 import { orderBootProviders } from "./loader/discovery.ts"
-import { type CountdownOption, resolveEventSubs } from "./loader/event-subs.ts"
+import { type CountdownOption, resolveEventSubs, runFactOpts } from "./loader/event-subs.ts"
 import {
   afterInstructionsSpans,
   CommandRegistry,
