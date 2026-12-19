@@ -258,6 +258,7 @@ async function privacyPass(
   opts: SendOptions,
   frozenCount: number,
   merged: boolean,
+  purpose: string,
 ): Promise<PassOutcome> {
   const prefixHash = frozenPartHash(opts.messages, frozenCount, merged)
   const system0 = systemToSnapshot(opts.system)
@@ -270,6 +271,7 @@ async function privacyPass(
       model: opts.model ?? "",
       ...(opts.selectedProviderId ? { providerId: opts.selectedProviderId } : {}),
       request: requestView(opts),
+      fork: { purpose },
     })
     if (isDenied(decision) || decision.action !== "allow") {
       const reason = "reason" in decision ? decision.reason : ""
@@ -369,7 +371,9 @@ async function runFork(
   let sendOpts = opts
   if (lifecycle?.beforeSend) {
     const merged = (req.tail ?? "with-last-reply") === "merge"
-    const pass = privacyPass(lifecycle.beforeSend, opts, frozen.messages.length, merged)
+    // Bind: the real adapter's `beforeSend` reads `this` (`this.emitChain`).
+    const beforeSend = lifecycle.beforeSend.bind(lifecycle)
+    const pass = privacyPass(beforeSend, opts, frozen.messages.length, merged, req.purpose)
     const passed = await Promise.race([pass, aborted])
     if (passed === "aborted") return abortEnd()
     if ("kind" in passed) return end(passed.kind, { detail: passed.detail })

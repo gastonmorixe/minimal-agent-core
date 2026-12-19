@@ -174,6 +174,12 @@ export interface SendSnapshot {
   request?: SendRequestView
   /** True when the send is a compaction request, not a conversation turn. */
   compact?: boolean
+  /**
+   * Set when the send is a cold fork of the live session (`llm:fork`), not a
+   * live turn. `purpose` is the fork request purpose (for example `"summary"`).
+   * A logger or counter can skip it. A privacy listener must still run.
+   */
+  fork?: { purpose: string }
 }
 
 /** Read-only request options shown on {@link SendSnapshot.request}. */

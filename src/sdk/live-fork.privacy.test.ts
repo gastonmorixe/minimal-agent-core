@@ -76,7 +76,41 @@ const port = (
   beforeSend: (s: SendSnapshot) => ReturnType<NonNullable<LifecyclePort["beforeSend"]>>,
 ) => ({ beforeSend }) as LifecyclePort
 
+/**
+ * A class port whose `beforeSend` reads `this`, like the real
+ * `LifecyclePortAdapter` (it calls `this.emitChain`). An object-literal fake
+ * hides a detached-method bug, so this one keeps state on the instance.
+ */
+class ThisBoundPort implements LifecyclePort {
+  calls = 0
+  async beforeSend(s: SendSnapshot) {
+    this.calls += 1
+    return allowDecision(s)
+  }
+}
+
 describe("live fork privacy pass (phase 5d)", () => {
+  it("calls beforeSend with its own port as this, like the real adapter", async () => {
+    const lifecycle = new ThisBoundPort()
+    const { sent, port: fork } = await setup(lifecycle)
+    const result = await fork.forkLive(REQ)
+    expect(result.kind).toBe("ok")
+    expect(lifecycle.calls).toBe(1)
+    expect(sent.length).toBe(1)
+  })
+
+  it("tags the willSend payload as a fork with its purpose", async () => {
+    const seen: SendSnapshot[] = []
+    const { port: fork } = await setup(
+      port(async (s) => {
+        seen.push(s)
+        return allowDecision(s)
+      }),
+    )
+    await fork.forkLive(REQ)
+    expect(seen[0]?.fork).toEqual({ purpose: REQ.purpose })
+  })
+
   it("a halt gives privacy-blocked and sends nothing", async () => {
     const { sent, port: fork } = await setup(port(async () => denyDecision("no fork")))
     const result = await fork.forkLive(REQ)

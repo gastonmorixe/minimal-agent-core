@@ -129,17 +129,24 @@ describe("TurnEndPayload facts", () => {
     expect(typeof ends[0]?.durationMs).toBe("number")
   })
 
-  it("an error that ends the run still ends the turn, with source", async () => {
+  it("an error that ends the run is a failed turn (turnFailed), with source", async () => {
     const sendFn: TransportFn = async function* () {
       throw new TypeError("boom: not a wire error")
     }
     const ends: TurnEndPayload[] = []
-    const out = await drive(core(sendFn, { turnEnd: (p) => void ends.push(p) }), { source: "s1" })
+    const failed: TurnEndPayload[] = []
+    const lifecycle: LifecyclePort = {
+      turnEnd: (p) => void ends.push(p),
+      turnFailed: (p) => void failed.push(p),
+    }
+    const out = await drive(core(sendFn, lifecycle), { source: "s1" })
     expect(out).toBeInstanceOf(TypeError)
-    expect(ends).toHaveLength(1)
-    expect(ends[0]).toMatchObject({ ok: false, source: "s1" })
-    expect(ends[0]?.aborted).toBeUndefined()
-    expect(ends[0]?.error).toContain("boom")
+    // turnFailed reaches `turn.aborted`, never `turn.didEnd` (contract 3.5).
+    expect(ends).toHaveLength(0)
+    expect(failed).toHaveLength(1)
+    expect(failed[0]).toMatchObject({ ok: false, source: "s1" })
+    expect(failed[0]?.aborted).toBeUndefined()
+    expect(failed[0]?.error).toContain("boom")
   })
 
   it("the source does not reach the transport options", async () => {

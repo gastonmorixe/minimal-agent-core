@@ -102,7 +102,10 @@ export class TurnFacts {
     if (!this.run || this.run.ended) return
     const aborted = err instanceof Error && err.name === "AbortError"
     const error = err instanceof Error ? err.message : String(err)
-    void port.turnEnd?.({ ok: false, ...(aborted ? { aborted: true } : { error }) })
+    // A user abort ends the turn. A throw is a failed turn: `turnFailed`
+    // reaches `turn.aborted`, not `turn.didEnd` (fork API contract 3.5).
+    if (aborted) void port.turnEnd?.({ ok: false, aborted: true })
+    else void port.turnFailed?.({ ok: false, error })
   }
 
   /**
