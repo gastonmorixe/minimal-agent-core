@@ -38,7 +38,6 @@ import {
   type RetryPolicyOptions,
   SYSTEM_CLOCK,
 } from "../llm/transport/retry-policy.ts"
-import { selectedTransport } from "../llm/transport/select-transport.ts"
 import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 
 import {
@@ -82,6 +81,7 @@ import { compactSessionFacts, toolExecContext } from "./host-facts.ts"
 import { type HostPorts, runPorts } from "./host-ports.ts"
 import { type IdleHeartbeat, startRunHeartbeat } from "./idle-heartbeat.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
+import { LiveSnapshotHolder, liveSendChain } from "./live-snapshot.ts"
 import type {
   AbortSignalProvider,
   AgentCoreConfig,
@@ -122,7 +122,6 @@ import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./t
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { settleTurn } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
-import { withSessionSideband, wrapTransportWithLifecycle } from "./with-lifecycle-send.ts"
 import type { WrapUpState } from "./wrap-up.ts"
 import { isWrapUpAbort, runWrapUpTurn, wrapUpAsAbort } from "./wrap-up.ts"
 
@@ -173,6 +172,8 @@ export class AgentCore {
   private serviceTier: string | undefined
   private thinkingDisplay: "summarized" | "omitted" | undefined
   private sendFn: TransportFn
+  /** The last live request sent with success (spec 5.3). Cleared on a non-append history change. */
+  private readonly liveSnapshot = new LiveSnapshotHolder()
   private networkClient: import("../network/index.ts").NetworkClient | undefined
   private toolRegistry: ToolRegistry
   private toolFilter: ToolAdvertisementFilter | null
@@ -252,10 +253,7 @@ export class AgentCore {
     this.sessionFacts = config.sessionFacts
     this.diagnostics = config.diagnostics ?? processDiagnostics()
     // The session sideband API rides each send to the provider RunContext.
-    this.sendFn = withSessionSideband(
-      wrapTransportWithLifecycle(config.sendFn ?? selectedTransport, this.lifecycle),
-      config.sideband,
-    )
+    this.sendFn = liveSendChain(config.sendFn, config.sideband, this.lifecycle, this.liveSnapshot)
     this.networkClient = config.networkClient
     this.toolRegistry = config.toolRegistry
     this.toolFilter = config.toolFilter ?? null
@@ -398,6 +396,7 @@ export class AgentCore {
     this.providerId = to.providerId
     this.model = to.model
     this.effort = to.effort
+    this.liveSnapshot.clear()
     this.targetChange.apply(change, discardThinking, this.messages)
   }
 
@@ -450,6 +449,7 @@ export class AgentCore {
    */
   replaceMessages(next: Message[]): void {
     // Inline to avoid a circular import at module load; the helper is pure.
+    this.liveSnapshot.clear()
     this.messages.length = 0
     for (const m of next) this.messages.push(m)
   }
@@ -479,7 +479,10 @@ export class AgentCore {
   /** Resolves when no compaction runs. Never rejects. */
   readonly whenCompactIdle = (): Promise<void> => this.compactJob.whenIdle()
 
-  /** The body of one compact job, with the job signal (the only abort). */
+  /**
+   * The body of one compact job, with the job signal (the only abort). Its
+   * end (success, abort or throw) clears the live snapshot (spec 5.3.2).
+   */
   private async runCompactJob(opts: CompactRequestOpts | undefined, signal: AbortSignal) {
     const { compactWithLifecycle } = await import("./lifecycle-compact.ts")
     return compactWithLifecycle({
@@ -502,7 +505,7 @@ export class AgentCore {
       onWaitStatus: (fields) => this.emit({ type: "status", ...fields }),
       appendNote: (text) => this.sessionPersistence?.appendNote(text),
       appendCompact: (rec) => this.sessionPersistence?.appendCompact?.(rec),
-    })
+    }).finally(() => this.liveSnapshot.clear())
   }
 
   /**
@@ -535,7 +538,7 @@ export class AgentCore {
   }
 
   rollbackPendingTurn(): boolean {
-    return rollbackPendingTurnImpl(this.messages)
+    return this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
   }
 
   notePreviousTurnAborted(): void {
@@ -564,7 +567,8 @@ export class AgentCore {
   }
 
   repairOrphanedToolUse(): ToolResultBlock[] {
-    return repairOrphanedToolUseImpl(this.messages, null, this.syntheticText)
+    const repaired = repairOrphanedToolUseImpl(this.messages, null, this.syntheticText)
+    return this.liveSnapshot.clearIfChanged(repaired)
   }
 
   /** What the retry and recovery steps need from this core. */

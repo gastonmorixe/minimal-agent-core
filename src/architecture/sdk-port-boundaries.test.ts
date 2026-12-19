@@ -654,6 +654,9 @@ describe("SDK port boundaries scanner", () => {
     // new turn-event.ts type-imports ./events and llm/transport. No forbidden
     // boundary is crossed.
     // ToolProgress in sdk/events.ts adds a type import from the plugin interface.
-    expect(typeOnlySdkImportCount(result)).toBe(152)
+    // +3 (memory summary phase 3): live-snapshot.ts (kept out of agent-core.ts
+    // for max-lines/810) type-imports llm/transport, sideband/types and
+    // ./ports for the send chain. No forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(155)
   })
 })
