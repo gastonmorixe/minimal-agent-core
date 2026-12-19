@@ -100,6 +100,7 @@ import { finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
 import { liftBuiltIn, liftClamped, liftText } from "./tool-outcome-lift.ts"
 import type { TextRenderer, ToolResultChainEntry } from "./tool-result-chain.ts"
 import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-glue.ts"
+import { sanitizeEnvelopeAttrs, wrapOutcomeInEnvelope } from "./tool-result-envelope.ts"
 import { type RepairFields, roundNotes, roundRepair, roundTrigger } from "./tool-round-repair.ts"
 
 /**
@@ -411,8 +412,9 @@ export async function executeToolRound(
   ctx: ToolRoundContext,
 ): Promise<ToolResultBlock> {
   // `sb`: the sideband API of the session. The core tags of this round render here.
-  const { signal, sidebandApi: sb = NO_SIDEBAND } = ctx
-  const view = ctx.toolView ?? null
+  const { signal, sidebandApi: sb = NO_SIDEBAND, diagnostics } = ctx
+  // `R`: the resolver of the clamp, the lift and the core annotations.
+  const { toolView: view = null, text: R = EMPTY_SYNTHETIC_TEXT } = ctx
   /** The tool block with the input the round runs with at this moment. */
   const viewTool = (): ToolUseBlock => ({ ...tool, input: execInput })
   /** Send one event to the host view. The view can never break the round. */
@@ -440,14 +442,14 @@ export async function executeToolRound(
    * names the field.
    */
   let o: ToolOutcome = liftText("")
+  /** The sanitized `envelope` facts of a plugin `tool_result` (T2). Built-ins give none. */
+  let envelopeAttrs: ReturnType<typeof sanitizeEnvelopeAttrs>
   /**
    * Outcome of the blob write, read after the if-refused/else-execute
    * structure for the JSONL record. `null` when no blob was written (store
    * disabled, body too small, tool on skip list, write failure, etc.).
    */
   let blobWrite: BlobWriteResult | null = null
-  /** The resolver of the clamp, the lift and the core annotations. */
-  const R = ctx.text ?? EMPTY_SYNTHETIC_TEXT
   /** The rule 4 drop keys of this round (one diagnostic per plugin and kind). */
   const droppedKinds = new Set<string>()
   // The scheduler gates (only in a batch with a wave). Each gate is called
@@ -795,6 +797,8 @@ export async function executeToolRound(
               ...(Object.keys(hints).length > 0 ? { hostHints: hints } : {}),
             }
             const body = pluginResult.content
+            // The plugin shape is untrusted JS: read it as `unknown`.
+            envelopeAttrs = sanitizeEnvelopeAttrs((pluginResult as { envelope?: unknown }).envelope)
             if (!ctx.blobSkipTools.has(tool.name)) {
               const parts = truncateToolOutputParts(body, { tool: tool.name }, R)
               o = liftClamped(parts, {
@@ -1194,6 +1198,10 @@ export async function executeToolRound(
         if (grown) blobWrite = grown
         o = clampAgain(o, parts, R, grown, sb)
       }
+      // T2 envelope: wrap the clamped body of a plugin result in a
+      // `tool-result` node. After the clamp (the clamp cannot cut the end
+      // part), before `output-preview` and `final` (no stage changes it).
+      o = wrapOutcomeInEnvelope(o, { sb, tool: tool.name, attrs: envelopeAttrs, diagnostics })
 
       // Layer 1b of size-feedback (companion to truncation.ts notice and
       // feedback-tracker.ts streak note): when the user's transcript
@@ -1297,18 +1305,16 @@ export async function executeToolRound(
   // record checks failed, and the report gets one diagnostic. The attach
   // never throws by its contract; the guard keeps the tool result if a
   // hostile value breaks that contract.
-  const toolOutcome = o
-  const diagnostics = ctx.diagnostics
   let rec: ReturnType<typeof attachPersistedOutcome>
   try {
     rec = attachPersistedOutcome(
       resultBlock,
-      toolOutcome,
+      o,
       diagnostics ? (id, data) => diagnostics.warn(id, "", data as StructuredData) : undefined,
       tool.name,
     )
   } catch {
-    rec = undefined
+    /* `rec` stays undefined: no record */
   }
   // Persist the result. New records carry no presentation fields (spec
   // S29): a host replay derives its own view from the stored record.

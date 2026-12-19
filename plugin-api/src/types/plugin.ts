@@ -728,6 +728,27 @@ export type TUIResult =
        * whose `bytes` is not a `Uint8Array`.
        */
       attachments?: ReadonlyArray<ToolAttachment | ToolAttachmentWire>
+      /**
+       * Facts for the `tool-result` sideband envelope (T2). Optional: a
+       * result with no `envelope` keeps the same model text as before.
+       *
+       * When the result is not an error, not aborted, has no media, and
+       * the body is not empty, core wraps the model text (`content` after
+       * the clamp) in a node of kind `tool-result` with these facts as
+       * attrs. Core sets the `tool` attr itself: a `tool` key here is
+       * dropped. Core also drops a key with a bad attr name, a value that
+       * is not a string, a finite number, or a boolean, an empty string, a
+       * string over `PLUGIN_ANNOTATION_CAPS.attrValueBytes` UTF-8 bytes,
+       * and each key after the first `PLUGIN_ANNOTATION_CAPS.attrs`. The
+       * codec drops each attr that the kind does not declare.
+       *
+       * Core does not change `content`. When `content` holds untrusted free
+       * text (a web page, a search snippet), the plugin must defang it with
+       * `ctx.sideband.neutralize` before it adds its own harness tags. When
+       * the body already holds a part of a `tool-result` node, core does not
+       * wrap and emits a `tool-result-envelope.skipped` warning.
+       */
+      envelope?: Readonly<Record<string, string | number | boolean>>
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }
