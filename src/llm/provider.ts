@@ -154,6 +154,13 @@ export interface ProviderAdapter {
   readonly displayName: string
   /** Surfaces this adapter implements. */
   readonly surfaces: ReadonlyArray<SurfaceId>
+  /**
+   * True when the transport is bidirectional or keyed by a session stream,
+   * so a parallel replay (a live fork) would collide with the live stream.
+   * A live fork then gives kind `"unsupported"` with nothing sent.
+   * Default false.
+   */
+  readonly forkUnsupported?: boolean
 
   /**
    * Validate that the request can be served by this model + provider

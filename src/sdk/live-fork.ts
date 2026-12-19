@@ -12,8 +12,11 @@
  *   A `tool_use` block ends the fork with kind `"tool-call"` (step 10).
  * - The kinds follow the fork API contract (notes/fork-api-contract.md 1).
  *   A timeout is kind `"error"` with reason `"timeout"`.
- *   Phase 4 makes no `unsupported`, `privacy-blocked` or `prefix-changed`
- *   result: phase 5 adds the `message.willSend` pass.
+ *   A provider with `forkUnsupported` gives `unsupported` with nothing sent.
+ *   Phase 4 makes no `privacy-blocked` or `prefix-changed` result: phase 5
+ *   adds the `message.willSend` pass.
+ * - A bad request (an empty instruction, an unknown tail) is `tail-invalid`.
+ * - Near the context window, the fork lowers `maxTokens` for the tail.
  * - It runs in a fork frame (`llm/transport/fork-send.ts`): its own streak
  *   key, a `fork` tag in the request inspector, and usage in the aux bucket.
  * - One fork in flight per core. It never throws: each failure is a kind.
@@ -31,9 +34,17 @@ import type {
 } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
 import { usageRecordToCanonical } from "../llm/codec/usage-record.ts"
+import { clampMaxOutputTokens } from "../llm/context-budget.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
-import { findModel, findModelForProvider, type ModelEntry } from "../llm/model-registry.ts"
+import {
+  findModel,
+  findModelForProvider,
+  findProvider,
+  type ModelEntry,
+} from "../llm/model-registry.ts"
 import { calculateUsageCost } from "../llm/pricing.ts"
+import { estimateTokensForModel } from "../llm/token-estimate.ts"
+import { is401 } from "../llm/transport/auth-refresh.ts"
 import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import { runAsForkSend } from "../llm/transport/fork-send.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
@@ -146,10 +157,57 @@ async function drain(
   }
 }
 
-/** The reason of a send error: `auth` or `transport`. */
-function causeOf(err: unknown): LlmForkErrorReason {
-  const e = err as { name?: unknown; status?: unknown } | undefined
-  return e?.name === "AuthError" || e?.status === 401 ? "auth" : "transport"
+/** The reason of a send error: `auth` for a 401 in any shape, else `transport`. */
+const causeOf = (err: unknown): LlmForkErrorReason => (is401(err) ? "auth" : "transport")
+
+const TAILS: ReadonlySet<unknown> = new Set<LlmForkTail>(["with-last-reply", "prefix", "merge"])
+
+/** Why a request is not valid, or `undefined` when it is. Nothing is sent for a bad one. */
+function requestProblem(req: unknown): string | undefined {
+  if (req === null || typeof req !== "object") return "the request is not an object"
+  const { instruction, tail } = req as { instruction?: unknown; tail?: unknown }
+  if (typeof instruction !== "string" || instruction.length === 0) {
+    return "the instruction is not a non-empty string"
+  }
+  if (tail !== undefined && !TAILS.has(tail)) return `unknown tail ${String(tail).slice(0, 40)}`
+  return undefined
+}
+
+/** True when the provider of the snapshot says a parallel replay would collide. */
+function forkUnsupported(snap: LivePrefixSnapshot): boolean {
+  try {
+    const id = snap.providerId ?? modelEntryOf(snap)?.providerId
+    return id !== undefined && findProvider(id)?.forkUnsupported === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The `maxTokens` of the fork. The frozen value was sized for the live input,
+ * and the tail adds tokens. Near the context window, lower it by the tail
+ * estimate (the snapshot estimator, else length / 4). `maxTokens` is not part
+ * of the cached prefix, so no prefix byte changes. An unknown window keeps it.
+ */
+function forkMaxTokens(
+  frozen: Frozen,
+  messages: Message[],
+  snap: LivePrefixSnapshot,
+  entry: ModelEntry | undefined,
+  instruction: string,
+): number | undefined {
+  const max = frozen.maxTokens
+  const contextWindow = entry?.capabilities.contextWindow
+  if (typeof max !== "number" || !contextWindow || contextWindow <= 0) return max
+  // A merge tail adds only the instruction. The other tails add whole messages.
+  const tailText =
+    messages.length > frozen.messages.length
+      ? JSON.stringify(messages.slice(frozen.messages.length))
+      : instruction
+  const tailTokens =
+    estimateTokensForModel(snap.model, tailText, snap.providerId) ?? Math.ceil(tailText.length / 4)
+  const inputTokens = (snap.liveInputTokens ?? snap.approxTokens) + tailTokens
+  return Math.min(max, clampMaxOutputTokens({ modelMax: max, contextWindow, inputTokens }))
 }
 
 /** One fork on a committed snapshot. Never throws. */
@@ -157,6 +215,7 @@ async function runFork(
   holder: LiveSnapshotHolder,
   snap: LivePrefixSnapshot,
   req: LlmForkRequest,
+  abandon: (inner: Promise<unknown>) => void,
 ): Promise<LlmForkResult> {
   const started = performance.now()
   const entry = modelEntryOf(snap)
@@ -175,6 +234,11 @@ async function runFork(
     ...extra,
   })
 
+  const problem = requestProblem(req)
+  if (problem) return end("tail-invalid", { detail: problem })
+  if (forkUnsupported(snap)) {
+    return end("unsupported", { detail: "the provider transport does not allow a parallel replay" })
+  }
   const stale = staleReason(holder, snap)
   if (stale) return end("stale-snapshot", { detail: stale })
   const prefixTokens = snap.liveInputTokens ?? snap.approxTokens
@@ -206,9 +270,11 @@ async function runFork(
   })
 
   const refs = holder.sendRefs()
+  const maxTokens = forkMaxTokens(frozen, messages, snap, entry, req.instruction)
   const opts: SendOptions = {
     ...frozen,
     messages,
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
     auth: refs?.auth ?? { type: "api-key", token: "" },
     model: snap.model,
     ...(snap.providerId !== undefined ? { selectedProviderId: snap.providerId } : {}),
@@ -224,7 +290,8 @@ async function runFork(
   try {
     const outcome = await Promise.race([run, aborted])
     if (outcome === "aborted") {
-      run.catch(() => {})
+      // The kind returns now. The port stays busy until the inner send settles.
+      abandon(run)
       return abortEnd()
     }
     return resultOf(outcome, entry, end)
@@ -305,12 +372,24 @@ export function liveForkPortOf(holder: LiveSnapshotHolder): () => LiveForkPort {
       if (!snap) return refusal("no-snapshot")
       if (busy) return refusal("busy", snap)
       busy = true
+      let inner: Promise<unknown> | undefined
       try {
-        return await runFork(holder, snap, req)
+        return await runFork(holder, snap, req, (p) => {
+          inner = p
+        })
       } catch (err) {
         return refusal("error", snap, { reason: "other", detail: errorText(err) })
       } finally {
-        busy = false
+        // An abandoned send (abort or timeout) keeps the port busy until it
+        // settles, so a provider that ignores the signal never streams two forks.
+        if (inner) {
+          inner.then(
+            () => (busy = false),
+            () => (busy = false),
+          )
+        } else {
+          busy = false
+        }
       }
     },
   })

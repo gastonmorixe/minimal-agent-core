@@ -111,6 +111,29 @@ describe("llm:fork capability", () => {
     expect(r.detail).toContain("boom")
   })
 
+  it("a null or undefined request gives a result, not a TypeError", async () => {
+    const hosted = fakePort("host")
+    const shutdown = new AbortController()
+    const api = createLlmForkApi({ liveFork: () => hosted, shutdownSignal: shutdown.signal })
+    for (const req of [null, undefined]) {
+      const result = await api.forkLive(req as unknown as LlmForkRequest)
+      // The core port checks the request. The host only must not throw.
+      expect(typeof result.kind).toBe("string")
+    }
+  })
+
+  it("an error with an empty message still sets detail", async () => {
+    const broken: LiveForkPort = {
+      available: () => ({ ok: false }),
+      forkLive: async () => {
+        throw new Error("")
+      },
+    }
+    const r = await createLlmForkApi({ liveFork: () => broken }).forkLive(REQ)
+    expect(r.kind).toBe("error")
+    expect(r.detail).toBeTruthy()
+  })
+
   it("passes the host shutdown signal with the caller signal", async () => {
     const hosted = fakePort("host")
     const shutdown = new AbortController()

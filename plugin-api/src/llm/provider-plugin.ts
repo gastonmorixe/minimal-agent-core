@@ -239,6 +239,13 @@ export interface ProviderAdapterView {
   readonly displayName: string
   /** API surface names this adapter speaks (e.g. `"openai-chat-completions"`). */
   readonly surfaces: ReadonlyArray<string>
+  /**
+   * True when the transport is bidirectional or keyed by a session stream,
+   * so a parallel replay (a live fork) would collide with the live stream.
+   * A live fork then gives kind `"unsupported"` with nothing sent.
+   * Default false.
+   */
+  readonly forkUnsupported?: boolean
   /** Pure capability check, no network. Called before dispatch. */
   validate(req: CanonicalRequest, model: ModelView): ProviderValidationResult
   /** Stream the request, yielding canonical events. */

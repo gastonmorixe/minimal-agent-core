@@ -50,8 +50,9 @@ function refusal(kind: LlmForkKind, detail?: string): LlmForkResult {
   }
 }
 
+/** The error text, capped. An empty message falls back to the error name. */
 const errorText = (err: unknown): string =>
-  (err instanceof Error ? err.message : String(err)).slice(0, 200)
+  ((err instanceof Error ? err.message || err.name : String(err)) || "unknown error").slice(0, 200)
 
 /** The port of the session: the scope first, then the host option. A throw gives none. */
 function resolvePort(deps: LlmForkDeps): LiveForkPort | undefined {
@@ -80,12 +81,13 @@ export function createLlmForkApi(deps: LlmForkDeps): LlmForkApi {
     forkLive: async (req: LlmForkRequest): Promise<LlmForkResult> => {
       const port = resolvePort(deps)
       if (!port) return refusal("unavailable")
-      const signals = [req.signal, deps.shutdownSignal].filter(
-        (s): s is AbortSignal => s !== undefined,
-      )
-      const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined
-      if (signal?.aborted) return refusal("aborted")
       try {
+        // Inside the try: a null `req` gives a result, not a TypeError.
+        const signals = [req?.signal, deps.shutdownSignal].filter(
+          (s): s is AbortSignal => s !== undefined,
+        )
+        const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined
+        if (signal?.aborted) return refusal("aborted")
         return await port.forkLive({ ...req, ...(signal ? { signal } : {}) })
       } catch (err) {
         return refusal("error", errorText(err))
