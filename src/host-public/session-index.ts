@@ -6,8 +6,9 @@
  *
  * `readSessionIndex` / `resolveSidByPrefix` / `resolveSessionTarget` /
  * `resolveLastSessionSid` — resolves a `--resume`/history target to a
- * concrete session id. See `../session/session-index.ts` for the
- * full contract.
+ * concrete session id. `matchSidPrefix` / `matchSessionTarget` give the
+ * same result as data, with the records of an ambiguous prefix. See
+ * `../session/session-index.ts` for the full contract.
  *
  * `listSessions` (session catalog: a fast, index-only session listing with
  * sub-agent children and per-session summaries) and the summary helpers

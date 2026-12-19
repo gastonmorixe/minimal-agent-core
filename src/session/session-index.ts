@@ -303,52 +303,81 @@ export function readSessionIndex(): IndexRecord[] {
   )
 }
 
+/** The result of {@link matchSidPrefix}. */
+export type SidPrefixMatch =
+  | { kind: "resolved"; sid: string }
+  /** More than one record starts with `prefix`, and none is an exact match. */
+  | { kind: "ambiguous"; prefix: string; matches: IndexRecord[] }
+
 /**
- * Given a target string and session index records, try to resolve the target
- * to a full session id using prefix matching.
+ * Match a target string against the session index records by sid prefix.
  *
  * Rules:
- * - Exactly one prefix match -\> return that sid.
- * - Multiple prefix matches with one exact match -\> return the exact match.
- * - Multiple prefix matches, no exact -\> return null (ambiguous).
- * - No prefix match -\> return target unchanged (pass-through so the caller's
- *   downstream lookup can produce a specific "no such session" error).
+ * - Exactly one prefix match -\> `resolved` with that sid.
+ * - Multiple prefix matches with one exact match -\> `resolved` with the exact
+ *   match.
+ * - Multiple prefix matches, no exact -\> `ambiguous` with each record that
+ *   matches, in index order. The host uses them to tell the user which ids
+ *   to choose from.
+ * - No prefix match -\> `resolved` with the target unchanged (pass-through so
+ *   the caller's downstream lookup can produce a specific "no such session"
+ *   error).
  */
-export function resolveSidByPrefix(target: string, records: IndexRecord[]): string | null {
+export function matchSidPrefix(target: string, records: readonly IndexRecord[]): SidPrefixMatch {
   const needle = target.toLowerCase()
   const matches = records.filter((e) => e.sid.toLowerCase().startsWith(needle))
-  if (matches.length === 1) return matches[0].sid
+  if (matches.length === 1) return { kind: "resolved", sid: matches[0].sid }
   if (matches.length > 1) {
     const exact = matches.find((e) => e.sid.toLowerCase() === needle)
-    if (exact) return exact.sid
-    // Multiple prefix matches but none is an exact match -> ambiguous.
-    return null
+    if (exact) return { kind: "resolved", sid: exact.sid }
+    return { kind: "ambiguous", prefix: target, matches }
   }
-  // No prefix match: pass through unchanged so the caller's downstream
-  // lookup can produce a specific "no such session" error.
-  return target
+  return { kind: "resolved", sid: target }
 }
 
 /**
- * Resolve `<sid|last>` to a concrete sid.
+ * {@link matchSidPrefix} as a sid: `null` for an ambiguous prefix. Use
+ * `matchSidPrefix` when the caller reports the failure to the user.
+ */
+export function resolveSidByPrefix(target: string, records: IndexRecord[]): string | null {
+  const match = matchSidPrefix(target, records)
+  return match.kind === "resolved" ? match.sid : null
+}
+
+/**
+ * The result of {@link matchSessionTarget}. `none`: the target is `"last"`
+ * and there is no saved session.
+ */
+export type SessionTargetMatch = SidPrefixMatch | { kind: "none" }
+
+/**
+ * Match `<sid|last>` against the session index.
  *
  * Supports:
  * - `"last"` — the most recent session whose `cwd` matches the current process
- *   cwd; falls back to the global most recent.
- * - A short prefix (e.g. `"bc567526"`) — resolved against the session index
- *   using {@link resolveSidByPrefix}.
+ *   cwd; falls back to the global most recent. `none` when there is no session.
+ * - A short prefix (e.g. `"bc567526"`) — matched against the session index
+ *   with {@link matchSidPrefix}, so the result can be `ambiguous`.
  * - A full sid — passes through unchanged.
+ */
+export function matchSessionTarget(target: string, cwd: string): SessionTargetMatch {
+  if (target !== "last") return matchSidPrefix(target, readSessionIndex())
+  const sid = resolveLastSessionSid(readSessionIndex(), cwd)
+  return sid === null ? { kind: "none" } : { kind: "resolved", sid }
+}
+
+/**
+ * {@link matchSessionTarget} as a sid.
  *
  * Returns `null` when "last" finds no sessions, or when a prefix is ambiguous
- * (multiple matches, none exact). On no prefix match at all, the target is
- * passed through unchanged so the caller's downstream filesystem lookup can
- * produce a specific error.
+ * (multiple matches, none exact). The two cases need different error text, so
+ * a caller that reports the failure to the user uses `matchSessionTarget`.
+ * On no prefix match at all, the target is passed through unchanged so the
+ * caller's downstream filesystem lookup can produce a specific error.
  */
 export function resolveSessionTarget(target: string, cwd: string): string | null {
-  if (target !== "last") {
-    return resolveSidByPrefix(target, readSessionIndex())
-  }
-  return resolveLastSessionSid(readSessionIndex(), cwd)
+  const match = matchSessionTarget(target, cwd)
+  return match.kind === "resolved" ? match.sid : null
 }
 
 /** Pure `--resume last` policy, exported for focused backup filtering tests. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { resolveLastSessionSid, resolveSidByPrefix } from "./session-index.ts"
+import { matchSidPrefix, resolveLastSessionSid, resolveSidByPrefix } from "./session-index.ts"
 import type { IndexRecord } from "./session-store.ts"
 
 function rec(sid: string): IndexRecord {
@@ -63,5 +63,47 @@ describe("resolveSidByPrefix", () => {
 
   test("empty target matches everything and returns null (ambiguous)", () => {
     expect(resolveSidByPrefix("", FIXTURE)).toBeNull()
+  })
+})
+
+describe("matchSidPrefix", () => {
+  test("one prefix match is resolved to the full sid", () => {
+    expect(matchSidPrefix("abd", FIXTURE)).toEqual({
+      kind: "resolved",
+      sid: "abd67890-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    })
+  })
+
+  test("an ambiguous prefix gives the prefix and each record that matches", () => {
+    expect(matchSidPrefix("abc1", FIXTURE)).toEqual({
+      kind: "ambiguous",
+      prefix: "abc1",
+      matches: [FIXTURE[0], FIXTURE[2]],
+    })
+  })
+
+  test("a session and its backup make the short prefix ambiguous, and the full sid resolves", () => {
+    const primary = rec("0a1b2c3d-1111-4222-8333-444455556666")
+    const backup = { ...rec("0a1b2c3d-1111-4222-8333-444455556666-backup-01"), backup: true }
+    expect(matchSidPrefix("0a1b2c3d", [primary, backup])).toEqual({
+      kind: "ambiguous",
+      prefix: "0a1b2c3d",
+      matches: [primary, backup],
+    })
+    expect(matchSidPrefix(primary.sid, [primary, backup])).toEqual({
+      kind: "resolved",
+      sid: primary.sid,
+    })
+  })
+
+  test("no prefix match passes the target through as resolved", () => {
+    expect(matchSidPrefix("nosuch", FIXTURE)).toEqual({ kind: "resolved", sid: "nosuch" })
+  })
+
+  test("resolveSidByPrefix agrees: null only for the ambiguous kind", () => {
+    for (const target of ["abd", "abc1", "nosuch", "", "ZZZ"]) {
+      const match = matchSidPrefix(target, FIXTURE)
+      expect(resolveSidByPrefix(target, FIXTURE)).toBe(match.kind === "resolved" ? match.sid : null)
+    }
   })
 })

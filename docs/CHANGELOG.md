@@ -4,9 +4,12 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-15T13:30:00-0500"
+updated-at: "2026-12-19T07:35:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-19-session-target-match"
+    type: feat
+    status: unreleased
   - id: "2026-12-15-stream-idle-300s-quota-wait"
     type: fix
     status: unreleased
@@ -457,6 +460,14 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Added
 
+- 2026-12-19: **`matchSidPrefix` and `matchSessionTarget`** in
+  `src/session/session-index.ts` (public subpath `host/session-index`). They
+  return the result of a `<sid|last>` lookup as data: `resolved` with the
+  sid, `ambiguous` with the prefix and each index record that matches, or
+  `none` when `last` finds no session. A host uses them to give a different
+  error for an ambiguous prefix and for an empty index.
+  `resolveSidByPrefix` and `resolveSessionTarget` keep their behavior
+  (`null` for the two cases) and now call the new functions.
 - 2026-11-20: **New bus channel `editor.submitted`** (broadcast-async,
   permission `hooks:editor.submitted`, payload `EditorSubmittedPayload`
   `{text, cwd, sid, submittedAt}` in `plugin-api/types/plugin`). The
