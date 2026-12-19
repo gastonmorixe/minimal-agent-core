@@ -6,6 +6,7 @@ import type {
 } from "node:http2"
 import { connect, constants } from "node:http2"
 
+import { decodeContentEncoding } from "./content-decoding.ts"
 import { TRANSIENT_NETWORK_STREAM_ERROR_TYPE } from "./transient-error.ts"
 import { type NetworkRequest, NetworkResponse, type NetworkTransport } from "./types.ts"
 
@@ -77,10 +78,17 @@ export class Http2Transport implements NetworkTransport {
 
       stream.once("response", (rawHeaders) => {
         const status = rawHeaders[":status"] ?? 0
-        const body = nodeStreamToWeb(stream, () => cleanupAbort())
+        const headers = headersToWeb(rawHeaders)
+        // node:http2 never decodes content-encoding. Decode here so callers
+        // get plain bytes, the same as from Bun fetch (which also keeps the
+        // header). Cursor Connect sends none and passes through.
+        const body = decodeContentEncoding(
+          nodeStreamToWeb(stream, () => cleanupAbort()),
+          headers.get("content-encoding"),
+        )
         response = new NetworkResponse({
           status,
-          headers: headersToWeb(rawHeaders),
+          headers,
           body,
           transport: {
             id: this.id,
