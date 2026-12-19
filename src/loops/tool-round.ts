@@ -49,7 +49,7 @@ import {
   type ToolDidInvokeResult,
 } from "../sdk/lifecycle.ts"
 import { PolicyHookFailedError } from "../sdk/policy-hook-failed.ts"
-import type { ToolCallGates } from "../sdk/ports.ts"
+import type { ToolCallGates, ToolExecContext } from "../sdk/ports.ts"
 import type { ToolEnvPort } from "../sdk/tool-env.ts"
 import { type Finding, makeToolDidInvokePayload } from "../sdk/tool-lifecycle.ts"
 import { attachPersistedOutcome } from "../sdk/tool-outcome-record.ts"
@@ -108,6 +108,8 @@ import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-
  * free of any dependency on the `Agent` class itself.
  */
 export interface ToolRoundContext {
+  /** Sends live plugin progress without waiting for the result gates. */
+  progress?: ToolExecContext["progress"]
   /**
    * Host view of the tool call (spec S24). The round emits plain events
    * here. Omitted or `null`: no events (headless hosts).
@@ -740,6 +742,7 @@ export async function executeToolRound(
             // Without this, abort no-ops until the manifest timeoutMs
             // fires — see loader.test.ts "dispatch external AbortSignal".
             signal,
+            ctx.progress,
           )
           let pluginView: PluginToolView = { suppressToolTime: false }
           if (pluginResult.kind === "tool_result") {

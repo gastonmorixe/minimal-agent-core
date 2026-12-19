@@ -28,7 +28,7 @@ import type { TransportFn } from "../llm/transport/types.ts"
 import type { NetworkClient } from "../network/index.ts"
 import type { SystemPromptBaseHolder } from "../plugins/system-prompt-base.ts"
 
-import type { EventSink } from "./events.ts"
+import type { EventSink, ToolProgressEvent } from "./events.ts"
 import type { HostPorts } from "./host-ports.ts"
 import type { LifecyclePort } from "./lifecycle.ts"
 import type { SwitchTargetCredentialNames } from "./target-credential-names.ts"
@@ -99,6 +99,8 @@ export interface ToolExecResult {
  */
 export interface ToolExecContext {
   sid?: string
+  /** Report a transient update for this call to a subscribed host. */
+  progress?: (update: ToolProgressEvent["progress"]) => void
   /**
    * The core's one synthetic text resolver (G3), for the result texts of
    * the tool run. Absent: the tool text is "" (bare core).

@@ -19,13 +19,11 @@
  *
  *     ideal_delay = min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1))
  *     jittered    = random() * ideal_delay                  // [0, ideal_delay)
- *     delay       = min(max(jittered, retryAfterMs ?? 0), remaining, maxDelayMs)
+ *     floor       = retryAfterMs ?? 0
+ *     delay       = jitterAfterFloor ? floor + jittered : max(floor, jittered)
  *
- * The `retryAfterMs` (typically from the `Retry-After` HTTP header) acts as
- * a floor — when the server tells us how long to wait, we never wait less
- * than that. Both the per-attempt delay and the running deadline cap the
- * actual sleep, so a server returning `Retry-After: 600` won't block the
- * caller for ten minutes.
+ * The local cap limits backoff, not the minimum wait from the server.
+ * Stop if the delay leaves no time for another attempt.
  *
  * Decorrelated jitter (the AWS/Polly default) would offer slightly smoother
  * distribution across many concurrent clients, but for the typical
@@ -51,10 +49,11 @@ export interface RetryDecision {
   /**
    * Optional server-mandated delay floor, in ms. Typically derived from
    * an HTTP `Retry-After` header. When set, the actual sleep will be at
-   * least this long (still capped by `maxDelayMs` and the remaining
-   * deadline).
+   * least this long. Stop if there is not enough time.
    */
   retryAfterMs?: number
+  /** Add jitter after the server wait to spread concurrent requests. */
+  jitterAfterFloor?: boolean
 }
 
 /** Tunables for {@link retry}. */
@@ -74,10 +73,8 @@ export interface RetryOptions {
    */
   baseDelayMs?: number
   /**
-   * Cap on any single backoff sleep, in ms. Default `10_000`.
-   *
-   * Also applied as a hard ceiling on `Retry-After` floors — a server
-   * asking for 10 minutes won't actually pause the caller that long.
+   * Cap on the local backoff, in ms. Default `10_000`.
+   * This does not reduce the server's minimum wait.
    */
   maxDelayMs?: number
   /**
@@ -155,8 +152,9 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
  * Run `fn` with retry on failure, using capped exponential backoff with
  * full jitter. See the module docstring for the algorithm.
  *
- * The function receives the 1-indexed attempt number, which can be useful
- * for telemetry inside the wrapped operation itself.
+ * Pass the second argument to cancellable operations. The signal combines
+ * the caller's cancellation with the total deadline. An operation that
+ * ignores this signal cannot be interrupted.
  *
  * @param fn - The operation to attempt. Called with the attempt number
  *             (`1` for first call, `2` for first retry, ...).
@@ -189,7 +187,7 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
  * ```
  */
 export async function retry<T>(
-  fn: (attempt: number) => Promise<T>,
+  fn: (attempt: number, signal: AbortSignal) => Promise<T>,
   opts: RetryOptions = {},
   deps: RetryDeps = {},
 ): Promise<T> {
@@ -208,31 +206,31 @@ export async function retry<T>(
   const deadline = now() + maxTotalMs
   let lastError: unknown
 
+  const timeout = Number.isFinite(maxTotalMs)
+    ? AbortSignal.timeout(Math.max(0, Math.ceil(maxTotalMs)))
+    : new AbortController().signal
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    opts.signal?.throwIfAborted()
+    signal.throwIfAborted()
+    if (attempt > 1 && now() >= deadline) throw lastError
     try {
-      return await fn(attempt)
+      return await fn(attempt, signal)
     } catch (err) {
+      signal.throwIfAborted()
       lastError = err
-      // Last attempt — no retry, surface the error.
       if (attempt === maxAttempts) throw err
 
       const decision = opts.shouldRetry?.(err, attempt) ?? { retry: true }
       if (!decision.retry) throw err
 
-      // Full jitter: random in [0, min(cap, base * 2^(attempt-1))).
       const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1))
-      const jittered = Math.floor(random() * exp)
-      // Retry-After acts as a floor; never wait less than the server
-      // told us.
-      const floored = Math.max(decision.retryAfterMs ?? 0, jittered)
-      // Cap to the per-attempt max and the remaining deadline.
-      const remaining = deadline - now()
-      if (remaining <= 0) throw err
-      const delayMs = Math.min(floored, remaining, maxDelayMs)
+      const jitter = Math.floor(random() * exp)
+      const floor = Math.max(0, decision.retryAfterMs ?? 0)
+      const delayMs = decision.jitterAfterFloor ? floor + jitter : Math.max(floor, jitter)
+      if (delayMs >= deadline - now()) throw err
 
       opts.onRetry?.({ attempt, delayMs, error: err })
-      await sleep(delayMs, opts.signal)
+      await sleep(delayMs, signal)
     }
   }
 

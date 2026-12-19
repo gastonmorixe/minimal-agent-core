@@ -3,9 +3,8 @@
  *
  * A sink may list the kinds it wants in `kinds`. The core then emits only
  * those kinds to it. A sink without `kinds` takes every kind except
- * `tool_output`. `text_delta` / `thinking_delta` stay gated by the run's own
- * `emitDeltas` option (unaffected by `kinds`); `tool_output` is gated by
- * `kinds` alone, read through {@link EventKindFilter.wantsToolOutput}.
+ * `tool_output` and `tool_progress`. The run option `emitDeltas` still
+ * controls `text_delta` and `thinking_delta`.
  *
  * @module sdk/event-filter
  */
@@ -27,7 +26,10 @@ export function eventKindFilter(sink: EventSink | null): EventKindFilter {
   if (!sink) return NO_SINK
   const listed = sink.kinds
   if (listed === undefined) {
-    return { accepts: (type) => type !== "tool_output", wantsToolOutput: false }
+    return {
+      accepts: (type) => type !== "tool_output" && type !== "tool_progress",
+      wantsToolOutput: false,
+    }
   }
   const kinds = new Set(listed)
   return { accepts: (type) => kinds.has(type), wantsToolOutput: kinds.has("tool_output") }

@@ -21,7 +21,7 @@ import type { Diagnostics, SessionDiagnostics } from "../diagnostics/hub.ts"
 import { runInDiagnosticsScope } from "../diagnostics/run-scope.ts"
 import { runInSessionScope, type SessionScope } from "../infra/session-scope.ts"
 import { type AgentCore, type TurnResult } from "../sdk/agent-core.ts"
-import { type AgentEvent, ALL_EVENT_KINDS } from "../sdk/events.ts"
+import { type AgentEvent, ALL_EVENT_KINDS, type ToolProgressEvent } from "../sdk/events.ts"
 import type { HookContextEntry } from "../sdk/hook-context.ts"
 import type { HostPorts } from "../sdk/ports.ts"
 import type { RoundCheckpoint } from "../sdk/round-checkpoint.ts"
@@ -142,6 +142,14 @@ export class Session {
    * `PluginLoader.attachSessionDiagnostics` (S20).
    */
   readonly diagnostics: SessionDiagnostics
+  private readonly progressListeners = new Set<(event: ToolProgressEvent) => void>()
+
+  /** Subscribe to live tool progress outside the session log. No replay. */
+  subscribeToolProgress(listener: (event: ToolProgressEvent) => void): Unsubscribe {
+    if (!this.closed) this.progressListeners.add(listener)
+    return () => this.progressListeners.delete(listener)
+  }
+
   private readonly log: SessionEventLog
   private readonly core: AgentCore
   private readonly askRegistry: PendingAskRegistry | null
@@ -182,7 +190,19 @@ export class Session {
       diagnostics: diagnostics as Diagnostics,
       eventSink: {
         kinds: ALL_EVENT_KINDS,
-        emit: (event: AgentEvent) => this.log.appendEvent(event),
+        emit: (event: AgentEvent) => {
+          if (event.type !== "tool_progress") {
+            this.log.appendEvent(event)
+            return
+          }
+          for (const listener of this.progressListeners) {
+            try {
+              listener(event)
+            } catch {
+              // A live view must not interrupt the tool or other views.
+            }
+          }
+        },
       },
     })
     this.scope = options.pluginScope
@@ -385,6 +405,7 @@ export class Session {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.progressListeners.clear()
     this.activeAbort?.abort(new Error(`session ${this.id} closed`))
     this.askRegistry?.declineAll()
     this.unbridge()

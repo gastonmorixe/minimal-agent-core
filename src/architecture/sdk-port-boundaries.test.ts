@@ -653,6 +653,7 @@ describe("SDK port boundaries scanner", () => {
     // agent-core.ts type-imports ./control-audit (the audit types), and the
     // new turn-event.ts type-imports ./events and llm/transport. No forbidden
     // boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(151)
+    // ToolProgress in sdk/events.ts adds a type import from the plugin interface.
+    expect(typeOnlySdkImportCount(result)).toBe(152)
   })
 })

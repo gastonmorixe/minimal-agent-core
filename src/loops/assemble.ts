@@ -231,6 +231,7 @@ export class ToolExecutorAdapter implements ToolExecutor {
     const diagnostics = this.chainDiagnostics()
     const ctx: ToolRoundContext = {
       toolView: this.deps.toolView ?? null,
+      ...(context?.progress ? { progress: context.progress } : {}),
       loader: this.deps.loader,
       modeManager: this.deps.modeManager,
       blobStore: this.deps.blobStore,

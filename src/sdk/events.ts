@@ -22,6 +22,7 @@
  * @module sdk/events
  */
 
+import type { ToolProgress } from "../../plugin-api/src/types/plugin.ts"
 import type { TurnNotice } from "../agent/turn-notice.ts"
 import type { StatusFields } from "../bus/status-port.ts"
 import type { StopReason } from "../llm/canonical-events.ts"
@@ -283,6 +284,13 @@ export interface ToolCallEvent {
   inputSummary: string
 }
 
+/** Live progress for one call. Never part of session history or replay. */
+export interface ToolProgressEvent {
+  type: "tool_progress"
+  callId: string
+  progress: ToolProgress
+}
+
 /** Most UTF-8 bytes of tool output one {@link ToolOutputEvent} carries. */
 export const TOOL_OUTPUT_TEXT_CAP = 16 * 1024
 
@@ -452,6 +460,7 @@ export type AgentEvent =
   | AskUserEvent
   | UserMessageEvent
   | ToolCallEvent
+  | ToolProgressEvent
   | ToolOutputEvent
   | QuotaEvent
   | RunFinishedEvent
@@ -504,7 +513,7 @@ export const STREAM_JSON_EVENT_KINDS: readonly AgentEventType[] = [
 /**
  * Kinds a sink gets only when it asks. `text_delta`, `thinking_delta`,
  * `retry-boundary`, `block_started`, and `block_stopped` need the run option `emitDeltas`;
- * `tool_output` needs a {@link EventSink.kinds} entry.
+ * `tool_output` and `tool_progress` need a {@link EventSink.kinds} entry.
  */
 export const OPT_IN_EVENT_KINDS: readonly AgentEventType[] = [
   "text_delta",
@@ -512,6 +521,7 @@ export const OPT_IN_EVENT_KINDS: readonly AgentEventType[] = [
   "retry-boundary",
   "block_started",
   "block_stopped",
+  "tool_progress",
   "tool_output",
 ]
 
@@ -524,6 +534,7 @@ export const ALL_EVENT_KINDS: readonly AgentEventType[] = [
   "ask_user",
   "user_message",
   "tool_call",
+  "tool_progress",
   "tool_output",
   "retry-boundary",
   "quota",
@@ -546,7 +557,7 @@ export interface EventSink {
    * The kinds this sink takes. When set, the core emits only these kinds to
    * it, and an opt-in kind ({@link OPT_IN_EVENT_KINDS}) listed here is
    * produced for it. When unset, the sink takes every kind except
-   * `tool_output`, and the deltas only when the run sets `emitDeltas`.
+   * `tool_output` and `tool_progress`. Deltas also require `emitDeltas`.
    */
   readonly kinds?: readonly AgentEventType[]
 }

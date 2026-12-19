@@ -42,7 +42,13 @@
 import type { ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 
 import type { ToolCallGates, ToolConcurrencyPolicy, ToolExecResult } from "./ports.ts"
-import { deliverToolResult, skipAbortedTool, type ToolCallHost, toolFlagOf } from "./tool-calls.ts"
+import {
+  callContext,
+  deliverToolResult,
+  skipAbortedTool,
+  type ToolCallHost,
+  toolFlagOf,
+} from "./tool-calls.ts"
 import { summarizeToolInput, toolCallEvent } from "./tool-facts.ts"
 
 /** The scheduler options. */
@@ -352,7 +358,7 @@ export async function runToolCallsInWaves(
     }
     try {
       execStart = host.now()
-      const context = host.context?.() ?? {}
+      const context = callContext(host, tool.id)
       let result: ToolExecResult
       try {
         result = await host.executor.execute(

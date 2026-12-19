@@ -128,6 +128,14 @@ function hasWave(policy: ToolConcurrencyPolicy, toolBlocks: readonly ToolUseBloc
   return false
 }
 
+/** Bind progress to one call before the executor starts, outside result ordering. */
+export function callContext(host: ToolCallHost, callId: string): ToolExecContext {
+  return {
+    ...host.context?.(),
+    progress: (progress) => host.emit({ type: "tool_progress", callId, progress }),
+  }
+}
+
 /** The serial path: run the tool calls one after another, in order. */
 async function runToolCallsSerially(
   host: ToolCallHost,
@@ -146,7 +154,7 @@ async function runToolCallsSerially(
     }
     host.emit({ type: "status", phase: "running_tool", toolName: tool.name })
     const startedAt = host.now()
-    const result = await host.executor.execute(tool, signal, host.context?.() ?? {})
+    const result = await host.executor.execute(tool, signal, callContext(host, tool.id))
     const durationMs = Math.max(0, host.now() - startedAt)
     results.push(deliverToolResult(host, tool, inputSummary, result, durationMs))
   }

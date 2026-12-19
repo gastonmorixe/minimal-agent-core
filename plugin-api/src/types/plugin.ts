@@ -386,12 +386,24 @@ export interface EditorSubmittedPayload {
 // Handler context
 // ---------------------------------------------------------------------------
 
+/** Live state of a tool call. `retryAt` is the next attempt time in Unix milliseconds. */
+export type ToolProgress =
+  | { phase: "running" }
+  | {
+      phase: "retrying"
+      reason: "rate_limit" | "outage" | "network"
+      retry: number
+      retryAt: number
+    }
+
 /**
  * Runtime context passed to a module handler's default export.
  *
  * Subprocess handlers receive an equivalent shape as a JSON object on stdin.
  */
 export interface TUIContext {
+  /** Send live progress for this tool call only. Not part of the tool result. */
+  progress?: (progress: ToolProgress) => void
   /** What triggered this handler. */
   trigger: TUITrigger
   /** Plugin package directory (absolute). Use as the base for relative paths. */

@@ -151,6 +151,7 @@ describe("AgentEvent exhaustiveness", () => {
         return e.type
       case "tool_call":
         return e.type
+      case "tool_progress":
       case "tool_output":
         return e.type
       case "quota":
@@ -197,6 +198,7 @@ describe("AgentEvent exhaustiveness", () => {
       },
       { type: "user_message", text: "hello" },
       { type: "tool_call", callId: "c1", toolName: "Read", input: {}, inputSummary: "{}" },
+      { type: "tool_progress", callId: "c1", progress: { phase: "running" } },
       {
         type: "tool_output",
         callId: "c1",

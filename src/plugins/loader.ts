@@ -1350,6 +1350,7 @@ export class PluginLoader {
     trigger: ToolTrigger,
     agentCwd: string,
     externalSignal?: AbortSignal,
+    progress?: ToolHandlerContext["progress"],
   ): Promise<ToolHandlerResult> {
     let handler: ResolvedHandler | undefined
     if (trigger.type === "tool") {
@@ -1376,20 +1377,10 @@ export class PluginLoader {
     const ctrl = new AbortController()
     setTimeout(() => ctrl.abort(), this.timeoutMs).unref?.()
 
-    // Compose the caller's signal with the internal timeout controller.
-    // Either source firing aborts ctx.abort. The listener is `once` and
-    // attached only when the caller actually supplied a signal.
-    let externalAbortListener: (() => void) | undefined
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        ctrl.abort()
-      } else {
-        externalAbortListener = () => ctrl.abort()
-        externalSignal.addEventListener("abort", externalAbortListener, {
-          once: true,
-        })
-      }
-    }
+    // Either source firing aborts ctx.abort and stops progress delivery.
+    const externalAbortListener = () => ctrl.abort()
+    if (externalSignal?.aborted) ctrl.abort()
+    else externalSignal?.addEventListener("abort", externalAbortListener, { once: true })
 
     const pluginId = findPluginIdFor(this.plugins, handler)
     const packageDir = findPackageDirFor(this.plugins, handler)
@@ -1404,6 +1395,13 @@ export class PluginLoader {
     })
     const ctx: ToolHandlerContext = {
       trigger,
+      ...(progress
+        ? {
+            progress: (update) => {
+              if (!ctrl.signal.aborted) progress?.(update)
+            },
+          }
+        : {}),
       packageDir,
       cwd: agentCwd,
       abort: ctrl.signal,
@@ -1442,9 +1440,8 @@ export class PluginLoader {
       // Drop our listener on the caller's signal so we don't pin a long-lived
       // turn AbortController via a still-attached listener after the handler
       // has returned. The internal timeout timer is `.unref()`-d already.
-      if (externalSignal && externalAbortListener) {
-        externalSignal.removeEventListener("abort", externalAbortListener)
-      }
+      progress = undefined
+      externalSignal?.removeEventListener("abort", externalAbortListener)
     }
   }
 

@@ -319,8 +319,7 @@ describe("retry — backoff math (full jitter)", () => {
     expect(deps.sleeps).toEqual([500, 500]) // floor wins over the tiny jitter both times
   })
 
-  test("Retry-After respects maxDelayMs ceiling (server can't pin us forever)", async () => {
-    // Server demands 60 seconds; we cap at 2 seconds.
+  test("do not shorten Retry-After to fit the remaining time", async () => {
     const deps = makeFakeDeps({ randoms: [0.5] })
     await expect(
       retry(
@@ -337,7 +336,25 @@ describe("retry — backoff math (full jitter)", () => {
         deps,
       ),
     ).rejects.toThrow()
-    expect(deps.sleeps).toEqual([2000]) // capped to maxDelayMs
+    expect(deps.sleeps).toEqual([])
+  })
+
+  test("the local cap limits jitter, not the server wait", async () => {
+    for (const jitterAfterFloor of [false, true]) {
+      const deps = makeFakeDeps({ randoms: [0.5] })
+      await retry(
+        async (attempt) => {
+          if (attempt === 1) throw new Error("429")
+        },
+        {
+          baseDelayMs: 400,
+          maxDelayMs: 200,
+          shouldRetry: () => ({ retry: true, retryAfterMs: 1000, jitterAfterFloor }),
+        },
+        deps,
+      )
+      expect(deps.sleeps).toEqual([jitterAfterFloor ? 1100 : 1000])
+    }
   })
 
   test("jitter uses random in [0, 1) — bounds sanity check", async () => {
@@ -363,10 +380,7 @@ describe("retry — backoff math (full jitter)", () => {
 
 describe("retry — deadline (maxTotalMs)", () => {
   test("deadline cuts off pending backoff when remaining budget is exhausted", async () => {
-    // Budget 250ms; first failure consumes 0 (fake clock starts there).
-    // Backoff would be 1000ms but remaining is 250, so we sleep 250.
-    // Then second attempt fails again; remaining is now 0, so we throw
-    // without sleeping.
+    // A full wait leaves no time for another attempt.
     const deps = makeFakeDeps({ randoms: [0.99] })
     let calls = 0
     await expect(
@@ -384,8 +398,41 @@ describe("retry — deadline (maxTotalMs)", () => {
         deps,
       ),
     ).rejects.toThrow("slow-fail")
-    expect(deps.sleeps).toEqual([250])
-    expect(calls).toBe(2) // first call + retry-after-clamped-sleep + second call
+    expect(deps.sleeps).toEqual([])
+    expect(calls).toBe(1)
+  })
+
+  test("a late wakeup cannot start another attempt", async () => {
+    let now = 0
+    let calls = 0
+    await expect(
+      retry(
+        async () => {
+          calls++
+          throw new Error("late")
+        },
+        { maxTotalMs: 100 },
+        {
+          now: () => now,
+          random: () => 0.1,
+          sleep: async () => {
+            now = 110
+          },
+        },
+      ),
+    ).rejects.toThrow("late")
+    expect(calls).toBe(1)
+  })
+
+  test("the deadline aborts an in-flight operation", async () => {
+    await expect(
+      retry(
+        async (_, signal) => {
+          await abortableSleep(500, signal)
+        },
+        { maxTotalMs: 10 },
+      ),
+    ).rejects.toMatchObject({ name: "TimeoutError" })
   })
 
   test("when remaining hits 0 mid-loop, last error re-throws without further sleeps", async () => {
@@ -413,10 +460,9 @@ describe("retry — deadline (maxTotalMs)", () => {
         deps,
       ),
     ).rejects.toThrow("slow")
-    // After call 1: clock=50. remaining=50. delay = min(100, 50, 1000) = 50.
-    // After sleep: clock=100. call 2: clock=150. remaining=-50 → throw without further sleep.
-    expect(sleeps).toEqual([50])
-    expect(calls).toBe(2)
+    // Only 50 ms remain. A 100 ms wait cannot fit.
+    expect(sleeps).toEqual([])
+    expect(calls).toBe(1)
   })
 
   test("maxTotalMs defaults to 30s and is not exceeded under normal exhaustion", async () => {
