@@ -34,7 +34,7 @@ describe("consumeStreamBounded", () => {
 
   it("throws BoundedDrainError when content exceeds the byte limit", async () => {
     const stream = streamOf(enc("this is too long for the buffer"))
-    expect(consumeStreamBounded(stream, 5)).rejects.toThrow(BoundedDrainError)
+    await expect(consumeStreamBounded(stream, 5)).rejects.toThrow(BoundedDrainError)
   })
 
   it("includes the limit and actual size in the error message", async () => {
