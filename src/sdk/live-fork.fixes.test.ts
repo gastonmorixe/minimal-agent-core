@@ -132,13 +132,18 @@ afterEach(() => {
 describe("fix 1: busy holds until the inner send settles", () => {
   it("an abandoned send that never settles keeps the next fork busy", async () => {
     const { core, queue } = await afterTurn()
+    let started!: () => void
+    const inFlight = new Promise<void>((r) => (started = r))
     queue.push(async function* () {
+      started()
       // Ignores the signal and never settles.
       await new Promise<never>(() => {})
       return LIVE
     })
     const ctrl = new AbortController()
     const pending = core.liveForkPort().forkLive({ ...REQ, signal: ctrl.signal })
+    // Abort after the send starts: the privacy pass runs first (phase 5d).
+    await inFlight
     ctrl.abort()
     expect((await pending).kind).toBe("aborted")
     expect((await core.liveForkPort().forkLive(REQ)).kind).toBe("busy")
@@ -148,12 +153,17 @@ describe("fix 1: busy holds until the inner send settles", () => {
     const { core, queue } = await afterTurn()
     let release!: () => void
     const gate = new Promise<void>((r) => (release = r))
+    let started!: () => void
+    const inFlight = new Promise<void>((r) => (started = r))
     queue.push(async function* () {
+      started()
       await gate
       return LIVE
     })
     const ctrl = new AbortController()
     const pending = core.liveForkPort().forkLive({ ...REQ, signal: ctrl.signal })
+    // Abort after the send starts: the privacy pass runs first (phase 5d).
+    await inFlight
     ctrl.abort()
     expect((await pending).kind).toBe("aborted")
     expect((await core.liveForkPort().forkLive(REQ)).kind).toBe("busy")

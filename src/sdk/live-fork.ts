@@ -7,14 +7,18 @@
  * - The frozen bytes are sent as they are. No rolling cache breakpoint runs
  *   again, and the tail gets no `cache_control` (spec 5.3.4 step 4).
  * - The send uses the transport UNDER the snapshot wrapper, so it commits no
- *   snapshot, and no `message.willSend` rewrites it (step 7).
+ *   snapshot (step 7).
+ * - Privacy (fork API contract 2): before the send, the fork emits
+ *   `message.willSend` (`LifecyclePort.beforeSend`) with the full request,
+ *   in the same snapshot shape as a live send. A halt or a throw gives
+ *   `privacy-blocked`. A change to a byte of the frozen system or of the
+ *   frozen messages gives `prefix-changed`. A tail change is sent. Nothing
+ *   is sent for a refusal. With no `beforeSend`, the request goes as it is.
  * - It never writes the live history, emits no core event and runs no tool.
  *   A `tool_use` block ends the fork with kind `"tool-call"` (step 10).
  * - The kinds follow the fork API contract (notes/fork-api-contract.md 1).
  *   A timeout is kind `"error"` with reason `"timeout"`.
  *   A provider with `forkUnsupported` gives `unsupported` with nothing sent.
- *   Phase 4 makes no `privacy-blocked` or `prefix-changed` result: phase 5
- *   adds the `message.willSend` pass.
  * - A bad request (an empty instruction, an unknown tail) is `tail-invalid`.
  * - Near the context window, the fork lowers `maxTokens` for the tail.
  * - It runs in a fork frame (`llm/transport/fork-send.ts`): its own streak
@@ -49,12 +53,15 @@ import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import { runAsForkSend } from "../llm/transport/fork-send.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
 
+import { isDenied, type LifecyclePort } from "./lifecycle.ts"
 import {
   historyPrefixHash,
   type LivePrefixSnapshot,
   type LiveSnapshotHolder,
   snapshotHashAll,
+  snapshotPartHash,
 } from "./live-snapshot.ts"
+import { requestView, snapshotToSystem, systemToSnapshot } from "./with-lifecycle-send.ts"
 
 // AgentCore imports the snapshot parts from here, to keep its import list short.
 export { LiveSnapshotHolder, liveSendChain } from "./live-snapshot.ts"
@@ -210,12 +217,86 @@ function forkMaxTokens(
   return Math.min(max, clampMaxOutputTokens({ modelMax: max, contextWindow, inputTokens }))
 }
 
+/**
+ * The hash of the frozen part of the fork messages, as the history hash of
+ * the snapshot. For a merge tail, the last frozen message counts without its
+ * last block (the instruction). Bad shapes hash too: they never match.
+ */
+function frozenPartHash(
+  messages: readonly Message[],
+  frozenCount: number,
+  merged: boolean,
+): string {
+  if (!merged) return historyPrefixHash(messages, frozenCount)
+  const last = messages[frozenCount - 1]
+  const content = last && Array.isArray(last.content) ? last.content.slice(0, -1) : last?.content
+  return historyPrefixHash(
+    [...messages.slice(0, frozenCount - 1), { ...last, content }] as Message[],
+    frozenCount,
+  )
+}
+
+/** The outcome of the privacy pass: the messages to send, or a refusal. */
+type PassOutcome =
+  | { messages: Message[] }
+  | { kind: "privacy-blocked" | "prefix-changed"; detail: string }
+
+/**
+ * The `message.willSend` pass of a fork (fork API contract 2). The listener
+ * gets the snapshot shape of a live send. The prefix hashes are taken before
+ * the call, so an in-place edit is also seen. Only `messages` and `system`
+ * are rewritable, so the tools cannot change. A throw fails closed.
+ *
+ * @param beforeSend - The `message.willSend` emitter of the core.
+ * @param opts - The fork request.
+ * @param frozenCount - The count of frozen messages (spec 5.3.5).
+ * @param merged - True for a merge tail: the last frozen message holds the instruction.
+ * @returns The messages to send, or the kind of the refusal.
+ */
+async function privacyPass(
+  beforeSend: NonNullable<LifecyclePort["beforeSend"]>,
+  opts: SendOptions,
+  frozenCount: number,
+  merged: boolean,
+): Promise<PassOutcome> {
+  const prefixHash = frozenPartHash(opts.messages, frozenCount, merged)
+  const system0 = systemToSnapshot(opts.system)
+  // The baseline goes through the same mapping, so an empty system list compares equal.
+  const systemHash = snapshotPartHash(snapshotToSystem(system0, opts.system))
+  try {
+    const decision = await beforeSend({
+      messages: opts.messages,
+      system: system0,
+      model: opts.model ?? "",
+      ...(opts.selectedProviderId ? { providerId: opts.selectedProviderId } : {}),
+      request: requestView(opts),
+    })
+    if (isDenied(decision) || decision.action !== "allow") {
+      const reason = "reason" in decision ? decision.reason : ""
+      return { kind: "privacy-blocked", detail: `message.willSend halted: ${reason}`.trim() }
+    }
+    const next = decision.payload.messages
+    const system = snapshotToSystem(decision.payload.system, opts.system)
+    if (snapshotPartHash(system) !== systemHash) {
+      return { kind: "prefix-changed", detail: "message.willSend changed the frozen system" }
+    }
+    if (frozenPartHash(next, frozenCount, merged) !== prefixHash) {
+      return { kind: "prefix-changed", detail: "message.willSend changed a frozen message" }
+    }
+    // The prefix of `next` has the frozen bytes, so it is sent as it is.
+    return { messages: next }
+  } catch (err) {
+    return { kind: "privacy-blocked", detail: `message.willSend failed: ${errorText(err)}` }
+  }
+}
+
 /** One fork on a committed snapshot. Never throws. */
 async function runFork(
   holder: LiveSnapshotHolder,
   snap: LivePrefixSnapshot,
   req: LlmForkRequest,
   abandon: (inner: Promise<unknown>) => void,
+  lifecycle?: LifecyclePort,
 ): Promise<LlmForkResult> {
   const started = performance.now()
   const entry = modelEntryOf(snap)
@@ -285,8 +366,22 @@ async function runFork(
     ...(refs?.sideband ? { sideband: refs.sideband } : {}),
     signal,
   }
+  let sendOpts = opts
+  if (lifecycle?.beforeSend) {
+    const merged = (req.tail ?? "with-last-reply") === "merge"
+    const pass = privacyPass(lifecycle.beforeSend, opts, frozen.messages.length, merged)
+    const passed = await Promise.race([pass, aborted])
+    if (passed === "aborted") return abortEnd()
+    if ("kind" in passed) return end(passed.kind, { detail: passed.detail })
+    const max = forkMaxTokens(frozen, passed.messages, snap, entry, req.instruction)
+    sendOpts = {
+      ...opts,
+      messages: passed.messages,
+      ...(max !== undefined ? { maxTokens: max } : {}),
+    }
+  }
   const send = holder.transport()
-  const run = runAsForkSend({ purpose: req.purpose }, () => drain(send(opts)))
+  const run = runAsForkSend({ purpose: req.purpose }, () => drain(send(sendOpts)))
   try {
     const outcome = await Promise.race([run, aborted])
     if (outcome === "aborted") {
@@ -352,9 +447,13 @@ function refusal(
  * core has one fork at a time.
  *
  * @param holder - The snapshot holder of the core.
+ * @param lifecycle - The lifecycle port of the core, read at each fork. Absent: no privacy pass.
  * @returns A getter of the one port of the core.
  */
-export function liveForkPortOf(holder: LiveSnapshotHolder): () => LiveForkPort {
+export function liveForkPortOf(
+  holder: LiveSnapshotHolder,
+  lifecycle?: () => LifecyclePort | undefined,
+): () => LiveForkPort {
   let busy = false
   const port: LiveForkPort = Object.freeze({
     available: () => {
@@ -374,9 +473,10 @@ export function liveForkPortOf(holder: LiveSnapshotHolder): () => LiveForkPort {
       busy = true
       let inner: Promise<unknown> | undefined
       try {
-        return await runFork(holder, snap, req, (p) => {
+        const abandon = (p: Promise<unknown>) => {
           inner = p
-        })
+        }
+        return await runFork(holder, snap, req, abandon, lifecycle?.())
       } catch (err) {
         return refusal("error", snap, { reason: "other", detail: errorText(err) })
       } finally {

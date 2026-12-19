@@ -107,6 +107,17 @@ export interface LiveSendRefs {
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex")
 
 /**
+ * The hash of one frozen part, the same as `hash.system` and `hash.tools`:
+ * sha256 of its JSON, or of the empty string when the part is absent.
+ *
+ * @param value - The part value.
+ * @returns Sha256 hex.
+ */
+export function snapshotPartHash(value: unknown): string {
+  return sha256(value === undefined ? "" : JSON.stringify(value))
+}
+
+/**
  * The `hash.all` of a snapshot: the frozen JSON with the target.
  *
  * @param s - The snapshot fields that the hash covers.

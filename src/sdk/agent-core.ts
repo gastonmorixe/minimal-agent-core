@@ -174,7 +174,7 @@ export class AgentCore {
   /** The last live request sent with success (spec 5.3). Cleared on a non-append history change. */
   private readonly liveSnapshot = new LiveSnapshotHolder(() => this.messages)
   /** The fork port of this core (memory summary spec 5.3.3): replays the last live request. */
-  readonly liveForkPort = liveForkPortOf(this.liveSnapshot)
+  readonly liveForkPort = liveForkPortOf(this.liveSnapshot, () => this.lifecycle)
   /** Run source, main usage, cost and duration on the lifecycle payloads (phase 5). */
   private readonly turnFacts = new TurnFacts()
   private networkClient: import("../network/index.ts").NetworkClient | undefined
