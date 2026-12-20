@@ -170,6 +170,7 @@ the sibling [`minimal-agent-plugins`][map] repo:
 | Provider id | Plugin | Talks | Wire format |
 | --- | --- | --- | --- |
 | `anthropic` | `ma-llm-anthropic-plugin` | Messages API | native |
+| `antigravity` | `ma-llm-antigravity-plugin` | Google Antigravity (Cloud Code Assist, Google OAuth) | native |
 | `openai` | `ma-llm-openai-plugin` | Chat Completions + Responses | native |
 | `ollama` | `ma-llm-ollama-plugin` | Ollama Cloud open-weight models | native NDJSON |
 | `openrouter` | `ma-llm-openrouter-plugin` | OpenRouter gateway | OpenAI-compatible |
@@ -244,7 +245,7 @@ contract are in [`docs/hooks.md`](docs/hooks.md).
 
 ### First-party plugins (sibling repo)
 
-The plugins repo holds about 60 packages. Its
+The plugins repo holds 68 packages. Its
 [README](https://github.com/gastonmorixe/minimal-agent-plugins#readme) lists
 all of them. `minimal-agent plugins list` shows the plugins that a run finds,
 and which are on.
@@ -322,7 +323,7 @@ are arranged so a provider prefix cache can pay off across turns.
 
 ## Related repositories
 
-- Monorepo (records which commits of the five repos go together): [minimal-agent](https://github.com/gastonmorixe/minimal-agent)
+- Monorepo (records which commits of the six submodules go together): [minimal-agent](https://github.com/gastonmorixe/minimal-agent)
 - Terminal client and `minimal-agent` bin: [minimal-agent-cli](https://github.com/gastonmorixe/minimal-agent-cli)
 - First-party plugins: [minimal-agent-plugins](https://github.com/gastonmorixe/minimal-agent-plugins)
 - Web host: [minimal-agent-web](https://github.com/gastonmorixe/minimal-agent-web)
@@ -339,7 +340,7 @@ releases today: they pin a commit SHA.
 
 ## License
 
-Copyright (c) 2025–2026 Gaston Morixe. All rights reserved.
+Copyright (c) 2025-2026 Gaston Morixe. All rights reserved.
 
 This software is proprietary and confidential. No license is granted to use,
 copy, modify, merge, publish, distribute, sublicense, or sell copies of the
