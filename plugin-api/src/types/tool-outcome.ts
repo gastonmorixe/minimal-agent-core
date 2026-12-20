@@ -71,6 +71,8 @@ export const CORE_ANNOTATION_KINDS = Object.freeze([
   "output-truncated",
   "output-streak",
   "diagnostics",
+  "input-repaired",
+  "repeated-tool-error",
 ] as const)
 
 /** One annotation kind that core owns (see {@link CORE_ANNOTATION_KINDS}). */

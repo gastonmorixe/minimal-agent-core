@@ -13,6 +13,7 @@ import {
   MAX_SLEEP_SLICE_MS,
   retryDelayMs,
   sliceSleep,
+  TOOL_ARGS_RUNAWAY_TAG,
 } from "./retry-policy.ts"
 
 describe("sliceSleep", () => {
@@ -197,5 +198,28 @@ describe("retryDelayMs", () => {
     const d = retryDelayMs(mid, 1, { random: () => 0 })
     expect(d.curve).toBe("terminal-less-midstream")
     expect(d.delayMs).toBeGreaterThanOrEqual(1_000)
+  })
+})
+
+describe("tool_args_runaway (SPEC phase 2, D4)", () => {
+  it("exports the tag", () => {
+    expect(TOOL_ARGS_RUNAWAY_TAG).toBe("tool_args_runaway")
+  })
+
+  it("the tag alone is transient, with the tag as the cause", () => {
+    const err = Object.assign(new Error("runaway"), { streamErrorType: TOOL_ARGS_RUNAWAY_TAG })
+    expect(classifyError(err)).toMatchObject({
+      errorClass: "transient",
+      cause: "tool_args_runaway",
+    })
+  })
+
+  it("is never permanent by itself, also after complete tool calls", () => {
+    const err = Object.assign(new Error("runaway"), {
+      streamErrorType: TOOL_ARGS_RUNAWAY_TAG,
+      errorClass: "transient",
+      attemptProgress: { sawReasoning: false, sawText: false, completedToolCalls: 2 },
+    })
+    expect(classifyError(err)?.errorClass).toBe("transient")
   })
 })

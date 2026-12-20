@@ -21,6 +21,7 @@ import type {
   ErrorClassFields,
   RecoveryAction,
 } from "@minimal-agent/core/plugin-api/llm/errors"
+import { TOOL_ARGS_RUNAWAY_TAG } from "@minimal-agent/core/plugin-api/llm/tool-arg-guard"
 import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 
 import type { StatusPort } from "../../bus/status-port.ts"
@@ -42,6 +43,14 @@ export const DEFAULT_RETRY_CEILING_MS = 60_000
 export const TERMINAL_LESS_TAG = "stream_closed_without_terminal"
 
 /**
+ * Tag of a runaway tool argument (the stream guard tripped), declared once in
+ * the plugin-api guard. Always `transient`, never permanent by itself. The
+ * stop table allows one retry (D4), and the loop adds a turn note so the
+ * retry is a new request.
+ */
+export { TOOL_ARGS_RUNAWAY_TAG }
+
+/**
  * Retry tags that are `transient` when the error carries no explicit class.
  * Membership only marks the error transient; {@link SLOW_RETRY_TAGS} picks
  * the curve.
@@ -58,6 +67,7 @@ const TRANSIENT_TAGS: ReadonlySet<string> = new Set([
   "network_error",
   TERMINAL_LESS_TAG,
   "rate_limit_error",
+  TOOL_ARGS_RUNAWAY_TAG,
 ])
 
 /** Tags on the slow curve: a 429 waits the limit window out instead of hammering it. */

@@ -147,6 +147,8 @@ describe("registry hardening", () => {
       "output-truncated": true,
       "output-streak": true,
       diagnostics: true,
+      "input-repaired": true,
+      "repeated-tool-error": true,
     }
     for (const kind of Object.keys(coreKinds)) {
       const r = createSidebandRegistry()

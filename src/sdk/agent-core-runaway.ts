@@ -1,0 +1,229 @@
+/**
+ * The stops of the agent loop that come from tool calls: the one runaway
+ * retry (D4), the `tool.didBatch` gate, and the repeat-breaker stop (D3).
+ * `agent-core.ts` calls them, so the loop stays short.
+ *
+ * @module sdk/agent-core-runaway
+ */
+
+import { closeInterruptedToolCalls } from "../agent/history-repair.ts"
+import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
+import { addToolArgsRunawayNote } from "../agent/synthetic-texts.ts"
+import type { ToolBatchRound } from "../agent/tool-batch-gate.ts"
+import { fatalErrorFields } from "../llm/error-hint.ts"
+import type { ContentBlock, Message } from "../llm/messages.ts"
+import type { ClassifiedError, RecoveryAction } from "../llm/transport/retry-policy.ts"
+import type { SidebandApi } from "../sideband/types.ts"
+
+import type { AgentEvent } from "./events.ts"
+import type { LifecyclePort } from "./lifecycle.ts"
+import type { SessionPersistence } from "./ports.ts"
+import { decideNext, type StopDecision, type Streaks, type TurnOutcome } from "./stop-policy.ts"
+import { persistSyntheticToolResult } from "./tool-calls.ts"
+
+/** The reason and the error code of a repeat-breaker stop (row 12). */
+export const REPEATED_TOOL_ERROR = "repeated_tool_error"
+
+/** The loop state of one round that a tool-round stop reads. */
+export interface RoundStopState {
+  readonly streaks: Streaks
+  readonly recoveriesTried: readonly RecoveryAction[]
+}
+
+/** The loop state of one round that the attempt-error decision reads. */
+export interface AttemptErrorState extends RoundStopState {
+  /** `tool_args_runaway` retries sent in this round. The decision counts it up. */
+  runawayRetries: number
+}
+
+/**
+ * A stop decision after a failed attempt: a stop, a retry or a recovery. A
+ * runaway retry (D4) has `addNote`: the loop calls it after the retry wait
+ * ends with no abort. It adds the turn note to history and persists it.
+ */
+export type AttemptErrorDecision = Extract<StopDecision, { kind: "stop" | "retry" | "recover" }> & {
+  readonly addNote?: () => void
+}
+
+/** Add `note` to the last user message, or as a new user message, and persist it. */
+function appendRunawayNote(host: HistoryHost, note: ContentBlock): void {
+  const messages = host.messages
+  const last = messages.at(-1)
+  if (last?.role === "user") {
+    const content: ContentBlock[] =
+      typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content
+    messages[messages.length - 1] = { ...last, content: [...content, note] }
+  } else {
+    messages.push({ role: "user", content: [note] })
+  }
+  host.sessionPersistence?.appendUser([note])
+}
+
+/** The history side of the core that the run start and the runaway note use. */
+export interface HistoryHost {
+  /** The synthetic text resolver of the core. */
+  readonly syntheticText: SyntheticTextResolver
+  /** The history. A note or a synthetic tool result goes into it. */
+  readonly messages: Message[]
+  /** The session. Each new block is also a record of it. */
+  readonly sessionPersistence: SessionPersistence | null
+}
+
+/**
+ * Decide what to do after a failed attempt. A retry of a runaway tool
+ * argument (D4) gets `addNote`, which adds the turn note to the last user
+ * message, so the retry request differs from the first only by the note.
+ * The loop calls it after the retry wait: an abort in the wait leaves no
+ * note. With no note text (bare core) the same request must not go again:
+ * the round stops `waiting` (row 11).
+ *
+ * @param host - The history of the core. `addNote` adds the note to it, as
+ *   a user record, as the other turn notes (the continue nudge, the wrap-up
+ *   note), so `--resume` folds it into the same user message.
+ * @param state - The round state. A noted retry adds 1 to `runawayRetries`.
+ * @param error - The classified error of the attempt.
+ * @returns The stop decision: a stop, a retry or a recovery.
+ * @throws Error when the stop table has no error row for the decision.
+ */
+export function decideAttemptError(
+  host: HistoryHost,
+  state: AttemptErrorState,
+  error: ClassifiedError,
+): AttemptErrorDecision {
+  const d = decideNext({ aborted: false, ...state }, { kind: "error", error })
+  if (d.kind !== "stop" && d.kind !== "retry" && d.kind !== "recover") {
+    throw new Error(`no row ${d.row} for errors`)
+  }
+  if (d.kind !== "retry") return d
+  // Build the note on a copy of history. History gets it only from `addNote`.
+  const scratch = host.messages.slice()
+  const noted = addToolArgsRunawayNote(host.syntheticText, scratch, error)
+  if (noted === false) {
+    return { row: 11, kind: "stop", outcome: "waiting", error, streaks: d.streaks }
+  }
+  const note = noted ? scratch.at(-1)?.content.at(-1) : undefined
+  if (!note || typeof note === "string") return d
+  state.runawayRetries++
+  return { ...d, addNote: () => appendRunawayNote(host, note) }
+}
+
+/** What {@link toolBatchGate} needs from the core. */
+export interface BatchGateHost {
+  readonly lifecycle: LifecyclePort
+  readonly sideband: Pick<SidebandApi, "render">
+  readonly emit: (event: AgentEvent) => void
+}
+
+/**
+ * The `tool.didBatch` gate after a tool round. A refusal stops the turn
+ * (row 12) with one `error` event and a failed `turnEnd`.
+ *
+ * @param host - The lifecycle, sideband and event sink of the core.
+ * @param batch - The tool calls and results of the round.
+ * @param state - The loop state for the stop table.
+ * @returns The stop outcome, or the hook context for the next user message.
+ */
+export async function toolBatchGate(
+  host: BatchGateHost,
+  batch: ToolBatchRound,
+  state: RoundStopState,
+): Promise<{ outcome: TurnOutcome } | { context: ContentBlock[] }> {
+  const { checkToolDidBatch } = await import("../agent/tool-batch-gate.ts")
+  const gate = await checkToolDidBatch(host.lifecycle, batch, host.sideband)
+  if (!gate.halted) return { context: gate.context }
+  const refused = decideNext(
+    { aborted: false, ...state },
+    { kind: "tool_batch_refused", reason: gate.reason },
+  )
+  host.emit({ type: "error", ...(fatalErrorFields(gate.error) ?? { message: "" }) })
+  await host.lifecycle.turnEnd?.({ ok: false, error: gate.reason || "tool.didBatch" })
+  return { outcome: refused.kind === "stop" ? refused.outcome : "failed" }
+}
+
+/** The read side of the repeat breaker (D3) that the tool executor can have. */
+export interface RepeatBreakerPort {
+  tripped(): { tool: string; count: number } | null
+  reset(): void
+}
+
+/**
+ * The repeat breaker of a tool executor, or `undefined` when the executor
+ * has none (a host executor, a test stub).
+ *
+ * @param executor - The tool executor.
+ * @returns The breaker, or `undefined`.
+ */
+export function repeatBreakerOf(executor: object): RepeatBreakerPort | undefined {
+  const b = (executor as { repeatBreaker?: Partial<RepeatBreakerPort> }).repeatBreaker
+  return typeof b?.tripped === "function" && typeof b.reset === "function"
+    ? (b as RepeatBreakerPort)
+    : undefined
+}
+
+/**
+ * At the start of a run. A new user run resets the breaker: the counts of an
+ * earlier run never count toward a stop in this one. A resume of a paused
+ * run (S50) keeps the counts of that run, and clears only an unread trip.
+ *
+ * @param executor - The tool executor. One with no breaker is a no-op.
+ * @param resuming - True when the run resumes a round checkpoint.
+ */
+export function resetRepeatBreakerAtRunStart(executor: object, resuming: boolean): void {
+  const breaker = repeatBreakerOf(executor)
+  if (!resuming || breaker?.tripped()) breaker?.reset()
+}
+
+/**
+ * The tool side of a run start: reset the repeat breaker (see
+ * {@link resetRepeatBreakerAtRunStart}). On a resume, a tool call that ran
+ * at a kill also gets a synthetic error result (Decision 31). It never runs
+ * again by itself. The model checks its effects.
+ *
+ * @param host - The history of the core.
+ * @param executor - The tool executor.
+ * @param resuming - True when the run resumes a round checkpoint.
+ */
+export function startRunTools(host: HistoryHost, executor: object, resuming: boolean): void {
+  resetRepeatBreakerAtRunStart(executor, resuming)
+  if (!resuming) return
+  for (const b of closeInterruptedToolCalls(host.messages, host.syntheticText))
+    persistSyntheticToolResult(host.sessionPersistence, b)
+}
+
+/**
+ * After a tool round: a tripped breaker (the same call failed
+ * `REPEAT_STOP_AT` times in a row, or `REPEAT_RUN_CAP` times in the run)
+ * stops the turn with row 12, reason `repeated_tool_error`, one `error`
+ * event for the host, and a failed `turnEnd`, as {@link toolBatchGate}
+ * does. The event is `recoverable`: the caller keeps the round checkpoint,
+ * so the run can resume. The breaker resets, so the resumed run starts with
+ * no counts.
+ *
+ * @param executor - The tool executor. One with no breaker never stops.
+ * @param state - The loop state for the stop table.
+ * @param host - The lifecycle and the event sink of the core.
+ * @returns The turn outcome, or `null` when the breaker did not trip.
+ */
+export async function repeatBreakerStop(
+  executor: object,
+  state: RoundStopState,
+  host: Pick<BatchGateHost, "emit" | "lifecycle">,
+): Promise<TurnOutcome | null> {
+  const breaker = repeatBreakerOf(executor)
+  const trip = breaker?.tripped()
+  if (!trip) return null
+  breaker?.reset()
+  const d = decideNext(
+    { aborted: false, ...state },
+    { kind: "tool_batch_refused", reason: REPEATED_TOOL_ERROR },
+  )
+  host.emit({
+    type: "error",
+    message: `The tool ${trip.tool} failed ${trip.count} times with the same input. The turn stopped.`,
+    code: REPEATED_TOOL_ERROR,
+    error: { kind: REPEATED_TOOL_ERROR, fields: { tool: trip.tool, count: trip.count } },
+    recoverable: true,
+  })
+  await host.lifecycle.turnEnd?.({ ok: false, error: REPEATED_TOOL_ERROR })
+  return d.kind === "stop" ? d.outcome : "failed"
+}

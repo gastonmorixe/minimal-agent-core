@@ -108,6 +108,12 @@ export type TUITrigger =
       input: Record<string, unknown>
       /** The tool_use id from the wire protocol. */
       tool_use_id: string
+      /**
+       * The input before the core repair (`x-ma-repair`), same shape as
+       * `input`, a deep copy. Absent when core repaired no field. A handler
+       * reads it to refuse a repaired value for a risky action.
+       */
+      rawInput?: Record<string, unknown>
     }
   | {
       type: "inline_tag"

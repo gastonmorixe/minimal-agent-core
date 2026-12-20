@@ -141,6 +141,7 @@
     "./plugin-api/llm/provider-plugin",
     "./plugin-api/llm/surface-codec",
     "./plugin-api/llm/tool-result-media",
+    "./plugin-api/llm/tool-arg-guard",
     "./package.json"
   ]
 }

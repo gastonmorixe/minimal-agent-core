@@ -22,6 +22,7 @@ const fresh: LoopState = {
   aborted: false,
   streaks: { maxTokens: 0, interrupted: 0 },
   recoveriesTried: [],
+  runawayRetries: 0,
 }
 
 function response(facts: Partial<ResponseFacts>): AttemptResult {
@@ -163,5 +164,26 @@ describe("decideNext (stop table v2)", () => {
     // A thousand transient failures in a row still decide `retry`.
     const e = error({ errorClass: "transient", cause: "overloaded_error" })
     for (let i = 0; i < 1000; i++) expect(decideNext(fresh, e).kind).toBe("retry")
+  })
+})
+
+describe("decideNext: tool_args_runaway (D4, one retry)", () => {
+  const runaway = error({ errorClass: "transient", cause: "tool_args_runaway" })
+
+  it("the first runaway retries (row 9)", () => {
+    const d = decideNext(fresh, runaway)
+    expect(d.row).toBe(9)
+    expect(d.kind).toBe("retry")
+  })
+
+  it("a second runaway in the round stops `waiting` (row 11)", () => {
+    const d = decideNext({ ...fresh, runawayRetries: 1 }, runaway)
+    expect(d.row).toBe(11)
+    expect(d).toMatchObject({ kind: "stop", outcome: "waiting" })
+  })
+
+  it("the runaway count does not stop other transient errors", () => {
+    const other = error({ errorClass: "transient", cause: "overloaded_error" })
+    expect(decideNext({ ...fresh, runawayRetries: 3 }, other).kind).toBe("retry")
   })
 })

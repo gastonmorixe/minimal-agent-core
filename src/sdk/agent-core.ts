@@ -16,7 +16,6 @@
 
 import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import {
-  closeInterruptedToolCalls,
   repairOrphanedToolUse as repairOrphanedToolUseImpl,
   rollbackPendingTurn as rollbackPendingTurnImpl,
 } from "../agent/history-repair.ts"
@@ -57,6 +56,12 @@ import {
   type RoundUserContentDeps,
   recordModelResponse,
 } from "./agent-core-round.ts"
+import {
+  decideAttemptError,
+  repeatBreakerStop,
+  startRunTools,
+  toolBatchGate,
+} from "./agent-core-runaway.ts"
 import { type CacheSendState, createCacheSendState } from "./cache-send-policy.ts"
 import { CompactJob } from "./compact-job.ts"
 import {
@@ -117,7 +122,7 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
-import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
@@ -824,12 +829,9 @@ export class AgentCore {
     const resuming =
       (Boolean(resume) || this.pendingTurnMarker === "resumed") && this.checkpoint.round > 0
     if (resuming && this.pendingTurnMarker === "resumed") this.pendingTurnMarker = null
-    // Decision 31: a tool call that ran at a kill gets a synthetic error
-    // result. It never runs again by itself. The model checks its effects.
-    if (resuming) {
-      for (const b of closeInterruptedToolCalls(this.messages, this.syntheticText))
-        persistSyntheticToolResult(this.sessionPersistence, b)
-    }
+    // D3: a new user run starts with no repeat counts. A resume keeps them.
+    // Decision 31: a resume closes a tool call that ran at a kill.
+    startRunTools(this, this.toolExecutor, resuming)
 
     if (!resuming) {
       // Runtime markers follow orphan-repair results because tool_result
@@ -884,6 +886,7 @@ export class AgentCore {
     let streaks: Streaks = resuming ? this.checkpoint.streaks : { maxTokens: 0, interrupted: 0 }
     let outcome: TurnOutcome = "completed"
     let pausedOn: ClassifiedError | undefined
+    let keepCheckpoint = false
     let lastResponse: StreamedResponse = EMPTY_RESPONSE
     // turn.willStop halts this turn honored (a new gate per turn resets it).
     const { lifecycle, maxStopHookHalts: cap, sessionFacts: facts, syntheticText: synth } = this
@@ -909,9 +912,10 @@ export class AgentCore {
 
       // Send the round. A retry or a recovery sends the same history again.
       const recoveriesTried: RecoveryAction[] = []
-      const startedAt = clock.now()
+      const start = clock.now()
       let lastCause = "unknown"
       let retries = 0
+      const errorState = { streaks, recoveriesTried, runawayRetries: 0 }
       let response: StreamedResponse | undefined
       for (let attempt = 1; response === undefined; attempt++) {
         // A target change: no request is in flight here, so discard the old
@@ -924,7 +928,7 @@ export class AgentCore {
         const sent = yield* this.sendAttempt(req, rounds)
         if (sent.kind === "response") {
           if (retries > 0) {
-            noteRetryRecovered(this.diagnostics, retries, clock.now() - startedAt, lastCause)
+            noteRetryRecovered(this.diagnostics, retries, clock.now() - start, lastCause)
           }
           response = sent.response
           break
@@ -943,13 +947,11 @@ export class AgentCore {
           recoveriesTried.length = 0
           continue
         }
-        const d = decideNext({ aborted: false, streaks, recoveriesTried }, { kind: "error", error })
+        // D4: a runaway retry adds a turn note. No note text: no identical resend.
+        const d = decideAttemptError(this, errorState, error)
         if (d.kind === "stop") {
           pausedOn = error
           break rounds
-        }
-        if (d.kind !== "retry" && d.kind !== "recover") {
-          throw new Error(`no row ${d.row} for errors`)
         }
         lastCause = error.cause
         if (sent.yielded && emitDeltas) {
@@ -969,8 +971,7 @@ export class AgentCore {
         retries++
         const wait = this.targetChange.wait(signal)
         try {
-          const elapsedMs = clock.now() - startedAt
-          await waitToRetry(this.recoveryHost(), error, attempt, elapsedMs, wait.signal)
+          await waitToRetry(this.recoveryHost(), error, attempt, clock.now() - start, wait.signal)
         } catch (err) {
           if (signal?.aborted) this.stopAborted()
           if (!wait.woke()) throw err
@@ -980,6 +981,8 @@ export class AgentCore {
         } finally {
           wait.done()
         }
+        // D4: the runaway note goes into history only after a wait with no abort.
+        d.addNote?.()
       }
 
       // Remove the whole batch before history and dispatch. Row 3 or 4 counts it once.
@@ -1091,25 +1094,11 @@ export class AgentCore {
       // Row 2 effect: one successful tool call resets the max_tokens streak.
       if (toolResults.some((r) => !r.is_error)) streaks = { ...streaks, maxTokens: 0 }
 
-      const { checkToolDidBatch } = await import("../agent/tool-batch-gate.ts")
-      const batchGate = await checkToolDidBatch(
-        this.lifecycle,
-        {
-          toolBlocks,
-          toolResults,
-          round: rounds,
-          ...(signal ? { signal } : {}),
-        },
-        this.sideband,
-      )
-      if (batchGate.halted) {
-        const refused = decideNext(
-          { aborted: false, streaks, recoveriesTried },
-          { kind: "tool_batch_refused", reason: batchGate.reason },
-        )
-        this.emit({ type: "error", ...(fatalErrorFields(batchGate.error) ?? { message: "" }) })
-        await this.lifecycle.turnEnd?.({ ok: false, error: batchGate.reason || "tool.didBatch" })
-        outcome = refused.kind === "stop" ? refused.outcome : "failed"
+      const batch = { toolBlocks, toolResults, round: rounds, ...(signal ? { signal } : {}) }
+      const host = { lifecycle, sideband: this.sideband, emit: (e: AgentEvent) => this.emit(e) }
+      const batchGate = await toolBatchGate(host, batch, { streaks, recoveriesTried })
+      if ("outcome" in batchGate) {
+        outcome = batchGate.outcome
         break rounds
       }
 
@@ -1130,10 +1119,16 @@ export class AgentCore {
       // `buildRoundUserContent`). Checkpoint now, so a crash right after
       // this point resumes at the next round.
       this.checkpointRound(rounds, streaks)
+      // D3: the same call failed 4 times. Stop (row 12) after the checkpoint
+      // above, and keep it, so `resume` continues with these results.
+      const halt = await repeatBreakerStop(this.toolExecutor, { streaks, recoveriesTried }, host)
+      if (halt) [outcome, keepCheckpoint] = [halt, true]
+      if (halt) break rounds
     }
 
     // S50 resume safety: a settled turn (not paused) clears any round checkpoint.
-    if (!pausedOn && outcome !== "waiting" && this.checkpoint.round > 0) this.checkpointRound(0)
+    const settled = !pausedOn && outcome !== "waiting" && !keepCheckpoint
+    if (settled && this.checkpoint.round > 0) this.checkpointRound(0)
     const state = { outcome, pausedOn, lastResponse, aborted: Boolean(signal?.aborted) }
     return settleTurn((e: AgentEvent) => this.emit(e), lifecycle, state)
   }

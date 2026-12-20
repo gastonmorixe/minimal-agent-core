@@ -8,7 +8,14 @@
  * @module agent/synthetic-texts
  */
 
-import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "./synthetic-text.ts"
+import type { ContentBlock, Message } from "../llm/messages.ts"
+import { TOOL_ARGS_RUNAWAY_TAG } from "../llm/transport/retry-policy.ts"
+
+import {
+  EMPTY_SYNTHETIC_TEXT,
+  type SyntheticTextResolver,
+  textBlockOrNull,
+} from "./synthetic-text.ts"
 
 /**
  * The sideband kind of each AgentCore marker text: the block mark of the
@@ -21,7 +28,53 @@ export const MARKER_KIND = Object.freeze({
   sessionResumed: "session-resumed",
   streamInterrupted: "stream-interrupted",
   maxTokensContinue: "max-tokens-continue",
+  toolArgsRunaway: "tool-args-runaway",
 } as const)
+
+/**
+ * `runtime.tool_args_runaway`: the turn note of the one retry after the
+ * stream guard stopped a runaway tool argument (D4). Facts come from the
+ * tagged error, which never holds raw argument text.
+ */
+export function toolArgsRunawayText(
+  resolver: SyntheticTextResolver,
+  facts: { tool: string; field: string; bytes: number },
+): string {
+  return resolver.resolve("runtime.tool_args_runaway", facts)
+}
+
+/**
+ * D4: add the runaway turn note to the last user message, so the retry
+ * request differs from the first only by the note (no second user turn).
+ *
+ * @returns `undefined` when `error` is not a runaway (nothing to do), `true`
+ *   when the note was added, `false` when the note text is "" (bare core):
+ *   the caller must not resend the same request.
+ */
+export function addToolArgsRunawayNote(
+  resolver: SyntheticTextResolver,
+  messages: Message[],
+  error: { cause: string; error: unknown },
+): boolean | undefined {
+  if (error.cause !== TOOL_ARGS_RUNAWAY_TAG) return undefined
+  const e = (error.error ?? {}) as { tool?: unknown; field?: unknown; bytes?: unknown }
+  const facts = {
+    tool: typeof e.tool === "string" ? e.tool : "",
+    field: typeof e.field === "string" ? e.field : "",
+    bytes: typeof e.bytes === "number" ? e.bytes : 0,
+  }
+  const note = textBlockOrNull(toolArgsRunawayText(resolver, facts), MARKER_KIND.toolArgsRunaway)
+  if (!note) return false
+  const last = messages.at(-1)
+  if (last?.role !== "user") {
+    messages.push({ role: "user", content: [note] })
+    return true
+  }
+  const content: ContentBlock[] =
+    typeof last.content === "string" ? [{ type: "text", text: last.content }] : [...last.content]
+  messages[messages.length - 1] = { ...last, content: [...content, note] }
+  return true
+}
 
 /** Text of the assistant placeholder when a response has no blocks. */
 export function placeholderText(resolver: SyntheticTextResolver): string {

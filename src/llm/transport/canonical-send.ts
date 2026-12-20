@@ -66,6 +66,7 @@ import {
 import type { CanonicalEvent } from "../canonical-events.ts"
 import { sendOptionsToCanonical } from "../codec/request-codec.ts"
 import { assembleStreamedResponse } from "../codec/stream-assembler.ts"
+import { toolArgLimitsFor } from "../codec/tool-arg-guard.ts"
 import { hasBilledTokens } from "../codec/usage-record.ts"
 import { resolveModel } from "../model-registry.ts"
 import type { ProviderAuth, RunContext } from "../provider.ts"
@@ -409,6 +410,8 @@ export async function* canonicalAttemptFn(
       // The token rate comes only from the (provider, model) estimator.
       // No estimator: no rate (core has no chars ratio).
       ...(liveEstimator ? { estimateTokens: liveEstimator } : {}),
+      // Per-tool limits of the tool-argument guard (Write and Edit get more).
+      toolArgLimits: toolArgLimitsFor,
     })
   }
 

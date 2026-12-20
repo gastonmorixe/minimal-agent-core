@@ -11,6 +11,7 @@ import { appendInitialTurnContent, appendRoundTurnContent } from "../agent/turn-
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, Message, ToolResultBlock } from "../llm/messages.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
+import { stripRepairKeywords } from "../tools/arg-repair.ts"
 
 import {
   buildInitialUserContent,
@@ -221,10 +222,12 @@ export function advertisedToolSchemas(
   const allTools: ReturnType<ToolRegistry["list"]> = registry.list()
   const advertisedTools =
     filter?.filter(allTools) ?? modeProvider?.filterTools?.(allTools) ?? allTools
-  // M8: a tool with no text has no `description` key.
-  return advertisedTools.map((t) =>
-    t.description === undefined
-      ? { name: t.name, input_schema: t.input_schema }
-      : { name: t.name, description: t.description, input_schema: t.input_schema },
-  )
+  // M8: a tool with no text has no `description` key. U2: the one place that
+  // removes the harness `x-ma-` keywords before any provider sees a schema.
+  return advertisedTools.map((t) => {
+    const input_schema = stripRepairKeywords(t.input_schema)
+    return t.description === undefined
+      ? { name: t.name, input_schema }
+      : { name: t.name, description: t.description, input_schema }
+  })
 }

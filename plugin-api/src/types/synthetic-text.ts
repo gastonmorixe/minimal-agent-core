@@ -19,6 +19,10 @@
  * `runtime.stream_interrupted`: no facts.
  * `runtime.hook_denied`: `hook` (the channel, today `turn.willStop`). The
  * reason of a hook halt that gave no reason, sent in the continue note.
+ * `runtime.tool_args_runaway`: `tool` (the tool name), `field` (the field
+ * path, "" when unknown), `bytes` (the argument bytes at the trip). The turn
+ * note of the one retry after the stream guard stopped runaway tool
+ * arguments. Facts never hold a raw `Cf` character.
  *
  * Family `tool_output.*` (output caps and previews, core keeps the content):
  * `tool_output.preview`: `shown`, `total`, `tool`, `bash` (tool is Bash),
@@ -37,6 +41,11 @@
  * `tool_output.binary_withheld`: `optedIn` (the call set `binary: true` but
  * the body is too large to inline), `hasPath` (a blob path is in the tag).
  * The prose after the `<ma::agent::binary-result />` tag. Core keeps the tag.
+ * `tool_output.input_repaired`: `field` (the input field path), `to` (the
+ * repaired value). The note on a tool result after core removed invisible
+ * characters from an identifier input.
+ * `tool_output.repeated_error`: `tool`, `count` (the number of the same
+ * error in a row). The note on a tool result when the repeat breaker trips.
  *
  * Family `tool_result.*` (a tool result that core makes):
  * `tool_result.aborted`: `site` (`runtime` or `orphan`).
@@ -143,10 +152,13 @@ export const SYNTHETIC_KINDS = [
   "runtime.session_resumed",
   "runtime.stream_interrupted",
   "runtime.hook_denied",
+  "runtime.tool_args_runaway",
   "tool_output.preview",
   "tool_output.truncated",
   "tool_output.streak",
   "tool_output.binary_withheld",
+  "tool_output.input_repaired",
+  "tool_output.repeated_error",
   "tool_result.aborted",
   "tool_result.interrupted_by_stop",
   "tool_result.unknown_tool",

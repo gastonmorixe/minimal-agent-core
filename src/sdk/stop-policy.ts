@@ -23,7 +23,11 @@
  * | 12 | Tool batch gate refuses                          | stop `failed`       |
  * | 13 | No `tool_use` (`end_turn`, `stop_sequence`, ...) | stop `completed`    |
  *
- * No row counts rounds or retries: there is no round cap and no retry cap.
+ * One check runs before row 9 (D4): a `tool_args_runaway` error after
+ * {@link MAX_RUNAWAY_RETRIES} retry in the round gives row 11, stop
+ * `waiting`. The first runaway retries under row 9, with a turn note.
+ *
+ * No other row counts rounds or retries: there is no round cap and no retry cap.
  * The two streak guards (rows 4 and 6, decision D20) end a turn, not the
  * run. They stop a model that loops on degenerate output, which retrying
  * cannot fix.
@@ -43,6 +47,7 @@ import {
   type ClassifiedError,
   type RecoveryAction,
   TERMINAL_LESS_TAG,
+  TOOL_ARGS_RUNAWAY_TAG,
 } from "../llm/transport/retry-policy.ts"
 
 /** Row 4 guard (D20): more `max_tokens` continuations in a row than this end the turn. */
@@ -67,7 +72,12 @@ export interface LoopState {
   streaks: Streaks
   /** Recovery actions already run in this round. */
   recoveriesTried: readonly RecoveryAction[]
+  /** `tool_args_runaway` retries already sent in this round (D4). Absent: 0. */
+  runawayRetries?: number
 }
+
+/** D4: retries of a runaway tool argument in one round. One more stops `waiting`. */
+export const MAX_RUNAWAY_RETRIES = 1
 
 /** The facts of a model response the table reads. */
 export interface ResponseFacts {
@@ -122,6 +132,13 @@ export function decideNext(state: LoopState, result: AttemptResult): StopDecisio
       const error = result.error
       switch (error.errorClass) {
         case "transient":
+          // Before row 9 (D4): a runaway tool argument retries once only.
+          if (
+            error.cause === TOOL_ARGS_RUNAWAY_TAG &&
+            (state.runawayRetries ?? 0) >= MAX_RUNAWAY_RETRIES
+          ) {
+            return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
+          }
           return { row: error.cause === TERMINAL_LESS_TAG ? 8 : 9, kind: "retry", error, streaks }
         case "recoverable": {
           const action = error.recovery

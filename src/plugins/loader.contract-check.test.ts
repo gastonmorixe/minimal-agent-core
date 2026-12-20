@@ -134,8 +134,8 @@ describe("TEXT_CONTRACTS", () => {
       "text.tools",
       "prompts.template",
     ])
-    expect(REQUIRED_SYNTHETIC_KINDS).toHaveLength(73)
-    expect(TEXT_CONTRACTS).toHaveLength(77)
+    expect(REQUIRED_SYNTHETIC_KINDS).toHaveLength(76)
+    expect(TEXT_CONTRACTS).toHaveLength(80)
     expect(UNREQUIRED_SYNTHETIC_KINDS).toEqual([])
     // 15e.1a: the 2 tool_result kinds with a new call site are required.
     for (const k of ["tool_result.non_tool_result", "tool_result.invalid_input"] as const) {

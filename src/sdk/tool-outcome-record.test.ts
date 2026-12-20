@@ -397,9 +397,9 @@ describe("E14 caps on plugin-owned spans (restore)", () => {
     return { text, record: { v: 1, bodyEnd: 4, annotations } as PersistedToolOutcome }
   }
 
-  it("CORE_OWNED_KINDS has the members of CORE_ANNOTATION_KINDS, in the same order (7)", () => {
+  it("CORE_OWNED_KINDS has the members of CORE_ANNOTATION_KINDS, in the same order (9)", () => {
     expect([...CORE_OWNED_KINDS]).toEqual([...CORE_ANNOTATION_KINDS])
-    expect(CORE_OWNED_KINDS.size).toBe(7)
+    expect(CORE_OWNED_KINDS.size).toBe(9)
   })
 
   it("has the E14 values (the leaf constant)", () => {

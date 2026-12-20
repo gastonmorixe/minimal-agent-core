@@ -100,6 +100,7 @@ import { finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
 import { liftBuiltIn, liftClamped, liftText } from "./tool-outcome-lift.ts"
 import type { TextRenderer, ToolResultChainEntry } from "./tool-result-chain.ts"
 import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-glue.ts"
+import { type RepairFields, roundNotes, roundRepair, roundTrigger } from "./tool-round-repair.ts"
 
 /**
  * Everything {@link executeToolRound} needs from the agent. The original
@@ -107,7 +108,7 @@ import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-
  * locals; the explicit bag keeps the extraction compile-safe and the module
  * free of any dependency on the `Agent` class itself.
  */
-export interface ToolRoundContext {
+export interface ToolRoundContext extends RepairFields {
   /** Sends live plugin progress without waiting for the result gates. */
   progress?: ToolExecContext["progress"]
   /**
@@ -516,6 +517,9 @@ export async function executeToolRound(
   // handler must not mutate history, not even a nested value.
   const modelInput = tool.input as Record<string, unknown>
   let execInput: Record<string, unknown> = normalizeToolInput(tool.name, cloneToolInput(modelInput))
+  // Opt-in identifier repair (`x-ma-repair`) on the copy. History keeps the raw value.
+  const repaired = roundRepair(tool.name, execInput, ctx)
+  execInput = repaired.input
   const prepError = validateToolInput(tool.name, execInput, ctx.text)
 
   // Mode dispatch gate. Tools stay registered in the request body
@@ -730,12 +734,7 @@ export async function executeToolRound(
           // handlers may draw their own interactive UI; we do not preview
           // their stdout here.
           const pluginResult = await ctx.loader.dispatch(
-            {
-              type: "tool",
-              name: tool.name,
-              input: execInput,
-              tool_use_id: tool.id,
-            },
+            roundTrigger(tool, execInput, repaired),
             process.cwd(),
             // Forward the per-turn AbortSignal so Esc / Ctrl+C can
             // cancel a long-running plugin tool (Fetch, WebSearch, …).
@@ -1258,6 +1257,8 @@ export async function executeToolRound(
   // The stamp is a core annotation added BEFORE the stamp phase (SPEC
   // D5, T4): a stamp stage can read it but not change it. The id, the
   // time (one clock read) and the text come from one value (L1).
+  // The repair notes and the repeat hint (U2), before the mode stamp.
+  o = roundNotes(o, ctx, tool.name, execInput, isError === true, repaired)
   const stampFacts = ctx.modeManager?.activeStampFacts() ?? null
   if (stampFacts) {
     o = appendAnnotations(o, modeActiveAnnotation(stampFacts.text, stampFacts.id, stampFacts.since))

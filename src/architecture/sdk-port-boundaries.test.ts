@@ -665,6 +665,16 @@ describe("SDK port boundaries scanner", () => {
     // 159 -> 166 (memory summary phase 5): type-only edges of the new
     // sdk/turn-facts.ts and sdk/run-options.ts (helpers that keep agent-core.ts
     // under max-lines) and CanonicalUsage on TurnEndPayload. No forbidden edge.
-    expect(typeOnlySdkImportCount(result)).toBe(166)
+    // +7 (Astra Task D3/D4): `src/sdk/agent-core-runaway.ts` (the runaway
+    // retry, the tool.didBatch gate and the repeat-breaker stop, kept out of
+    // agent-core.ts for max-lines/810) type-imports agent/synthetic-text,
+    // agent/tool-batch-gate, llm/messages, llm/transport/retry-policy,
+    // sideband/types, ./events and ./lifecycle. Each is a type that the
+    // helpers name in a signature, so none can go. agent-core.ts has the same
+    // edges. No forbidden boundary is crossed.
+    // +1 (Astra Task, max-lines): the run-start tool step moved to
+    // agent-core-runaway.ts, which type-imports ./ports for the
+    // `SessionPersistence` of its history host. agent-core.ts has the same edge.
+    expect(typeOnlySdkImportCount(result)).toBe(174)
   })
 })

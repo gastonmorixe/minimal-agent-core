@@ -118,6 +118,7 @@ import {
 } from "../tools/concurrency-safe.ts"
 import { ToolFeedbackTracker } from "../tools/feedback-tracker.ts"
 
+import { RepeatBreaker } from "./repeat-breaker.ts"
 import type { ToolResultChainEntry } from "./tool-result-chain.ts"
 import { createTextRenderer } from "./tool-result-chain-render.ts"
 import { executeToolRound, type ToolRoundContext } from "./tool-round.ts"
@@ -187,6 +188,10 @@ export interface ToolExecutorAdapterDeps {
   sideband?: SidebandApi
   /** Diagnostics for the chain (drop, stage failure). Default: `loader.diagnostics()`. */
   diagnostics?: Diagnostics
+  /** Tool schema lookup of the opt-in input repair. Omitted: no repair. */
+  toolSchema?: (name: string) => Record<string, unknown> | undefined
+  /** The repeat breaker (D3). Default: one new breaker for this executor. */
+  repeatBreaker?: RepeatBreaker
 }
 
 /**
@@ -199,7 +204,11 @@ export interface ToolExecutorAdapterDeps {
 export class ToolExecutorAdapter implements ToolExecutor {
   constructor(private readonly deps: ToolExecutorAdapterDeps) {
     this.concurrency = createConcurrencySafeResolver(deps.loader)
+    this.repeatBreaker = deps.repeatBreaker ?? new RepeatBreaker()
   }
+
+  /** The repeat breaker of this executor (D3). The loop reads `tripped()`. */
+  readonly repeatBreaker: RepeatBreaker
 
   /**
    * The concurrency-safe decision for the tool calls (built-in flag, plugin
@@ -255,6 +264,9 @@ export class ToolExecutorAdapter implements ToolExecutor {
       ...(sideband ? { sideband } : {}),
       sidebandApi: sidebandOf(this.deps),
       ...(diagnostics ? { diagnostics } : {}),
+      repeatBreaker: this.repeatBreaker,
+      isCallConcurrencySafe: (name, input) => this.concurrency.isCallConcurrencySafe(name, input),
+      ...(this.deps.toolSchema ? { toolSchema: this.deps.toolSchema } : {}),
     }
 
     const block = await executeToolRound(toolUse, ctx)
@@ -603,6 +615,7 @@ export async function buildAgentCore(deps: BuildAgentCoreDeps): Promise<AgentCor
     blobStore: deps.blobStore,
     blobSkipTools: loadBlobStoreConfig().skipTools,
     feedbackTracker: new ToolFeedbackTracker(),
+    toolSchema: (name) => toolRegistry.list().find((t) => t.name === name)?.input_schema,
     model: deps.model,
     store: deps.store,
     fileTrackingStore: deps.fileTrackingStore,
@@ -815,6 +828,7 @@ export async function openAgentCoreSession(
     blobStore: deps.blobStore,
     blobSkipTools: loadBlobStoreConfig().skipTools,
     feedbackTracker: new ToolFeedbackTracker(),
+    toolSchema: (name) => toolRegistry.list().find((t) => t.name === name)?.input_schema,
     model: deps.model,
     store: deps.store,
     fileTrackingStore: deps.fileTrackingStore,

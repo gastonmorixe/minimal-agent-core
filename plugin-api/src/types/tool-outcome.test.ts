@@ -33,6 +33,8 @@ const CORE_KINDS = [
   "output-truncated",
   "output-streak",
   "diagnostics",
+  "input-repaired",
+  "repeated-tool-error",
 ] as const satisfies readonly CoreAnnotationKind[]
 type MissingKind = Exclude<CoreAnnotationKind, (typeof CORE_KINDS)[number]>
 const _allKinds: [MissingKind] extends [never] ? true : never = true
@@ -87,7 +89,7 @@ describe("plugin-api tool-outcome types (SPEC v6.1 D2, D4)", () => {
     expect(() => {
       ;(CORE_ANNOTATION_KINDS as unknown as string[]).push("x")
     }).toThrow(TypeError)
-    expect(CORE_ANNOTATION_KINDS.length).toBe(7)
+    expect(CORE_ANNOTATION_KINDS.length).toBe(9)
   })
 
   it("PLUGIN_ANNOTATION_CAPS: frozen, 5 keys, the E14 numbers, root export", () => {

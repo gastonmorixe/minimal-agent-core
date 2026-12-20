@@ -35,6 +35,12 @@ import {
 } from "../transport/stream-delta.ts"
 import type { StreamBlockEdge, StreamedResponse } from "../transport/types.ts"
 
+import {
+  DEFAULT_TOOL_ARG_GUARD,
+  ToolArgGuard,
+  type ToolArgLimits,
+  ToolArgsRunawayError,
+} from "./tool-arg-guard.ts"
 import { type UsageRecord, usageRecordFromCanonical } from "./usage-record.ts"
 
 /** Side-channel hooks. None of them changes what is yielded or returned. */
@@ -53,6 +59,11 @@ export interface StreamAssemblerHooks {
    * Absent: no `llm.outputDelta` is emitted (core has no chars ratio).
    */
   estimateTokens?: TokenEstimator
+  /**
+   * Per-tool limits of the tool-argument guard (`tool-arg-guard.ts`).
+   * Absent, or a field absent: the default limits.
+   */
+  toolArgLimits?: (tool: string) => Partial<ToolArgLimits>
 }
 
 /** Largest text, thinking, or tool-input size one block can reach. */
@@ -79,7 +90,7 @@ type StreamErrorEvent = Extract<CanonicalEvent, { type: "stream_error" }>
 type OpenBlock =
   | { kind: "text"; index: number; text: string }
   | { kind: "thinking"; thinking: string; signature: string }
-  | { kind: "tool_use"; id: string; name: string; json: string }
+  | { kind: "tool_use"; id: string; name: string; json: string; guard: ToolArgGuard }
 
 /** Index used for the text block that collects refusal deltas. */
 const REFUSAL_BLOCK_INDEX = -1
@@ -157,6 +168,11 @@ class ResponseBuilder {
   private usage: CanonicalUsage | undefined
   /** Text block indexes already stored, so a late `text_stop` cannot add one twice. */
   private readonly storedTextIndexes = new Set<number>()
+  private readonly toolArgLimits: StreamAssemblerHooks["toolArgLimits"]
+
+  constructor(toolArgLimits?: StreamAssemblerHooks["toolArgLimits"]) {
+    this.toolArgLimits = toolArgLimits
+  }
 
   get openKind(): OpenBlock["kind"] | undefined {
     return this.open?.kind
@@ -197,7 +213,22 @@ class ResponseBuilder {
     if (!TOOL_IDENT.test(id) || !TOOL_IDENT.test(name)) {
       throw new Error("stream_error: Invalid tool_use id or name")
     }
-    this.open = { kind: "tool_use", id, name, json: "" }
+    const limits = { ...DEFAULT_TOOL_ARG_GUARD, ...this.toolArgLimits?.(name) }
+    const guard = new ToolArgGuard({ ...limits, tool: name })
+    this.open = { kind: "tool_use", id, name, json: "", guard }
+  }
+
+  /**
+   * Run a guard step. A trip carries the attempt progress, and the throw
+   * ends the `for await`, which cancels the provider stream.
+   */
+  private guarded(step: () => void): void {
+    try {
+      step()
+    } catch (err) {
+      if (err instanceof ToolArgsRunawayError) attachAttemptProgress(err, { ...this.progress })
+      throw err
+    }
   }
 
   /** Append visible text. Text with no open text block still counts for `text`. */
@@ -231,9 +262,11 @@ class ResponseBuilder {
   }
 
   appendToolInput(json: string): void {
-    if (this.open?.kind !== "tool_use") return
-    assertWithinCap(this.open.json.length, json.length)
-    this.open.json += json
+    const open = this.open
+    if (open?.kind !== "tool_use") return
+    assertWithinCap(open.json.length, json.length)
+    this.guarded(() => open.guard.feed(json))
+    open.json += json
   }
 
   /**
@@ -263,7 +296,12 @@ class ResponseBuilder {
    * only when the deltas give no input (see {@link toolInput}).
    */
   closeToolUse(input?: unknown): void {
-    if (this.open?.kind === "tool_use") this.close({ countCompletedTool: true, input })
+    const open = this.open
+    if (open?.kind !== "tool_use") return
+    // A one-shot input (no delta came): the guard scans it here.
+    const oneShot = open.json.trim().length === 0 ? stopInput(input) : undefined
+    if (oneShot) this.guarded(() => open.guard.check(JSON.stringify(oneShot)))
+    this.close({ countCompletedTool: true, input })
   }
 
   /** Drop an open tool_use without storing it. Never run a partial call. */
@@ -416,7 +454,7 @@ export async function* assembleStreamedResponse(
   events: AsyncIterable<CanonicalEvent>,
   hooks: StreamAssemblerHooks = {},
 ): AsyncGenerator<string, StreamedResponse, undefined> {
-  const b = new ResponseBuilder()
+  const b = new ResponseBuilder(hooks.toolArgLimits)
   const telemetry = getStreamDeltaAccumulator(hooks.estimateTokens)
   const countOutput = (text: string) => {
     telemetry.add(text)

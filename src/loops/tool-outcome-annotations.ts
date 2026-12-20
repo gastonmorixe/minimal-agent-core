@@ -417,6 +417,90 @@ export function modeActiveAnnotation(
   return a.text === "" ? null : a
 }
 
+// --- 8. input-repaired ----------------------------------------------------
+
+/** One accepted input repair. `from` is the escaped raw value (no raw `Cf`). */
+export interface InputRepairFacts {
+  readonly field: string
+  readonly from: string
+  readonly to: string
+}
+
+/** Source of `input-repaired`: the sideband API, the text resolver and one repair. */
+export interface InputRepairedSource extends InputRepairFacts {
+  readonly sb: SidebandRender
+  readonly text: SyntheticTextResolver
+}
+
+/** The body of `input-repaired`: synthetic kind `tool_output.input_repaired`. */
+function inputRepairedBody(s: InputRepairedSource): string {
+  return s.text.resolve("tool_output.input_repaired", { field: s.field, to: s.to })
+}
+
+/** `input-repaired` (U2, SPEC phase 3 item 4). Join `"\n\n"`. */
+export const INPUT_REPAIRED_SPEC: CoreAnnotationSpec<InputRepairedSource> = coreSpec({
+  kind: "input-repaired",
+  join: "\n\n",
+  attrs: (s: InputRepairedSource): AnnotationAttrs => ({ field: s.field, from: s.from, to: s.to }),
+  body: inputRepairedBody,
+  render: (s: InputRepairedSource): string => {
+    const body = inputRepairedBody(s)
+    if (body === "") return ""
+    const attrs = { field: s.field, from: s.from, to: s.to }
+    return renderCoreBody(s.sb, "input-repaired", { attrs, body })
+  },
+})
+
+/** The `input-repaired` annotation, or `null` when no provider gives its text. */
+export function inputRepairedAnnotation(
+  sb: SidebandRender,
+  text: SyntheticTextResolver,
+  repair: InputRepairFacts,
+): ToolAnnotation | null {
+  const a = buildCoreAnnotation(INPUT_REPAIRED_SPEC, { sb, text, ...repair })
+  return a.text === "" ? null : a
+}
+
+// --- 9. repeated-tool-error -----------------------------------------------
+
+/** Source of `repeated-tool-error`: the tool and the identical failure count. */
+export interface RepeatedErrorSource {
+  readonly sb: SidebandRender
+  readonly text: SyntheticTextResolver
+  readonly tool: string
+  readonly count: number
+}
+
+/** The body of `repeated-tool-error`: synthetic kind `tool_output.repeated_error`. */
+function repeatedErrorBody(s: RepeatedErrorSource): string {
+  return s.text.resolve("tool_output.repeated_error", { tool: s.tool, count: s.count })
+}
+
+/** `repeated-tool-error` (U2, SPEC phase 6 item 2). Join `"\n\n"`. */
+export const REPEATED_TOOL_ERROR_SPEC: CoreAnnotationSpec<RepeatedErrorSource> = coreSpec({
+  kind: "repeated-tool-error",
+  join: "\n\n",
+  attrs: (s: RepeatedErrorSource): AnnotationAttrs => ({ tool: s.tool, count: s.count }),
+  body: repeatedErrorBody,
+  render: (s: RepeatedErrorSource): string => {
+    const body = repeatedErrorBody(s)
+    if (body === "") return ""
+    const attrs = { tool: s.tool, count: s.count }
+    return renderCoreBody(s.sb, "repeated-tool-error", { attrs, body })
+  },
+})
+
+/** The `repeated-tool-error` annotation, or `null` when no provider gives its text. */
+export function repeatedToolErrorAnnotation(
+  sb: SidebandRender,
+  text: SyntheticTextResolver,
+  tool: string,
+  count: number,
+): ToolAnnotation | null {
+  const a = buildCoreAnnotation(REPEATED_TOOL_ERROR_SPEC, { sb, text, tool, count })
+  return a.text === "" ? null : a
+}
+
 // --- Helpers for the tool round (U3/U4) ------------------------------------
 
 /** A new outcome with the annotations appended in order. `null` items are skipped. */
