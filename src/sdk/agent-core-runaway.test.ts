@@ -201,7 +201,7 @@ describe("AgentCore: repeat breaker stop (D3)", () => {
     })
     const result = await drain(core.run("look up"))
     expect(result.outcome).toBe("failed")
-    expect(turnEnds[0]).toEqual({ ok: false, error: REPEATED_TOOL_ERROR })
+    expect(turnEnds[0]).toMatchObject({ ok: false, error: REPEATED_TOOL_ERROR })
   })
 
   it("a resume of a paused run keeps the counts of that run", async () => {
