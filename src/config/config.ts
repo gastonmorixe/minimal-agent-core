@@ -36,6 +36,7 @@ import { join } from "node:path"
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
 import { Severity } from "../bus/diagnostic-bus.ts"
+import { normalizeFlagBoolean } from "../cache/cache-flags.ts"
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import { emitTyped } from "../diagnostics/typed.ts"
 import type { PluginPromptsConfigValue } from "../plugins/plugin-prompt-resolution.ts"
@@ -183,6 +184,13 @@ export interface UserConfig {
    * {@link resolveMaxConcurrentToolCalls}.
    */
   maxConcurrentToolCalls?: number
+  /**
+   * Opt out of the sub-agent tool clamp for fresh built-in roles. Default
+   * `false` (clamped). Override at runtime through the CLI flag or
+   * `MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS`. See
+   * {@link resolveSubagentUnclampedTools}.
+   */
+  subagentUnclampedTools?: boolean
   /**
    * The `plugins` section of the config file. It holds two different
    * things, and they share one namespace:
@@ -338,6 +346,9 @@ export function loadUserConfig(diagnostics: Diagnostics = processDiagnostics()):
   }
   const maxConcurrentToolCalls = normalizeMaxConcurrentToolCalls(obj.maxConcurrentToolCalls)
   if (maxConcurrentToolCalls !== undefined) out.maxConcurrentToolCalls = maxConcurrentToolCalls
+  if (typeof obj.subagentUnclampedTools === "boolean") {
+    out.subagentUnclampedTools = obj.subagentUnclampedTools
+  }
   // Terminal-only keys (spinner, formatter, formatterArgs, header, autoAsk,
   // skipQuota, nerdGlyphCells, scrollback) are read by the CLI
   // (minimal-agent-cli src/config/terminal-config.ts). `statusBar` is read by
@@ -591,6 +602,45 @@ export function loadModeUserOverrides(): Map<string, ModeUserOverrideConfig> {
     }
   }
   return out
+}
+
+/** Default for {@link resolveSubagentUnclampedTools} when no layer sets it (`false`, clamped). */
+export const DEFAULT_SUBAGENT_UNCLAMPED_TOOLS = false
+
+/** Source layer that supplied the resolved `subagentUnclampedTools` flag. */
+export type SubagentUnclampedToolsSource = "cli" | "env" | "config" | "default"
+
+/** Raw inputs of {@link resolveSubagentUnclampedTools}. */
+export interface ResolveSubagentUnclampedToolsInput {
+  /** Explicit CLI flag value when provided. */
+  readonly cli?: boolean
+  /** Raw `MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS` environment value. */
+  readonly env?: string
+  /** Config key `UserConfig.subagentUnclampedTools`. */
+  readonly config?: boolean
+}
+
+/** Resolved `subagentUnclampedTools` flag and its source layer. */
+export interface ResolveSubagentUnclampedToolsResult {
+  /** Effective boolean value. */
+  readonly enabled: boolean
+  /** Layer that supplied {@link enabled}. */
+  readonly source: SubagentUnclampedToolsSource
+}
+
+/**
+ * Pick the effective `subagentUnclampedTools` flag: CLI over env over config
+ * over {@link DEFAULT_SUBAGENT_UNCLAMPED_TOOLS}. An unrecognized env value is
+ * ignored and falls through to the next layer.
+ */
+export function resolveSubagentUnclampedTools(
+  input: ResolveSubagentUnclampedToolsInput,
+): ResolveSubagentUnclampedToolsResult {
+  if (input.cli !== undefined) return { enabled: input.cli, source: "cli" }
+  const env = normalizeFlagBoolean(input.env)
+  if (env !== undefined) return { enabled: env, source: "env" }
+  if (typeof input.config === "boolean") return { enabled: input.config, source: "config" }
+  return { enabled: DEFAULT_SUBAGENT_UNCLAMPED_TOOLS, source: "default" }
 }
 
 /** Validate one allow/deny list. Returns `null` for missing/unusable. */

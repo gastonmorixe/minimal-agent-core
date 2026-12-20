@@ -178,6 +178,36 @@ describe("startup profile codec", () => {
     }
   })
 
+  it("round-trips subagentUnclampedTools (true and false), keeps absent absent, rejects invalid types", () => {
+    for (const value of [true, false] as const) {
+      const withFlag: StartupProfile = { ...FULL, subagentUnclampedTools: value }
+      const text = serializeStartupProfile(withFlag)
+      const raw = JSON.parse(text) as Record<string, unknown>
+      expect(raw.subagentUnclampedTools).toBe(value)
+      const parsed = parseStartupProfile(raw)
+      if (!parsed.ok) throw new Error(parsed.error)
+      expect("subagentUnclampedTools" in parsed.value).toBe(true)
+      expect(parsed.value.subagentUnclampedTools).toBe(value)
+      expect(serializeStartupProfile(parsed.value)).toBe(text)
+    }
+
+    // Absent stays absent (backward compatibility with older profiles).
+    const old = parseStartupProfile(base())
+    if (!old.ok) throw new Error(old.error)
+    expect("subagentUnclampedTools" in old.value).toBe(false)
+    expect(serializeStartupProfile(old.value)).toBe(serializeStartupProfile(FULL))
+
+    for (const bad of ["true", "1", 1, 0, null, {}]) {
+      const r = parseStartupProfile({ ...base(), subagentUnclampedTools: bad })
+      expect(r).toMatchObject({
+        ok: false,
+        code: "invalid-field",
+        field: "subagentUnclampedTools",
+        error: "invalid-field subagentUnclampedTools",
+      })
+    }
+  })
+
   it("converts tool name policies both ways", () => {
     expect(toolsFromNamePolicy(null)).toEqual({ kind: "all" })
     expect(toolsFromNamePolicy({ kind: "deny-all" })).toEqual({ kind: "none" })

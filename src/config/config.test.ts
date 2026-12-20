@@ -5,11 +5,13 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import {
+  DEFAULT_SUBAGENT_UNCLAMPED_TOOLS,
   loadDisabledPluginIds,
   loadEnabledPluginIds,
   loadPluginEnabledOverrides,
   loadPluginPromptsConfig,
   loadUserConfig,
+  resolveSubagentUnclampedTools,
 } from "./config.ts"
 
 describe("loadUserConfig", () => {
@@ -146,6 +148,17 @@ describe("loadUserConfig", () => {
     expect(loadUserConfig().netDbg).toBe(false)
     writeFileSync(path, JSON.stringify({ netDbg: "yes" }))
     expect(loadUserConfig().netDbg).toBeUndefined()
+  })
+
+  it("accepts boolean subagentUnclampedTools and drops wrong types", () => {
+    writeFileSync(path, JSON.stringify({ subagentUnclampedTools: true }))
+    expect(loadUserConfig().subagentUnclampedTools).toBe(true)
+    writeFileSync(path, JSON.stringify({ subagentUnclampedTools: false }))
+    expect(loadUserConfig().subagentUnclampedTools).toBe(false)
+    for (const bad of ["true", "1", 1, 0, null, {}, []]) {
+      writeFileSync(path, JSON.stringify({ subagentUnclampedTools: bad }))
+      expect(loadUserConfig().subagentUnclampedTools).toBeUndefined()
+    }
   })
 
   it("drops an invalid cacheTtl value", () => {
@@ -485,5 +498,66 @@ describe("loadPluginPromptsConfig", () => {
   it("loadUserConfig omits plugins when the value is a plugin block", () => {
     writeFileSync(path, JSON.stringify({ plugins: { prompts: { enabled: true } } }))
     expect(loadUserConfig().plugins).toBeUndefined()
+  })
+})
+
+describe("resolveSubagentUnclampedTools", () => {
+  it("defaults to false with source default when no layer is set", () => {
+    expect(DEFAULT_SUBAGENT_UNCLAMPED_TOOLS).toBe(false)
+    expect(resolveSubagentUnclampedTools({})).toEqual({ enabled: false, source: "default" })
+  })
+
+  it("uses config when cli and env are absent", () => {
+    expect(resolveSubagentUnclampedTools({ config: true })).toEqual({
+      enabled: true,
+      source: "config",
+    })
+    expect(resolveSubagentUnclampedTools({ config: false })).toEqual({
+      enabled: false,
+      source: "config",
+    })
+  })
+
+  it("prefers env over config for truthy and falsy values", () => {
+    for (const raw of ["1", "true", "TRUE", "on", "yes", "  Yes  "]) {
+      expect(resolveSubagentUnclampedTools({ env: raw, config: false })).toEqual({
+        enabled: true,
+        source: "env",
+      })
+    }
+    for (const raw of ["0", "false", "FALSE", "off", "no", "  Off  "]) {
+      expect(resolveSubagentUnclampedTools({ env: raw, config: true })).toEqual({
+        enabled: false,
+        source: "env",
+      })
+    }
+  })
+
+  it("falls through to config or default when env is invalid or empty", () => {
+    for (const raw of ["", "   ", "maybe", "2"]) {
+      expect(resolveSubagentUnclampedTools({ env: raw, config: true })).toEqual({
+        enabled: true,
+        source: "config",
+      })
+      expect(resolveSubagentUnclampedTools({ env: raw, config: false })).toEqual({
+        enabled: false,
+        source: "config",
+      })
+      expect(resolveSubagentUnclampedTools({ env: raw })).toEqual({
+        enabled: false,
+        source: "default",
+      })
+    }
+  })
+
+  it("prefers cli over env and config for both true and false", () => {
+    expect(resolveSubagentUnclampedTools({ cli: true, env: "0", config: false })).toEqual({
+      enabled: true,
+      source: "cli",
+    })
+    expect(resolveSubagentUnclampedTools({ cli: false, env: "1", config: true })).toEqual({
+      enabled: false,
+      source: "cli",
+    })
   })
 })

@@ -66,6 +66,11 @@ export interface StartupProfile {
   readonly cacheAnchor?: boolean
   /** Older-turn thinking mode (F2) of the lead. Absent (older profile): the child resolves its own. */
   readonly thinkingHistory?: "strip" | "keep"
+  /**
+   * Whether the lead opted out of the sub-agent tool clamp for fresh built-in
+   * roles. Absent in older profiles: the child resolves its own setting.
+   */
+  readonly subagentUnclampedTools?: boolean
 }
 
 /** One mode as seen by a plugin: id, label, and flattened allow/deny/match tool names. */

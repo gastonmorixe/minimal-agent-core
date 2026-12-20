@@ -65,6 +65,7 @@ const TOP_KEYS = new Set([
   "tools",
   "cacheAnchor",
   "thinkingHistory",
+  "subagentUnclampedTools",
 ])
 const PART_NAMES: ReadonlySet<string> = new Set(STARTUP_PROFILE_PART_NAMES)
 
@@ -200,6 +201,8 @@ export function parseStartupProfile(json: unknown): StartupProfileParse {
   if (isFail(tools)) return tools
   const cache = parseCacheFields(json)
   if (isFail(cache)) return cache
+  const subagent = parseSubagentFields(json)
+  if (isFail(subagent)) return subagent
   return {
     ok: true,
     value: {
@@ -211,6 +214,7 @@ export function parseStartupProfile(json: unknown): StartupProfileParse {
       bare: json.bare,
       tools,
       ...cache,
+      ...subagent,
     },
   }
 }
@@ -230,6 +234,17 @@ function parseCacheFields(
     out.thinkingHistory = json.thinkingHistory
   }
   return out
+}
+
+/** Optional sub-agent flags. Absent stays absent (an older profile). */
+function parseSubagentFields(
+  json: Record<string, unknown>,
+): Pick<StartupProfile, "subagentUnclampedTools"> | Fail {
+  if (json.subagentUnclampedTools === undefined) return {}
+  if (typeof json.subagentUnclampedTools !== "boolean") {
+    return fail("invalid-field", "subagentUnclampedTools")
+  }
+  return { subagentUnclampedTools: json.subagentUnclampedTools }
 }
 
 function sorted(xs: readonly string[]): string[] {
@@ -258,6 +273,9 @@ export function serializeStartupProfile(p: StartupProfile): string {
     tools,
     ...(p.cacheAnchor !== undefined ? { cacheAnchor: p.cacheAnchor } : {}),
     ...(p.thinkingHistory !== undefined ? { thinkingHistory: p.thinkingHistory } : {}),
+    ...(p.subagentUnclampedTools !== undefined
+      ? { subagentUnclampedTools: p.subagentUnclampedTools }
+      : {}),
   }
   return `${JSON.stringify(out, null, 2)}\n`
 }
