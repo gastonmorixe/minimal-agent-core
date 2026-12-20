@@ -368,13 +368,31 @@ export function redactHeaders(h: Record<string, string>): Record<string, string>
       out[k] = "Bearer [REDACTED]"
     } else if (key === "proxy-authorization") {
       out[k] = "[REDACTED]"
-    } else if (key === "x-api-key" || key === "cookie" || key === "set-cookie") {
+    } else if (
+      key === "x-api-key" ||
+      key === "x-delta-proxy-key" ||
+      key === "cookie" ||
+      key === "set-cookie"
+    ) {
       out[k] = "[REDACTED]"
+    } else if (key === "x-delta-upstream") {
+      out[k] = redactUpstreamUrl(v)
     } else {
       out[k] = v
     }
   }
   return out
+}
+
+/**
+ * Keep only the scheme, host, port and path of a delta upstream URL. The
+ * userinfo, query and fragment can hold a credential, so they go. A value that
+ * is not a URL becomes `[REDACTED]`.
+ */
+function redactUpstreamUrl(value: string): string {
+  if (!URL.canParse(value)) return "[REDACTED]"
+  const url = new URL(value)
+  return `${url.protocol}//${url.host}${url.pathname}`
 }
 
 /** Redacts sensitive content from the request body. */

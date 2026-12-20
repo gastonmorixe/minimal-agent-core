@@ -238,6 +238,35 @@ describe("net-dbg", () => {
       expect(out["x-api-key"]).not.toContain("sk-secret")
     })
 
+    it("redacts the delta proxy key in any case and keeps the upstream", () => {
+      const out = redactHeaders({
+        "X-Delta-Proxy-Key": "delta-secret-0123456789",
+        "X-Delta-Upstream": "https://api.example.com/v1",
+      })
+      expect(out["X-Delta-Proxy-Key"]).toBe("[REDACTED]")
+      expect(out["X-Delta-Upstream"]).toBe("https://api.example.com/v1")
+      for (const name of ["x-delta-proxy-key", "X-DELTA-PROXY-KEY"]) {
+        const cased = redactHeaders({ [name]: "delta-secret-0123456789" })
+        expect(cased[name]).toBe("[REDACTED]")
+      }
+    })
+
+    it("strips userinfo and the query from the delta upstream URL in any case", () => {
+      const out = redactHeaders({
+        "X-Delta-Upstream": "https://user:pw@api.example.com:8443/v1/chat?key=sk-secret#frag",
+        "x-delta-upstream": "http://api.example.com/v1?token=abc",
+      })
+      expect(out["X-Delta-Upstream"]).toBe("https://api.example.com:8443/v1/chat")
+      expect(out["x-delta-upstream"]).toBe("http://api.example.com/v1")
+      expect(JSON.stringify(out)).not.toContain("sk-secret")
+      expect(JSON.stringify(out)).not.toContain("pw")
+    })
+
+    it("redacts a delta upstream value that is not a URL", () => {
+      const out = redactHeaders({ "X-DELTA-UPSTREAM": "not a url sk-secret" })
+      expect(out["X-DELTA-UPSTREAM"]).toBe("[REDACTED]")
+    })
+
     it("preserves non-secret headers verbatim", () => {
       const out = redactHeaders({
         "user-agent": "test-cli/2.1.118 (external, cli)",
