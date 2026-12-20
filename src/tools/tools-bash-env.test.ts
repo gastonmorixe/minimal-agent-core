@@ -140,16 +140,25 @@ describe("Bash tool : sub-agent identity keys never reach the command", () => {
     "MINIMAL_AGENT_SUBAGENT_INHERIT",
     "MINIMAL_AGENT_SUBAGENT_NO_PRESENCE",
     "MINIMAL_AGENT_SUBAGENT_TOKEN_BUDGET",
+    "MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS",
   ] as const
+  /** The keys that the env probe below lists. */
+  const PROBED = /^MINIMAL_AGENT_(SUBAGENT_|LEAD_PID|WRAP_UP_)/
   let saved: Record<string, string | undefined>
 
+  // Hermetic: the shell that runs the suite can be an agent session with its
+  // own `MINIMAL_AGENT_SUBAGENT_*` keys. Save and clear each probed key, and
+  // restore the original env after each test.
   beforeEach(() => {
     saved = {}
-    for (const k of [...IDENTITY, ...CONFIG]) saved[k] = process.env[k]
+    const probed = Object.keys(process.env).filter((k) => PROBED.test(k))
+    for (const k of [...IDENTITY, ...CONFIG, ...probed]) saved[k] = process.env[k]
+    for (const k of probed) delete process.env[k]
   })
 
   afterEach(() => {
-    for (const k of [...IDENTITY, ...CONFIG]) {
+    const probed = Object.keys(process.env).filter((k) => PROBED.test(k))
+    for (const k of new Set([...Object.keys(saved), ...probed])) {
       if (saved[k] === undefined) delete process.env[k]
       else process.env[k] = saved[k]
     }
