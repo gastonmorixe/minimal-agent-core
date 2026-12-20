@@ -11,12 +11,19 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import type { Capabilities } from "../../llm/capabilities.ts"
+import { clearModelRegistry, registerModel } from "../../llm/model-registry.ts"
+import { clearProviderPlugins, registerProviderPlugin } from "../../llm/provider-plugin.ts"
 import { addSessionUsage, clearSessionTokens } from "../../session/session-tokens.ts"
 
 import { buildPluginHost } from "./factory.ts"
 
 beforeEach(() => clearSessionTokens())
-afterEach(() => clearSessionTokens())
+afterEach(() => {
+  clearSessionTokens()
+  clearProviderPlugins()
+  clearModelRegistry()
+})
 
 describe("plugin host: session-info capability", () => {
   it("is undefined when not granted (deny-by-default)", () => {
@@ -74,5 +81,49 @@ describe("plugin host: session-info capability", () => {
     expect(info).toBeDefined()
     // ProviderSessionInfo is all-optional; the shape resolves without a quota.
     expect(info?.quota).toBeUndefined()
+  })
+
+  it("providerInfo() forwards credentialName and authKind to fetchSessionInfo", async () => {
+    registerModel({
+      id: "m-cap-cred",
+      providerId: "prov-cap",
+      surfaceId: "custom",
+      displayName: "m-cap-cred",
+      capabilities: {
+        contextWindow: 100_000,
+        maxOutputTokens: 4_096,
+        maxOutputTokensBatch: null,
+      } as Capabilities,
+      pricing: {
+        inputUSD: 1,
+        outputUSD: 1,
+        cacheWriteUSD: 0,
+        cacheReadUSD: 0,
+        webSearchPerCallUSD: 0,
+      },
+    })
+    let sawCredentialName: string | undefined
+    let sawAuthKind: string | undefined
+    registerProviderPlugin({
+      id: "prov-cap",
+      displayName: "Cap",
+      shortCode: "cap",
+      register() {},
+      async fetchSessionInfo(ctx) {
+        sawCredentialName = ctx.credentialName
+        sawAuthKind = ctx.authKind
+        return { quota: { windows: [{ id: "5h", utilization: 0.2 }] } }
+      },
+    })
+
+    const host = buildPluginHost({ capabilities: ["session-info:read"] })
+    const info = await host.sessionInfo?.providerInfo("m-cap-cred", {
+      providerId: "prov-cap",
+      credentialName: "antigravity-oauth-3",
+      authKind: "oauth",
+    })
+    expect(info?.quota?.windows[0]?.utilization).toBe(0.2)
+    expect(sawCredentialName).toBe("antigravity-oauth-3")
+    expect(sawAuthKind).toBe("oauth")
   })
 })

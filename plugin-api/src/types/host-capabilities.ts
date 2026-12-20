@@ -755,7 +755,12 @@ export interface SessionInfoReadApi {
   /** Resolve the active provider's session snapshot for `modelId`. */
   providerInfo(
     modelId: string,
-    opts?: { signal?: AbortSignal; providerId?: string },
+    opts?: {
+      signal?: AbortSignal
+      providerId?: string
+      credentialName?: string
+      authKind?: "api-key" | "oauth"
+    },
   ): Promise<ProviderSessionInfo>
   /** Read the cumulative session token counters. */
   tokens(): SessionTokensView

@@ -260,10 +260,20 @@ export function buildPluginHost(opts: BuildHostOptions): PluginHost {
     ...(has("session-info:read")
       ? {
           sessionInfo: Object.freeze({
-            providerInfo: (modelId: string, o?: { signal?: AbortSignal; providerId?: string }) =>
+            providerInfo: (
+              modelId: string,
+              o?: {
+                signal?: AbortSignal
+                providerId?: string
+                credentialName?: string
+                authKind?: "api-key" | "oauth"
+              },
+            ) =>
               resolveProviderSessionInfo(modelId, {
                 ...(o?.signal ? { signal: o.signal } : {}),
                 ...(o?.providerId ? { providerId: o.providerId } : {}),
+                ...(o?.credentialName !== undefined ? { credentialName: o.credentialName } : {}),
+                ...(o?.authKind !== undefined ? { authKind: o.authKind } : {}),
               }),
             // Project the core SessionTokens onto the neutral view (identical
             // shape minus the doc-only intent; explicit field copy keeps the

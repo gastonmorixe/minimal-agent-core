@@ -46,6 +46,8 @@ function contextOnly(modelId: string, providerId?: string): ProviderSessionInfo 
 export interface ResolveSessionInfoOptions {
   signal?: AbortSignal
   networkClient?: unknown
+  credentialName?: string
+  authKind?: "api-key" | "oauth"
 }
 
 /**
@@ -76,6 +78,8 @@ export async function resolveProviderSessionInfo(
       modelId,
       signal: opts.signal,
       networkClient: opts.networkClient,
+      ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
+      ...(opts.authKind !== undefined ? { authKind: opts.authKind } : {}),
     })
     if (!info) return contextOnly(modelId, providerId)
     return {
@@ -117,6 +121,8 @@ export async function primeProviderSessionInfo(
       modelId,
       signal: opts.signal,
       networkClient: opts.networkClient,
+      ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
+      ...(opts.authKind !== undefined ? { authKind: opts.authKind } : {}),
     })
   } catch {
     // best-effort; prime is a UX warm-up, not a correctness step.

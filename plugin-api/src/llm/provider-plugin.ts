@@ -443,6 +443,17 @@ export interface ProviderSessionContext {
   signal?: AbortSignal
   /** Network client to reuse (defaults to the shared one). Untyped to keep this port dependency-light. */
   networkClient?: unknown
+  /**
+   * Stored credential name (`--credential-name` or config) when the provider
+   * has multiple `auth.jsonc` entries. Prime and read paths use this entry
+   * instead of falling back to the default slot.
+   */
+  credentialName?: string
+  /**
+   * Resolved session auth kind. When `"oauth"`, prime must not use an env API
+   * key; when `"api-key"`, it must not read a stored OAuth token.
+   */
+  authKind?: "api-key" | "oauth"
 }
 
 /**

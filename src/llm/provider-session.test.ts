@@ -120,6 +120,31 @@ describe("resolveProviderSessionInfo", () => {
     const info = await resolveProviderSessionInfo("nope")
     expect(info.contextWindow).toBeUndefined()
   })
+
+  it("forwards credentialName and authKind to fetchSessionInfo", async () => {
+    registerFakeModel("m-cred", "provc")
+    let sawCredentialName: string | undefined
+    let sawAuthKind: string | undefined
+    registerProviderPlugin({
+      id: "provc",
+      displayName: "C",
+      shortCode: "c",
+      register() {},
+      async fetchSessionInfo(ctx) {
+        sawCredentialName = ctx.credentialName
+        sawAuthKind = ctx.authKind
+        return { quota: { windows: [{ id: "weekly", utilization: 0.4 }] } }
+      },
+    })
+
+    await resolveProviderSessionInfo("m-cred", {
+      providerId: "provc",
+      credentialName: "antigravity-oauth-3",
+      authKind: "oauth",
+    })
+    expect(sawCredentialName).toBe("antigravity-oauth-3")
+    expect(sawAuthKind).toBe("oauth")
+  })
 })
 
 describe("primeProviderSessionInfo", () => {
@@ -176,6 +201,30 @@ describe("primeProviderSessionInfo", () => {
   it("no-ops on an unknown model id", async () => {
     // No plugin registered, no model registered — must not throw.
     await expect(primeProviderSessionInfo("nope")).resolves.toBeUndefined()
+  })
+
+  it("forwards credentialName and authKind to primeSessionInfo", async () => {
+    registerFakeModel("m-prime-cred", "provpc")
+    let sawCredentialName: string | undefined
+    let sawAuthKind: string | undefined
+    registerProviderPlugin({
+      id: "provpc",
+      displayName: "PC",
+      shortCode: "pc",
+      register() {},
+      async primeSessionInfo(ctx) {
+        sawCredentialName = ctx.credentialName
+        sawAuthKind = ctx.authKind
+      },
+    })
+
+    await primeProviderSessionInfo("m-prime-cred", {
+      providerId: "provpc",
+      credentialName: "antigravity-oauth-3",
+      authKind: "oauth",
+    })
+    expect(sawCredentialName).toBe("antigravity-oauth-3")
+    expect(sawAuthKind).toBe("oauth")
   })
 })
 
