@@ -146,6 +146,7 @@ export async function* translateOpenAIChatStream(
   const toolJson = new Map<number, string>()
   let nextBlockIndex = 0
   let stopReason: StopReason | null = null
+  let truncatedToolBatch = false
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let modelId: string | undefined
 
@@ -299,7 +300,8 @@ export async function* translateOpenAIChatStream(
         yield { type: "text_stop", index: textIndex }
         textIndex = null
       }
-      // Close any open tool_use blocks with their parsed input.
+      // Chat has no separate tool stop. Valid JSON does not prove completion.
+      if (stopReason === "max_tokens" && toolBlockIndex.size > 0) truncatedToolBatch = true
       for (const [tcIndex, blockIdx] of toolBlockIndex.entries()) {
         const raw = toolJson.get(tcIndex) ?? ""
         let input: unknown
@@ -329,6 +331,7 @@ export async function* translateOpenAIChatStream(
   yield {
     type: "message_delta",
     stopReason,
+    ...(truncatedToolBatch ? { truncatedToolBatch: true } : {}),
     stopDetails: stopReason === "refusal" ? { type: "content_filter" } : null,
     usage: lastUsage,
   }

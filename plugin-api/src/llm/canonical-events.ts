@@ -98,6 +98,8 @@ export interface MessageStartEvent {
 export interface MessageDeltaEvent {
   type: "message_delta"
   stopReason: StopReason | null
+  /** The output limit forced a tool stop without a separate completion signal. */
+  truncatedToolBatch?: boolean
   stopSequence?: string | null
   stopDetails?: StopDetails | null
   usage: CanonicalUsage

@@ -15,6 +15,20 @@ async function collect(stream: AsyncIterable<CanonicalEvent>): Promise<Canonical
   return out
 }
 
+it("marks tool stops from length but not normal tool finishes", async () => {
+  for (const finish_reason of ["length", "tool_calls"]) {
+    const tool = { index: 0, id: "a", function: { name: "Bash", arguments: '{"command":"echo par"}' } }
+    const chunk = {
+      ...textChunk("a", ""),
+      choices: [{ index: 0, delta: { tool_calls: [tool] }, finish_reason }],
+    }
+    const events = await collect(translateOpenAIChatStream(fromChunks([chunk])))
+    expect(types(events)).toContain("tool_use_stop")
+    const delta = events.find((e) => e.type === "message_delta")
+    expect(delta?.truncatedToolBatch).toBe(finish_reason === "length" ? true : undefined)
+  }
+})
+
 function types(evs: CanonicalEvent[]): string[] {
   return evs.map((e) => e.type)
 }

@@ -260,6 +260,8 @@ export interface StreamedResponse {
   text: string
   /** Stop reason (e.g. `"end_turn"`, `"tool_use"`, `"max_tokens"`). */
   stopReason: string | null
+  /** At max_tokens, at least one tool lacked a completion signal. Run no calls. */
+  truncatedToolBatch?: boolean
   /**
    * Provider-assigned id for THIS response, captured from the stream's
    * `message_start` (`messageId`). On OpenAI Responses this is the

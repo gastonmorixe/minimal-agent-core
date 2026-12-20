@@ -61,9 +61,10 @@ export function planContinuation(
   resolver: SyntheticTextResolver,
   maxTokens: boolean,
   responseEmpty: boolean,
+  truncatedToolBatch = false,
 ): ContinuationPlan {
   const nudgeKind = maxTokens ? MARKER_KIND.maxTokensContinue : MARKER_KIND.streamInterrupted
-  const nudge = textContent(continueText(resolver, maxTokens), nudgeKind)
+  const nudge = textContent(continueText(resolver, maxTokens, truncatedToolBatch), nudgeKind)
   if (nudge === null) return { kind: "stop", missing: "continue" }
   if (!responseEmpty) return { kind: "continue", placeholder: null, nudge }
   const placeholder = textContent(placeholderText(resolver))

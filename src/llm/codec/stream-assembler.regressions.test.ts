@@ -36,6 +36,45 @@ afterEach(() => {
   resetStreamDeltaAccumulator()
 })
 
+describe("tool batches at max_tokens", () => {
+  const start: CanonicalEvent = { type: "tool_use_start", index: 0, id: "a", name: "Bash" }
+  const input: CanonicalEvent = {
+    type: "tool_use_input_delta",
+    index: 0,
+    partialJson: '{"command":"echo par"}',
+  }
+  const end: CanonicalEvent[] = [
+    { type: "message_delta", stopReason: "max_tokens", usage: { inputTokens: 1, outputTokens: 1 } },
+    { type: "message_stop" },
+  ]
+
+  it("marks an open call even with valid JSON", async () => {
+    const { response } = await drain([start, input, ...end])
+    expect(response.truncatedToolBatch).toBe(true)
+    expect(response.blocks).toEqual([
+      { type: "tool_use", id: "a", name: "Bash", input: { command: "echo par" } },
+    ])
+  })
+
+  it("marks a mixed batch even when a later call closes", async () => {
+    const { response } = await drain([
+      start,
+      input,
+      { ...start, index: 1, id: "b" },
+      { type: "tool_use_stop", index: 1, input: {} },
+      ...end,
+    ])
+    expect(response.truncatedToolBatch).toBe(true)
+    expect(response.blocks).toHaveLength(2)
+  })
+
+  it("keeps independently closed calls", async () => {
+    const { response } = await drain([start, input, { type: "tool_use_stop", index: 0 }, ...end])
+    expect(response.truncatedToolBatch).toBeUndefined()
+    expect(response.blocks).toHaveLength(1)
+  })
+})
+
 describe("assembleStreamedResponse usage", () => {
   it("keeps thinking tokens, the cache TTL split, and web-search calls", async () => {
     // Shape of net-dbg capture de3a6a5a attempt 004, plus a 1h write and a search.

@@ -29,9 +29,13 @@ export function placeholderText(resolver: SyntheticTextResolver): string {
 }
 
 /** Text of the continue nudge after a max_tokens or interrupted response. */
-export function continueText(resolver: SyntheticTextResolver, maxTokens: boolean): string {
+export function continueText(
+  resolver: SyntheticTextResolver,
+  maxTokens: boolean,
+  truncatedToolBatch = false,
+): string {
   return maxTokens
-    ? resolver.resolve("continue.max_tokens", {})
+    ? resolver.resolve("continue.max_tokens", truncatedToolBatch ? { truncatedToolBatch } : {})
     : resolver.resolve("continue.stream_interrupted", {})
 }
 

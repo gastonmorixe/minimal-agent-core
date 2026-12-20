@@ -982,7 +982,10 @@ export class AgentCore {
         }
       }
 
-      lastResponse = response
+      // Remove the whole batch before history and dispatch. Row 3 or 4 counts it once.
+      lastResponse = response.truncatedToolBatch
+        ? { ...response, blocks: response.blocks.filter((b) => b.type !== "tool_use") }
+        : response
       recordModelResponse(this.responseRecordDeps(), lastResponse, rounds)
       const toolBlocks = lastResponse.blocks.filter((b): b is ToolUseBlock => b.type === "tool_use")
 
@@ -1041,7 +1044,8 @@ export class AgentCore {
         case "continue": {
           // Rows 3 and 5: a continuation with a new body, never a replay.
           const maxTokens = decision.reason === "max_tokens"
-          const plan = planContinuation(synth, maxTokens, lastResponse.blocks.length === 0)
+          const { blocks, truncatedToolBatch } = lastResponse
+          const plan = planContinuation(synth, maxTokens, !blocks.length, truncatedToolBatch)
           // A needed text is empty (bare core): no valid new body. The turn
           // ends truncated, with a `continuation.no_text` warning.
           if (plan.kind === "stop") {

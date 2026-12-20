@@ -68,8 +68,17 @@ export function lookupModelEntry(model: string, providerId?: string): ModelEntry
     : findModel(apiModel)
 }
 
+const reportedBudgets = new WeakSet<RunTemperatureState>()
+
 /** The request parts that size the output-token cap. */
-export type MaxOutputTokensContext = { system?: SystemBlock[]; tools?: EstimableTool[] }
+export type MaxOutputTokensContext = {
+  system?: SystemBlock[]
+  tools?: EstimableTool[]
+  budget?: {
+    state: RunTemperatureState
+    onReduced: (modelMax: number, maxTokens: number) => void
+  }
+}
 
 /**
  * The `maxTokens` to send for `model`, or `undefined` when the registry does
@@ -100,7 +109,13 @@ export function resolveMaxOutputTokens(
     ...(ctx?.system ? { system: ctx.system } : {}),
     ...(ctx?.tools ? { tools: ctx.tools } : {}),
   })
-  return clampMaxOutputTokens({ modelMax, contextWindow, inputTokens })
+  const maxTokens = clampMaxOutputTokens({ modelMax, contextWindow, inputTokens })
+  const budget = ctx?.budget
+  if (budget && maxTokens < modelMax && !reportedBudgets.has(budget.state)) {
+    reportedBudgets.add(budget.state)
+    budget.onReduced(modelMax, maxTokens)
+  }
+  return maxTokens
 }
 
 /** Inputs to {@link resolveRunTemperature}. */

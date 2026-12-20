@@ -152,6 +152,14 @@ async function* sendOnce(
   // R2/R4. The session bridges the once-per-run strict warn into a `ch: "diag"` entry.
   const strict = deps.strict.forRequest(schema, deps.model, deps.providerId, deps.diagnostics)
   const maxOutputTokens = resolveMaxOutputTokens(deps.model, deps.providerId, deps.messages, {
+    budget: {
+      state: deps.runTemp,
+      onReduced: (modelMax, maxTokens) =>
+        deps.emit({
+          type: "notice",
+          notice: { kind: "output_budget_reduced", severity: "warn", modelMax, maxTokens },
+        }),
+    },
     ...(req.system ? { system: req.system } : {}),
     ...(req.tools ? { tools: req.tools } : {}),
   })
@@ -205,10 +213,18 @@ async function* sendOnce(
     while (true) {
       const { done, value } = await gen.next()
       if (done) {
-        return {
-          kind: "response",
-          response: (value as StreamedResponse | undefined) ?? EMPTY_RESPONSE,
+        const response: StreamedResponse = (value as StreamedResponse | undefined) ?? EMPTY_RESPONSE
+        if (response.truncatedToolBatch) {
+          deps.emit({
+            type: "notice",
+            notice: {
+              kind: "max_tokens_tool_rejected",
+              severity: "warn",
+              ...(maxOutputTokens !== undefined ? { maxTokens: maxOutputTokens } : {}),
+            },
+          })
         }
+        return { kind: "response", response }
       }
       if (value.length > 0) yield out(value)
     }

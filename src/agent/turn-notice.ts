@@ -194,6 +194,8 @@ export interface StopHookCappedNotice {
  */
 export type TurnNotice =
   | StopNotice
+  | { kind: "output_budget_reduced"; severity: "warn"; modelMax: number; maxTokens: number }
+  | { kind: "max_tokens_tool_rejected"; severity: "warn"; maxTokens?: number }
   | MaxTokensSalvagedNotice
   | MaxTokensContinuingNotice
   | MaxTokensCappedNotice

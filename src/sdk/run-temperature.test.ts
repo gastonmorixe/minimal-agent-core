@@ -153,6 +153,23 @@ describe("resolveMaxOutputTokens clamp (shared context window)", () => {
     }
   }
 
+  it("warns only on the first reduced output budget of each run", () => {
+    registerModel(sharedWindowEntry("t-shared", "p-none"))
+    const warnings: number[][] = []
+    const onReduced = (modelMax: number, maxTokens: number) => warnings.push([modelMax, maxTokens])
+    const messages = [{ role: "user" as const, content: "x".repeat(120_000) }]
+    for (const count of [1, 2]) {
+      const budget = { state: startRunTemperature(undefined, undefined), onReduced }
+      resolveMaxOutputTokens("t-shared", "p-none", [], { budget })
+      expect(warnings).toHaveLength(count - 1)
+      const limit = resolveMaxOutputTokens("t-shared", "p-none", messages, { budget })
+      resolveMaxOutputTokens("t-shared", "p-none", messages, { budget })
+      expect(warnings).toHaveLength(count)
+      if (limit === undefined) throw new Error("Expected a reduced limit")
+      expect(warnings.at(-1)).toEqual([100_000, limit])
+    }
+  })
+
   it("with no estimator, uses the UTF-8 byte count as the input upper bound", () => {
     registerModel(sharedWindowEntry("t-shared", "p-none"))
     // 50_000 CJK chars = 150_000 UTF-8 bytes (3 bytes each). A chars ratio

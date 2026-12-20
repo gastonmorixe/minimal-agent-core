@@ -145,6 +145,8 @@ class ResponseBuilder {
   readonly blocks: ContentBlock[] = []
   text = ""
   stopReason: string | null = null
+  readonly pendingTools = new Set<number>()
+  forcedToolStop = false
   stopDetails: { type: string; message?: string } | null = null
   responseId: string | undefined
   /** True once `message_stop` arrived: the response completed normally. */
@@ -317,6 +319,11 @@ class ResponseBuilder {
       blocks: this.blocks,
       text: this.text,
       stopReason: stop ? stop.stopReason : this.stopReason,
+      ...(!stop &&
+      this.stopReason === "max_tokens" &&
+      (this.forcedToolStop || this.pendingTools.size > 0)
+        ? { truncatedToolBatch: true }
+        : {}),
       stopDetails: stop ? stop.stopDetails : this.stopDetails,
       usage: this.usageRecord(),
       responseId: this.responseId,
@@ -421,6 +428,10 @@ export async function* assembleStreamedResponse(
   try {
     for await (const ev of events) {
       b.note(ev.type)
+      // A new block can flush a tool before its own stop arrives.
+      if (ev.type === "tool_use_start") b.pendingTools.add(ev.index)
+      if (ev.type === "tool_use_stop") b.pendingTools.delete(ev.index)
+      if (ev.type === "message_delta" && ev.truncatedToolBatch) b.forcedToolStop = true
       switch (ev.type) {
         case "message_start":
           b.start(ev)

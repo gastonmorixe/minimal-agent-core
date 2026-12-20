@@ -112,6 +112,34 @@ describe.skipIf(!textFixturesPresent())("AgentCore.run max_tokens auto-continue"
     expect(hasNudge).toBe(true)
   })
 
+  it("rejects a cut batch before history and counts each response once", async () => {
+    let rounds = 0
+    const { agent, transcript } = await buildAgent(async function* () {
+      if (++rounds > 6) throw new Error("continuation cap missed")
+      yield "partial"
+      return {
+        blocks: [
+          { type: "text", text: "partial" },
+          { type: "tool_use", id: "safe", name: "Read", input: { file_path: "unused" } },
+          { type: "tool_use", id: "cut", name: "BackgroundRun", input: { command: "cat <<EOF" } },
+        ],
+        text: "partial",
+        stopReason: "max_tokens",
+        truncatedToolBatch: true,
+      } as StreamedResponse
+    })
+    await drainRun(agent, "test")
+    expect(rounds).toBe(6)
+    expect(transcript.filter((line) => line.startsWith("tool "))).toEqual([])
+    expect(transcript.join()).toContain("max_tokens_tool_rejected")
+    expect(transcript.join()).toContain("max_tokens_capped")
+    const history = JSON.stringify(agent.messages)
+    expect(history).toContain("partial")
+    expect(history).toContain("smaller")
+    expect(history).not.toContain("tool_use")
+    expect(history).not.toContain("tool_result")
+  })
+
   it("salvaged tool_use at max_tokens executes and the loop continues (streak stays 0)", async () => {
     let round = 0
     const sendFn = async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
