@@ -4,9 +4,12 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-19T07:35:00-0500"
+updated-at: "2026-12-22T14:49:24-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-22-self-spawn-bun"
+    type: fix
+    status: unreleased
   - id: "2026-12-19-session-target-match"
     type: feat
     status: unreleased
@@ -1314,6 +1317,8 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
   (`dc78a09d`).
 
 ### Fixed
+
+- If a Bun upgrade removes the running executable, source runs now look for a trusted Bun on `PATH` before starting child agents or scripts.
 
 - 2026-11-27: **A tool_result image reaches an OpenAI Chat model.** New
   subpath `./plugin-api/llm/tool-result-media` with `hoistToolResultMedia`

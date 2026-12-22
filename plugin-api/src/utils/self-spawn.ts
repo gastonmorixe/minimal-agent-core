@@ -32,7 +32,60 @@
  * @module utils/self-spawn
  */
 
-import { isAbsolute } from "node:path"
+import fs from "node:fs"
+import { userInfo } from "node:os"
+import { delimiter, isAbsolute, join } from "node:path"
+
+function executable(path: string): boolean {
+  try {
+    fs.accessSync(path, fs.constants.X_OK)
+    return fs.statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function trustedUserBun(path: string): boolean {
+  try {
+    // Use the account directory, not HOME or BUN_INSTALL from the environment.
+    const home = userInfo().homedir
+    return isAbsolute(home) && (path === join(home, ".bun/bin/bun") || path === join(home, ".local/bin/bun"))
+  } catch {
+    return false
+  }
+}
+
+function trustedBun(path: string): boolean {
+  return (
+    path === "/usr/bin/bun" ||
+    path === "/bin/bun" ||
+    trustedUserBun(path) ||
+    /^\/(?:opt\/homebrew|usr\/local|home\/linuxbrew\/\.linuxbrew)\/(?:opt\/bun\/|Cellar\/bun\/[0-9][\w.+-]*\/)?bin\/bun$/.test(path)
+  )
+}
+
+// Homebrew can remove the running Bun version between two child launches.
+function sourceBun(opts: SelfSpawnOptions): string {
+  if (opts.execPath !== undefined) return opts.execPath
+  const current = process.execPath
+  if (executable(current)) return current
+
+  // PATH can include absolute project directories. Check both ends of each link.
+  const path = (opts.env ?? process.env).PATH ?? ""
+  for (const dir of path.split(delimiter)) {
+    const candidate = join(dir, "bun")
+    if (!trustedBun(candidate)) continue
+    try {
+      const target = fs.realpathSync(candidate)
+      if (trustedBun(target) && executable(target)) return target
+    } catch {
+      // Skip missing or broken links.
+    }
+  }
+  throw new Error(
+    `Cannot run Bun at ${current}. Check the system or Homebrew Bun installation on PATH and restart minimal-agent.`,
+  )
+}
 
 /** The env var that turns a compiled Bun binary into the plain `bun` CLI. */
 export const BUN_BE_BUN_ENV = "BUN_BE_BUN"
@@ -150,7 +203,8 @@ export function selfSpawn(opts: SelfSpawnOptions = {}): SelfSpawn {
       if (override) return override.split(/\s+/)
       if (standalone()) return [execPath()]
       const entry = argv()[1]
-      return entry ? [execPath(), entry] : [execPath()]
+      const bun = sourceBun(opts)
+      return entry ? [bun, entry] : [bun]
     },
     script(id, devPath) {
       assertScriptId(id)
@@ -160,7 +214,7 @@ export function selfSpawn(opts: SelfSpawnOptions = {}): SelfSpawn {
           `selfSpawn().script(${JSON.stringify(id)}): devPath must be absolute, got ${JSON.stringify(devPath)}`,
         )
       }
-      return [execPath(), devPath]
+      return [sourceBun(opts), devPath]
     },
     childEnv(env) {
       return childEnv(env)

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
+import fs from "node:fs"
+import { userInfo } from "node:os"
 
 import {
   AGENT_BIN_ENV,
@@ -53,6 +55,55 @@ describe("selfSpawn: source run", () => {
 
   it("script() rejects a relative dev path", () => {
     expect(() => self.script("background/runner", "bin/runner.ts")).toThrow(/absolute/)
+  })
+})
+
+describe("selfSpawn: Bun upgrade", () => {
+  it("checks the running path again and ignores relative PATH entries", () => {
+    const original = process.execPath
+    const env = { PATH: "::.:" }
+    const self = selfSpawn({ argv: SOURCE.argv, env })
+    expect(self.agent()[0]).toBe(original)
+    try {
+      process.execPath = "/removed/Cellar/bun/bin/bun"
+      expect(() => self.agent()).toThrow(/removed.*PATH.*restart/)
+      expect(() => self.script("a/b", "/dev.ts")).toThrow(/PATH/)
+      const replacement = "/opt/homebrew/Cellar/bun/1.5.0/bin/bun"
+      const file = fs.statSync(original)
+      const resolve = spyOn(fs, "realpathSync").mockReturnValue(replacement)
+      const access = spyOn(fs, "accessSync").mockImplementation((path) => {
+        if (path === process.execPath) throw new Error("removed")
+      })
+      const stat = spyOn(fs, "statSync").mockReturnValue(file)
+      try {
+        env.PATH += "/repo/node_modules/.bin:/repo/tools"
+        expect(() => self.agent()).toThrow(/PATH/)
+        expect(resolve).not.toHaveBeenCalled()
+        env.PATH += ":/opt/homebrew/bin"
+        resolve.mockReturnValueOnce("/repo/node_modules/.bin/bun")
+        expect(() => self.script("a/b", "/dev.ts")).toThrow(/PATH/)
+        expect(self.agent()).toEqual([replacement, SOURCE.argv[1]])
+        expect(self.script("a/b", "/dev.ts")).toEqual([replacement, "/dev.ts"])
+        for (const prefix of ["/usr/local", "/home/linuxbrew/.linuxbrew"]) {
+          env.PATH = `${prefix}/bin`
+          const target = `${prefix}/Cellar/bun/1.5.0/bin/bun`
+          resolve.mockReturnValueOnce(target)
+          expect(self.agent()[0]).toBe(target)
+        }
+        const home = userInfo().homedir
+        for (const dir of ["/usr/bin", "/bin", `${home}/.bun/bin`, `${home}/.local/bin`]) {
+          env.PATH = dir
+          resolve.mockReturnValueOnce(`${dir}/bun`)
+          expect(self.agent()[0]).toBe(`${dir}/bun`)
+        }
+      } finally {
+        stat.mockRestore()
+        access.mockRestore()
+        resolve.mockRestore()
+      }
+    } finally {
+      process.execPath = original
+    }
   })
 })
 
