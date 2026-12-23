@@ -14,7 +14,10 @@
 import { describe, expect, it } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
-import type { RetryClock } from "../llm/transport/retry-policy.ts"
+import {
+  MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
+  type RetryClock,
+} from "../llm/transport/retry-policy.ts"
 import type { StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 
 import { AgentCore, type TurnResult } from "./agent-core.ts"
@@ -357,5 +360,44 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     // Row 1: `error` "aborted", then `run_finished` (spec v2 2.1 row 1).
     expect(events.at(-2)).toEqual({ type: "error", message: "aborted" })
     expect(events.at(-1)).toEqual({ type: "run_finished", outcome: "aborted" })
+  })
+
+  it("stops an unknown provider code at the limit and names the code (todo 004)", async () => {
+    // A provider error that came after the provider ran, with a code core does
+    // not know (content_policy_violation in a 200 stream). Each try costs
+    // money: the loop stops at the limit instead of sending the request forever.
+    const clock = fakeClock()
+    const sendFn = flaky(100, () =>
+      Object.assign(new Error("Delta proxy stream error content_policy_violation"), {
+        errorClass: "transient",
+        streamErrorType: "stream_closed_without_terminal",
+        unknownProviderCode: "content_policy_violation",
+        attemptProgress: { sawReasoning: true, sawText: false, completedToolCalls: 0 },
+        code: "content_policy_violation",
+      }),
+    )
+    const { agent, events } = core(sendFn, clock)
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("waiting")
+    // 1 first attempt + 3 retries, then stop.
+    expect(sendFn.calls()).toBe(MAX_UNKNOWN_PROVIDER_CODE_RETRIES + 1)
+    const errorEvent = events.find((e) => e.type === "error")
+    expect(errorEvent?.message).toContain("content_policy_violation")
+    expect(errorEvent?.code).toBe("content_policy_violation")
+  })
+
+  it("keeps the unlimited retry for a known transient fault (todo 004)", async () => {
+    // The same shape, but a known transient tag: 50 failures still retry.
+    const clock = fakeClock()
+    const sendFn = flaky(50, () =>
+      Object.assign(new Error("overloaded"), {
+        errorClass: "transient",
+        streamErrorType: "overloaded_error",
+      }),
+    )
+    const { agent } = core(sendFn, clock)
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    expect(sendFn.calls()).toBe(51)
   })
 })

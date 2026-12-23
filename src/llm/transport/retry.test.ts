@@ -20,7 +20,11 @@ import {
 } from "../../bus/diagnostic-bus.ts"
 
 import { withRetry } from "./retry.ts"
+import { MAX_UNKNOWN_PROVIDER_CODE_RETRIES, type RetryClock } from "./retry-policy.ts"
 import type { StreamedResponse } from "./types.ts"
+
+/** A clock that records every sleep and never waits. */
+const INSTANT_CLOCK: RetryClock = { now: () => 0, sleep: async () => {} }
 
 function resp(text: string): StreamedResponse {
   return { blocks: [{ type: "text", text }], text, stopReason: "end_turn" }
@@ -644,5 +648,70 @@ describe("withRetry", () => {
     const retry = events.find((e) => e.source === "api.retry")
     expect(retry?.structuredData?.curve).toBe("fast")
     expect(retry?.structuredData?.phase).toBe("mid-stream")
+  })
+
+  it("stops an unknown provider code at the limit, with a message that names the code (todo 004)", async () => {
+    // A provider error after the provider ran, with a code core does not know
+    // (for example content_policy_violation in a 200 stream). Each repeat can
+    // be a billed call: the loop must stop, not send the same body forever.
+    const { events, dispose } = collectDiag()
+    let calls = 0
+    let caught: (Error & { code?: string }) | undefined
+    try {
+      await drain(
+        withRetry(
+          async function* () {
+            calls++
+            throw Object.assign(new Error("Delta proxy stream error content_policy_violation"), {
+              errorClass: "transient",
+              streamErrorType: "stream_closed_without_terminal",
+              unknownProviderCode: "content_policy_violation",
+              attemptProgress: { sawReasoning: true, sawText: false, completedToolCalls: 0 },
+            })
+            // biome-ignore lint/correctness/useYield: throw-only attempt
+            // oxlint-disable-next-line no-unreachable -- yield satisfies the generator type
+            yield ""
+          },
+          { clock: INSTANT_CLOCK },
+        ),
+      )
+    } catch (e) {
+      caught = e as Error & { code?: string }
+    } finally {
+      dispose()
+    }
+    // 1 first attempt + MAX_UNKNOWN_PROVIDER_CODE_RETRIES retries, then stop.
+    expect(calls).toBe(MAX_UNKNOWN_PROVIDER_CODE_RETRIES + 1)
+    expect(caught?.message).toContain("content_policy_violation")
+    expect(caught?.message).toContain(`after ${MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries`)
+    expect(caught?.code).toBe("content_policy_violation")
+    expect(events.some((e) => e.source === "api.retry-unknown-code-stop")).toBe(true)
+  })
+
+  it("keeps the unlimited retry for a known transient fault (todo 004)", async () => {
+    // Same shape, but the tag is a known transient: 40 failures still retry
+    // and the 41st attempt succeeds. No limit applies.
+    const origRandom = Math.random
+    Math.random = () => 0
+    let calls = 0
+    try {
+      const { result } = await drain(
+        withRetry(async function* () {
+          calls++
+          if (calls <= 40) {
+            throw Object.assign(new Error("overloaded"), {
+              errorClass: "transient",
+              streamErrorType: "overloaded_error",
+            })
+          }
+          yield "ok"
+          return resp("ok")
+        }),
+      )
+      expect(result.text).toBe("ok")
+    } finally {
+      Math.random = origRandom
+    }
+    expect(calls).toBe(41)
   })
 })

@@ -915,7 +915,13 @@ export class AgentCore {
       const start = clock.now()
       let lastCause = "unknown"
       let retries = 0
-      const errorState = { streaks, recoveriesTried, runawayRetries: 0, schemaRetries: 0 }
+      const errorState = {
+        streaks,
+        recoveriesTried,
+        runawayRetries: 0,
+        schemaRetries: 0,
+        unknownCodeRetries: 0,
+      }
       let response: StreamedResponse | undefined
       for (let attempt = 1; response === undefined; attempt++) {
         // A target change: no request is in flight here, so discard the old
@@ -946,6 +952,7 @@ export class AgentCore {
           attempt = 0
           recoveriesTried.length = 0
           errorState.schemaRetries = 0
+          errorState.unknownCodeRetries = 0
           continue
         }
         // D4: a runaway retry adds a turn note. No note text: no identical resend.
@@ -980,6 +987,7 @@ export class AgentCore {
           attempt = 0
           recoveriesTried.length = 0
           errorState.schemaRetries = 0
+          errorState.unknownCodeRetries = 0
         } finally {
           wait.done()
         }

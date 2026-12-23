@@ -40,6 +40,8 @@ export interface AttemptErrorState extends RoundStopState {
   runawayRetries: number
   /** `schema_enforcement_failed` retries sent in this round. The decision counts it up. */
   schemaRetries: number
+  /** Unknown provider code retries sent in this round (todo 004). The decision counts it up. */
+  unknownCodeRetries: number
 }
 
 /**
@@ -88,6 +90,7 @@ export interface HistoryHost {
  *   note), so `--resume` folds it into the same user message.
  * @param state - The round state. A noted retry adds 1 to `runawayRetries`.
  *   A retry of a `schema_enforcement_failed` response adds 1 to `schemaRetries`.
+ *   A retry of an unknown provider code adds 1 to `unknownCodeRetries`.
  * @param error - The classified error of the attempt.
  * @returns The stop decision: a stop, a retry or a recovery.
  * @throws Error when the stop table has no error row for the decision.
@@ -102,6 +105,12 @@ export function decideAttemptError(
     throw new Error(`no row ${d.row} for errors`)
   }
   if (d.kind !== "retry") return d
+  // An unknown provider code has no turn note: the same request goes again
+  // until the stop table stops it (todo 004).
+  if (error.unknownProviderCode !== undefined) {
+    state.unknownCodeRetries++
+    return d
+  }
   if (error.cause === SCHEMA_ENFORCEMENT_FAILED_TAG) {
     state.schemaRetries++
     return d

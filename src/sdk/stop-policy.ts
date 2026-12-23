@@ -33,6 +33,13 @@
  * stop `waiting`. The prompt and the schema can disagree, so the same request
  * must not go again with no limit.
  *
+ * A third check runs before row 9 (todo 004): a transient error that carries
+ * `unknownProviderCode` (a provider code core does not know as a transient
+ * fault, after the provider ran) after
+ * {@link MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries in the round gives row 11,
+ * stop `waiting`. Each repeat of such an error can be a billed provider call.
+ * A known transient fault has no `unknownProviderCode` and stays unlimited.
+ *
  * No other row counts rounds or retries: there is no round cap and no retry cap.
  * The two streak guards (rows 4 and 6, decision D20) end a turn, not the
  * run. They stop a model that loops on degenerate output, which retrying
@@ -51,6 +58,7 @@
 
 import {
   type ClassifiedError,
+  MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
   type RecoveryAction,
   SCHEMA_ENFORCEMENT_FAILED_TAG,
   TERMINAL_LESS_TAG,
@@ -83,6 +91,11 @@ export interface LoopState {
   runawayRetries?: number
   /** `schema_enforcement_failed` retries already sent in this round. Absent: 0. */
   schemaRetries?: number
+  /**
+   * Retries of an unknown provider code already sent in this round (todo 004).
+   * Absent: 0.
+   */
+  unknownCodeRetries?: number
 }
 
 /** D4: retries of a runaway tool argument in one round. One more stops `waiting`. */
@@ -155,6 +168,14 @@ export function decideNext(state: LoopState, result: AttemptResult): StopDecisio
           if (
             error.cause === SCHEMA_ENFORCEMENT_FAILED_TAG &&
             (state.schemaRetries ?? 0) >= MAX_SCHEMA_ENFORCEMENT_RETRIES
+          ) {
+            return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
+          }
+          // Before row 9 (todo 004): an unknown provider code that came after
+          // the provider ran retries a fixed number of times, then stops.
+          if (
+            error.unknownProviderCode !== undefined &&
+            (state.unknownCodeRetries ?? 0) >= MAX_UNKNOWN_PROVIDER_CODE_RETRIES
           ) {
             return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
           }

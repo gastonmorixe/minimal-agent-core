@@ -9,7 +9,10 @@
  *   wins when present. Otherwise the wait is exponential backoff with full
  *   jitter, capped by a ceiling (default 60 s).
  *
- * There is no attempt limit. The attempt number only grows the backoff.
+ * There is no attempt limit. The attempt number only grows the backoff. One
+ * exception (todo 004): a transient error that carries `unknownProviderCode`
+ * (a provider code core does not know as a transient fault, after the
+ * provider ran) is limited by {@link MAX_UNKNOWN_PROVIDER_CODE_RETRIES}.
  * The agent loop (`AgentCore.run`) and the side-call retry (`withRetry`) both
  * use this module, so the two pick the same delays for the same error.
  *
@@ -49,6 +52,30 @@ export const TERMINAL_LESS_TAG = "stream_closed_without_terminal"
  * retry is a new request.
  */
 export { TOOL_ARGS_RUNAWAY_TAG }
+
+/**
+ * Retries of a transient error that carries an unknown provider code and
+ * came after the provider ran (todo 004). One more stops the loop `waiting`,
+ * or throws in `withRetry`. Every error without `unknownProviderCode` (a
+ * timeout, a 5xx, a rate limit, a dropped connection) stays unlimited.
+ */
+export const MAX_UNKNOWN_PROVIDER_CODE_RETRIES = 3
+
+/** The stop message for an unknown provider code. It names the code. */
+export function unknownProviderCodeStopMessage(code: string): string {
+  return `Stopped after ${MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries: the provider error code "${code}" is not a known transient fault.`
+}
+
+/**
+ * The error `withRetry` throws when an unknown provider code hits its limit.
+ * `code` is the provider code; the cause is the last attempt's error.
+ */
+export function unknownProviderCodeStopError(
+  code: string,
+  cause: unknown,
+): Error & { code: string } {
+  return Object.assign(new Error(unknownProviderCodeStopMessage(code), { cause }), { code })
+}
 
 /**
  * Tag of a response that ended with `stop_reason: "schema_enforcement_failed"`
@@ -134,6 +161,12 @@ export interface ClassifiedError {
   stallPhase?: "pre-stream" | "mid-stream"
   /** What the failed attempt produced, for the terminal-less curve. */
   progress?: AttemptProgress
+  /**
+   * The provider error code when the adapter marked it as one core does not
+   * know as a transient fault (`unknownProviderCode` on the error). Set only
+   * for an error that came after the provider ran. Absent: unlimited retry.
+   */
+  unknownProviderCode?: string
   /** The original thrown value. */
   error: unknown
 }
@@ -273,6 +306,9 @@ function classifyStamped(err: unknown): ClassifiedError | undefined {
   const stallPhase = readStallPhase(tagged)
   const retryAfterMs = finiteNumber(e.retryAfterMs)
   const resetAt = finiteNumber(e.resetAt)
+  const rawCode = (tagged as { unknownProviderCode?: unknown }).unknownProviderCode
+  const unknownProviderCode =
+    typeof rawCode === "string" && rawCode.length > 0 ? rawCode : undefined
   const make = (errorClass: ErrorClass, recovery?: RecoveryAction): ClassifiedError => ({
     errorClass,
     cause: tag ?? errorClass,
@@ -281,6 +317,11 @@ function classifyStamped(err: unknown): ClassifiedError | undefined {
     ...(resetAt !== undefined ? { resetAt } : {}),
     ...(stallPhase ? { stallPhase } : {}),
     ...(progress ? { progress } : {}),
+    // Only a transient error has a limit (todo 004): a permanent or
+    // recoverable error already has its own path.
+    ...(unknownProviderCode !== undefined && errorClass === "transient"
+      ? { unknownProviderCode }
+      : {}),
     error: err,
   })
 

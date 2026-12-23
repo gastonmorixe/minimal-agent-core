@@ -675,6 +675,10 @@ describe("SDK port boundaries scanner", () => {
     // +1 (Astra Task, max-lines): the run-start tool step moved to
     // agent-core-runaway.ts, which type-imports ./ports for the
     // `SessionPersistence` of its history host. agent-core.ts has the same edge.
-    expect(typeOnlySdkImportCount(result)).toBe(174)
+    // 174 -> 173 (todo 004): sdk/turn-settle.ts now also imports the value
+    // `unknownProviderCodeStopMessage` from llm/transport/retry-policy.ts, so
+    // that edge is no longer type-only. No forbidden boundary is crossed
+    // (llm/transport is already an allowed SDK edge).
+    expect(typeOnlySdkImportCount(result)).toBe(173)
   })
 })

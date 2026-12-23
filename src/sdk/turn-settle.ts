@@ -8,7 +8,10 @@
  */
 
 import { fatalErrorFields } from "../llm/error-hint.ts"
-import type { ClassifiedError } from "../llm/transport/retry-policy.ts"
+import {
+  type ClassifiedError,
+  unknownProviderCodeStopMessage,
+} from "../llm/transport/retry-policy.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
 
 import type { AgentEvent } from "./events.ts"
@@ -38,7 +41,18 @@ export function settleTurn(
   if (pausedOn) {
     // Row 11: pause, do not end the session. The host fixes the cause and
     // starts the next run on the same history.
-    const fields = fatalErrorFields(pausedOn.error) ?? { message: String(pausedOn.error) }
+    const base = fatalErrorFields(pausedOn.error) ?? { message: String(pausedOn.error) }
+    // todo 004: an unknown provider code stopped the retry loop. The message
+    // names the code and says why the loop stopped.
+    const unknownCode = pausedOn.unknownProviderCode
+    const fields =
+      unknownCode !== undefined
+        ? {
+            ...base,
+            message: unknownProviderCodeStopMessage(unknownCode),
+            code: base.code ?? unknownCode,
+          }
+        : base
     emit({ type: "error", ...fields, recoverable: false })
     emit({ type: "status", phase: "waiting_for_host", cause: pausedOn.cause })
     outcome = "waiting"

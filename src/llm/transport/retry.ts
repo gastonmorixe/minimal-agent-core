@@ -63,11 +63,14 @@ import { CoreError } from "../../errors/core-error.ts"
 import {
   type ClassifiedError,
   classifyError,
+  MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
   type RetryCurve,
   type RetryPolicyOptions,
   retryDelayMs,
   SYSTEM_CLOCK,
   TERMINAL_LESS_TAG,
+  unknownProviderCodeStopError,
+  unknownProviderCodeStopMessage,
 } from "./retry-policy.ts"
 import { sleepWithHeartbeat } from "./status-heartbeat.ts"
 import type { StreamedResponse } from "./types.ts"
@@ -248,6 +251,9 @@ export async function* withRetry(
   const clock = opts.clock ?? SYSTEM_CLOCK
   const startedAt = clock.now()
   let lastCause = "unknown"
+  // todo 004: failures with an unknown provider code in this send. Every
+  // known transient fault ignores this count and stays unlimited.
+  let unknownCodeFailures = 0
 
   for (let attempt = 1; ; attempt++) {
     try {
@@ -284,6 +290,24 @@ export async function* withRetry(
         throw err
       }
       lastCause = c.cause
+      // todo 004: a transient error with an unknown provider code (the
+      // provider already ran) retries a fixed number of times, then throws.
+      if (c.unknownProviderCode !== undefined) {
+        unknownCodeFailures++
+        if (unknownCodeFailures > MAX_UNKNOWN_PROVIDER_CODE_RETRIES) {
+          diagnostics.warn(
+            "api.retry-unknown-code-stop",
+            unknownProviderCodeStopMessage(c.unknownProviderCode),
+            {
+              "error-type": c.cause,
+              "provider-code": c.unknownProviderCode,
+              retries: unknownCodeFailures,
+              "elapsed-ms": clock.now() - startedAt,
+            },
+          )
+          throw unknownProviderCodeStopError(c.unknownProviderCode, err)
+        }
+      }
       const { delayMs, curve } = retryDelayMs(c, attempt, opts)
       try {
         await waitBeforeRetry({

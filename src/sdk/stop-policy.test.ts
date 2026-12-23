@@ -7,7 +7,10 @@
 
 import { describe, expect, it } from "bun:test"
 
-import type { ClassifiedError } from "../llm/transport/retry-policy.ts"
+import {
+  type ClassifiedError,
+  MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
+} from "../llm/transport/retry-policy.ts"
 
 import {
   type AttemptResult,
@@ -213,5 +216,37 @@ describe("decideNext: schema_enforcement_failed (bounded retry)", () => {
   it("the schema count does not stop other transient errors", () => {
     const other = error({ errorClass: "transient", cause: "overloaded_error" })
     expect(decideNext({ ...fresh, schemaRetries: 5 }, other).kind).toBe("retry")
+  })
+})
+
+describe("decideNext: unknown provider code (todo 004, bounded retry)", () => {
+  const unknown = error({
+    errorClass: "transient",
+    cause: "stream_closed_without_terminal",
+    unknownProviderCode: "content_policy_violation",
+  })
+
+  it("the bound is 3 retries in a round", () => {
+    expect(MAX_UNKNOWN_PROVIDER_CODE_RETRIES).toBe(3)
+  })
+
+  it("the first three failures retry (rows 8 and 9)", () => {
+    for (const unknownCodeRetries of [0, 1, 2]) {
+      const d = decideNext({ ...fresh, unknownCodeRetries }, unknown)
+      expect(d.kind).toBe("retry")
+    }
+  })
+
+  it("the fourth failure in the round stops `waiting` (row 11)", () => {
+    const d = decideNext({ ...fresh, unknownCodeRetries: 3 }, unknown)
+    expect(d.row).toBe(11)
+    expect(d).toMatchObject({ kind: "stop", outcome: "waiting" })
+  })
+
+  it("the count does not stop a known transient error (overloaded, stream_idle)", () => {
+    for (const cause of ["overloaded_error", "stream_idle", "rate_limit_error"]) {
+      const known = error({ errorClass: "transient", cause })
+      expect(decideNext({ ...fresh, unknownCodeRetries: 100 }, known).kind).toBe("retry")
+    }
   })
 })
