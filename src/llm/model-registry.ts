@@ -191,10 +191,11 @@ export function registerModel(input: ModelEntry): void {
 export function findModel(idOrAlias: string): ModelEntry | undefined {
   const direct = models.get(idOrAlias)
   if (direct) return direct
-  const aliasTargets = aliases.get(idOrAlias)
-  const aliasedTo = aliasTargets && [...aliasTargets.values()][0]
-  if (aliasedTo) return models.get(aliasedTo)
-  return undefined
+  // Keep the first alias owner's entry even if another provider shares its id.
+  const target = aliases.get(idOrAlias)?.entries().next().value
+  if (!target) return undefined
+  const [providerId, modelId] = target
+  return modelsByProvider.get(modelId)?.get(providerId)
 }
 
 /**
