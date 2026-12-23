@@ -23,6 +23,7 @@ function entry(
   id: string,
   explicitCache: boolean,
   priorThinking?: "keep-all" | "last-turn-only",
+  thinkingHistoryKeep?: boolean,
 ): ModelEntry {
   const base = defaultCapabilities()
   return {
@@ -34,6 +35,7 @@ function entry(
       ...base,
       caching: { ...base.caching, explicit: explicitCache },
       ...(priorThinking ? { priorThinking } : {}),
+      ...(thinkingHistoryKeep !== undefined ? { thinkingHistoryKeep } : {}),
     },
     pricing: { inputUSD: 0, outputUSD: 0, cacheWriteUSD: 0, cacheReadUSD: 0 },
   } as ModelEntry
@@ -122,15 +124,19 @@ const hasThinking = (m: Message) =>
 describe("cache send policy (F2 gate)", () => {
   afterEach(() => clearModelRegistry())
 
-  it("keeps only for a keep-all model on an explicit-cache wire with the flag on", () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
-    registerModel(entry("last-msg", true, "last-turn-only"))
-    registerModel(entry("nodata-msg", true))
-    registerModel(entry("keep-chat", false, "keep-all"))
+  it("keeps only for a cleared keep-all model on an explicit-cache wire with the flag on", () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+    registerModel(entry("keep-false-msg", true, "keep-all", false))
+    registerModel(entry("keep-omitted-msg", true, "keep-all"))
+    registerModel(entry("last-msg", true, "last-turn-only", true))
+    registerModel(entry("nodata-msg", true, undefined, true))
+    registerModel(entry("keep-chat", false, "keep-all", true))
     const keep = createCacheSendState({ thinkingHistory: "keep" })
     const strip = createCacheSendState({})
     expect(keepsThinkingHistory(keep, "keep-msg", "test-provider")).toBe(true)
     expect(keepsThinkingHistory(strip, "keep-msg", "test-provider")).toBe(false)
+    expect(keepsThinkingHistory(keep, "keep-false-msg", "test-provider")).toBe(false)
+    expect(keepsThinkingHistory(keep, "keep-omitted-msg", "test-provider")).toBe(false)
     expect(keepsThinkingHistory(keep, "last-msg", "test-provider")).toBe(false)
     expect(keepsThinkingHistory(keep, "nodata-msg", "test-provider")).toBe(false)
     expect(keepsThinkingHistory(keep, "keep-chat", "test-provider")).toBe(false)
@@ -139,7 +145,7 @@ describe("cache send policy (F2 gate)", () => {
   })
 
   it("requires a providerId: no cross-provider model lookup (L4)", () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const keep = createCacheSendState({ thinkingHistory: "keep" })
     expect(keepsThinkingHistory(keep, "keep-msg", undefined)).toBe(false)
     expect(keepsThinkingHistory(keep, "keep-msg", "")).toBe(false)
@@ -174,7 +180,7 @@ describe("sendAttemptInto with the cache flags", () => {
   afterEach(() => clearModelRegistry())
 
   it("default (no flags): strip plus the anchor marker (the anchor is ON by default)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([])
     const { seen: seen2, sendFn: sendFn2 } = fakeSend([])
     await drain(sendAttemptInto(deps("keep-msg", undefined, sendFn, []), { sendOpts: {} }, 1))
@@ -189,7 +195,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("cacheAnchor: false: the request messages are byte-identical to the legacy build", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([])
     const state = createCacheSendState({ cacheAnchor: false })
     expect(state.anchor).toBe(false)
@@ -205,8 +211,8 @@ describe("sendAttemptInto with the cache flags", () => {
     expect(createCacheSendState({ cacheAnchor: false }).anchor).toBe(false)
   })
 
-  it("keep mode on a keep-all model sends the older thinking", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+  it("keep mode on a cleared keep-all model sends the older thinking", async () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([])
     const state = createCacheSendState({ thinkingHistory: "keep", cacheAnchor: true })
     await drain(sendAttemptInto(deps("keep-msg", state, sendFn, []), { sendOpts: {} }, 1))
@@ -215,8 +221,20 @@ describe("sendAttemptInto with the cache flags", () => {
     expect(anchor.cache_control).toEqual({ type: "ephemeral", ttl: "5m" })
   })
 
+  it("keep mode on a keep-all model without thinkingHistoryKeep forces strip", async () => {
+    registerModel(entry("keep-false", true, "keep-all", false))
+    registerModel(entry("keep-omitted", true, "keep-all"))
+    const state = createCacheSendState({ thinkingHistory: "keep" })
+    const { seen: seenFalse, sendFn: sendFalse } = fakeSend([])
+    await drain(sendAttemptInto(deps("keep-false", state, sendFalse, []), { sendOpts: {} }, 1))
+    expect(hasThinking(seenFalse[0].messages[1])).toBe(false)
+    const { seen: seenOmitted, sendFn: sendOmitted } = fakeSend([])
+    await drain(sendAttemptInto(deps("keep-omitted", state, sendOmitted, []), { sendOpts: {} }, 1))
+    expect(hasThinking(seenOmitted[0].messages[1])).toBe(false)
+  })
+
   it("keep mode on a last-turn-only model keeps today's strip", async () => {
-    registerModel(entry("last-msg", true, "last-turn-only"))
+    registerModel(entry("last-msg", true, "last-turn-only", true))
     const { seen, sendFn } = fakeSend([])
     const state = createCacheSendState({ thinkingHistory: "keep" })
     await drain(sendAttemptInto(deps("last-msg", state, sendFn, []), { sendOpts: {} }, 1))
@@ -224,7 +242,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: a thinking 400 retries the same turn once stripped, latches strip, warns once", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const warns: string[] = []
     const { seen, sendFn } = fakeSend([new Error(THINKING_400)])
     const state = createCacheSendState({ thinkingHistory: "keep" })
@@ -247,7 +265,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: the retry sends the same messages (same length, same tool_result) (L7)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([new Error(THINKING_400)])
     const state = createCacheSendState({ thinkingHistory: "keep" })
     await drain(sendAttemptInto(deps("keep-msg", state, sendFn, []), { sendOpts: {} }, 1))
@@ -271,7 +289,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: a 400 with 'signature' that is not about thinking is not retried (L1)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const err = Object.assign(new Error("Provider API 400: invalid request signature"), {
       status: 400,
     })
@@ -286,7 +304,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: the warn cuts a long server error text to about 300 chars (L2)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const warns: string[] = []
     const long = `${THINKING_400} ${"x".repeat(5000)}`
     const { sendFn } = fakeSend([new Error(long)])
@@ -299,7 +317,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: a mid-stream error after yielded output is not retried (L7)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const seen: SendOptions[] = []
     const sendFn = async function* (opts: SendOptions): AsyncGenerator<string, StreamedResponse> {
       seen.push(opts)
@@ -316,7 +334,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: an unrelated 400 is not retried", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([new Error("Provider API 400: prompt is too long")])
     const state = createCacheSendState({ thinkingHistory: "keep" })
     const result = (await drain(
@@ -328,7 +346,7 @@ describe("sendAttemptInto with the cache flags", () => {
   })
 
   it("F2b: strip mode never retries a thinking 400 (today's behavior)", async () => {
-    registerModel(entry("keep-msg", true, "keep-all"))
+    registerModel(entry("keep-msg", true, "keep-all", true))
     const { seen, sendFn } = fakeSend([new Error(THINKING_400)])
     const result = (await drain(
       sendAttemptInto(deps("keep-msg", createCacheSendState({}), sendFn, []), { sendOpts: {} }, 1),

@@ -229,6 +229,14 @@ export interface Capabilities {
    * Absent: treated as `"last-turn-only"` (the client strips, today's rule).
    */
   priorThinking?: "keep-all" | "last-turn-only"
+
+  /**
+   * Explicit opt-in gate for `--thinking-history keep` (retaining prior
+   * assistant thinking blocks across turns). When `true`, the model is
+   * explicitly cleared to send earlier thinking blocks when the caller selects
+   * `"keep"`. When absent or `false`, the send policy forces `"strip"`.
+   */
+  thinkingHistoryKeep?: boolean
 }
 
 // ---------------------------------------------------------------------------

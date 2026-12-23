@@ -5,13 +5,12 @@
  * - F1 `cacheAnchor`: pass `anchor: true` to the rolling-breakpoint helper.
  *   Default ON: only an explicit `false` turns it off.
  * - F2 `thinkingHistory: "keep"`: do not strip older thinking, but ONLY when
- *   the model's capability data says it keeps all prior thinking
- *   (`capabilities.priorThinking === "keep-all"`) AND its wire takes explicit
- *   per-block cache markers (`capabilities.caching.explicit`). Core stays
- *   provider-neutral: the wire gate is data. Only the first-party Anthropic
- *   Messages provider plugin sets `priorThinking: "keep-all"`, so every other
- *   model (OpenAI shape, Ollama, Cursor, opencode, older Claude) keeps
- *   today's strip, whatever the flag.
+ *   the model's capability data explicitly clears it
+ *   (`capabilities.thinkingHistoryKeep === true`), says it keeps all prior
+ *   thinking (`capabilities.priorThinking === "keep-all"`), AND its wire takes
+ *   explicit per-block cache markers (`capabilities.caching.explicit`). Core
+ *   stays provider-neutral: the gate is data. Any model without those three
+ *   capability flags keeps today's strip, whatever the flag.
  * - F2b: a 400 that rejects the kept thinking ("cannot be modified", or an
  *   invalid thinking `signature`) latches strip mode for the rest of the
  *   session. The send step then resends the same turn once with the strip.
@@ -50,8 +49,10 @@ export function createCacheSendState(config: {
 
 /**
  * True when this send may keep the thinking of older turns: the flag is
- * `"keep"`, no F2b latch, and the model is a keep-all model on a wire with
- * explicit cache markers.
+ * `"keep"`, no F2b latch, and the model is explicitly cleared
+ * (`thinkingHistoryKeep === true`), keeps all prior thinking
+ * (`priorThinking === "keep-all"`), and uses a wire with explicit cache
+ * markers (`caching.explicit === true`).
  */
 export function keepsThinkingHistory(
   state: CacheSendState | undefined,
@@ -63,6 +64,7 @@ export function keepsThinkingHistory(
   if (providerId === undefined || providerId === "") return false
   const entry = lookupModelEntry(model, providerId)
   if (!entry || entry.capabilities.caching.explicit !== true) return false
+  if (entry.capabilities.thinkingHistoryKeep !== true) return false
   return entry.capabilities.priorThinking === "keep-all"
 }
 
