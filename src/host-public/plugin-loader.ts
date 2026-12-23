@@ -27,6 +27,7 @@ export {
   type ProjectTrustOptions,
   type ProjectTrustResult,
   projectTrustPath,
+  projectTrustValue,
   TRUST_PROJECT_PLUGINS_ENV,
 } from "../plugins/loader/project-trust.ts"
 export type {

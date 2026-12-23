@@ -15,7 +15,8 @@
  * approved".
  *
  * Limit: the hash does not cover a file outside the root that a plugin
- * imports.
+ * imports, for example a package in the `node_modules` of the project. A
+ * manifest path that leaves the root is refused.
  *
  * @module plugins/loader/project-trust
  */
@@ -34,12 +35,18 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
+
+import { embeddedPluginPackages } from "../source.ts"
 
 import { discoverPackageDirs } from "./helpers.ts"
 import type { PluginRoots } from "./roots.ts"
 
-/** The env value that trusts all project plugins for one run (`1`). */
+/**
+ * The env value that trusts project plugins for one run. A real path (see
+ * {@link projectTrustValue}) trusts that one root. `1` trusts each root, also
+ * in a different project that a child process starts in.
+ */
 export const TRUST_PROJECT_PLUGINS_ENV = "MINIMAL_AGENT_TRUST_PROJECT_PLUGINS"
 
 /** Above one of these limits a root cannot be approved. */
@@ -47,7 +54,7 @@ const MAX_FILES = 20_000
 const MAX_BYTES = 256 * 1024 * 1024
 
 /** Why a project root is not loaded. */
-export type ProjectPluginsBlockReason = "new" | "changed" | "unreadable"
+export type ProjectPluginsBlockReason = "new" | "changed" | "unreadable" | "outside"
 
 /** A project root that holds plugins and is not approved. */
 export interface BlockedProjectPlugins {
@@ -57,9 +64,12 @@ export interface BlockedProjectPlugins {
   readonly ids: readonly string[]
   /** The ids in `ids` that replace a plugin of a user or embedded root. */
   readonly replaces: readonly string[]
-  /** The cause. `unreadable` cannot be approved. */
+  /**
+   * The cause. `unreadable`, and `outside` (a manifest path leaves the root),
+   * cannot be approved.
+   */
   readonly reason: ProjectPluginsBlockReason
-  /** The hash that an approval records. Absent for `unreadable`. */
+  /** The hash that an approval records. Absent when the root cannot be approved. */
   readonly hash?: string
 }
 
@@ -67,8 +77,8 @@ export interface BlockedProjectPlugins {
 export interface ProjectTrustOptions {
   /** The agent home. With no home there is no approval. */
   readonly agentHome: string | undefined
-  /** Trust all project plugins for this run (flag or env value). */
-  readonly trustAll?: boolean
+  /** The value of {@link TRUST_PROJECT_PLUGINS_ENV} for this run. */
+  readonly trust?: string | undefined
 }
 
 /** Result of {@link gateProjectPlugins}. */
@@ -82,6 +92,15 @@ export interface ProjectTrustResult {
 interface TrustFile {
   readonly version: 1
   readonly projects: Record<string, { readonly hash: string; readonly approvedAt: string }>
+}
+
+/** The {@link TRUST_PROJECT_PLUGINS_ENV} value that trusts only `root`. */
+export function projectTrustValue(root: string): string {
+  try {
+    return realpathSync(root)
+  } catch {
+    return resolve(root)
+  }
 }
 
 /** Path of the approval file below an agent home. */
@@ -144,7 +163,8 @@ export function hashProjectPlugins(root: string): string {
         record(hash, "file", relPath, content.length)
         hash.update(content)
       } else {
-        record(hash, "other", relPath)
+        // A FIFO, a socket or a device has no content that a hash can cover.
+        throw new Error(`not a regular file: ${relPath}`)
       }
     }
   }
@@ -166,9 +186,47 @@ function packageIds(root: string): string[] {
   })
 }
 
-/** The ids of all packages in the user and embedded roots. */
+/** Manifest keys that hold the path of a file that the loader reads or runs. */
+const PATH_KEYS = new Set(["path", "entry", "prompt"])
+
+/** All file paths in a manifest value. Of a `command`, only the executable. */
+function manifestPaths(value: unknown, key = "", parent = ""): string[] {
+  if (typeof value === "string") return PATH_KEYS.has(key) || parent === "scripts" ? [value] : []
+  if (key === "command" && Array.isArray(value)) {
+    return typeof value[0] === "string" ? [value[0]] : []
+  }
+  if (Array.isArray(value)) return value.flatMap((v) => manifestPaths(v))
+  if (value === null || typeof value !== "object") return []
+  return Object.entries(value).flatMap(([k, v]) => manifestPaths(v, k, key))
+}
+
+/** True when a manifest path of a package leaves `root`, so no hash covers it. */
+function leavesRoot(root: string): boolean {
+  const base = resolve(root) + sep
+  return discoverPackageDirs(root, "").some((dir) => {
+    let manifest: unknown
+    try {
+      manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"))
+    } catch {
+      // The loader also refuses a bad manifest.
+      return false
+    }
+    return manifestPaths(manifest).some((path) => !resolve(dir, path).startsWith(base))
+  })
+}
+
+/** The ids of all packages in the user, embedded and built-in tiers. */
 function otherIds(roots: PluginRoots): Set<string> {
   const ids = new Set<string>()
+  // A compiled host has its plugins in a table, not on disk.
+  for (const pkg of embeddedPluginPackages()) {
+    try {
+      const { id } = JSON.parse(pkg.readText("manifest.json") ?? "{}") as { id?: unknown }
+      if (typeof id === "string") ids.add(id)
+    } catch {
+      // Only the "replaces" text needs these ids.
+    }
+  }
   for (const root of [...(roots.user ?? []), ...(roots.embedded ?? [])]) {
     try {
       for (const id of packageIds(root)) ids.add(id)
@@ -192,7 +250,7 @@ export function gateProjectPlugins(
   roots: PluginRoots,
   opts: ProjectTrustOptions,
 ): ProjectTrustResult {
-  if (opts.trustAll === true) return { roots, blocked: [] }
+  if (opts.trust === "1") return { roots, blocked: [] }
   const approved: string[] = []
   const blocked: BlockedProjectPlugins[] = []
   const trust = opts.agentHome ? readTrust(opts.agentHome) : undefined
@@ -201,6 +259,14 @@ export function gateProjectPlugins(
     try {
       ids = packageIds(root)
       if (ids.length === 0) continue
+      if (opts.trust && opts.trust === projectTrustValue(root)) {
+        approved.push(root)
+        continue
+      }
+      if (leavesRoot(root)) {
+        blocked.push({ root, ids, replaces: [], reason: "outside" })
+        continue
+      }
       const hash = hashProjectPlugins(root)
       const entry = trust?.projects[realpathSync(root)]
       if (entry?.hash === hash) {

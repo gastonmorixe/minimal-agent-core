@@ -21,11 +21,14 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { clearEmbeddedPlugins, registerEmbeddedPlugins } from "../source.ts"
+
 import {
   approveProjectPlugins,
   gateProjectPlugins,
   type ProjectTrustResult,
   projectTrustPath,
+  projectTrustValue,
 } from "./project-trust.ts"
 
 let dir: string
@@ -155,11 +158,77 @@ describe("gateProjectPlugins", () => {
     expect(gate().roots.project).toEqual([])
   })
 
-  it("trustAll keeps all roots and records nothing", () => {
+  it("the value 1 keeps all roots and records nothing", () => {
     plugin(root, "probe")
     const roots = { project: [root] }
-    expect(gateProjectPlugins(roots, { agentHome: home, trustAll: true }).roots).toEqual(roots)
+    expect(gateProjectPlugins(roots, { agentHome: home, trust: "1" }).roots).toEqual(roots)
     expect(gate().blocked).toHaveLength(1)
+  })
+
+  it("a path value trusts only that root", () => {
+    plugin(root, "probe")
+    const second = join(dir, "second")
+    plugin(second, "probe")
+    const trust = projectTrustValue(root)
+    const result = gateProjectPlugins({ project: [root, second] }, { agentHome: home, trust })
+    expect(result.roots.project).toEqual([root])
+    expect(result.blocked.map((b) => b.root)).toEqual([second])
+    for (const bad of ["", "0", "true", dir]) {
+      const none = gateProjectPlugins({ project: [root] }, { agentHome: home, trust: bad })
+      expect(none.roots.project).toEqual([])
+    }
+  })
+
+  it("names a plugin that replaces a built-in plugin of a compiled host", () => {
+    plugin(root, "fetch")
+    registerEmbeddedPlugins({
+      buildId: "test",
+      packages: {
+        "ma-fetch-plugin": { texts: { "manifest.json": '{"id":"fetch"}' }, modules: {}, files: {} },
+      },
+    })
+    try {
+      expect(gate().blocked[0]?.replaces).toEqual(["fetch"])
+    } finally {
+      clearEmbeddedPlugins()
+    }
+  })
+
+  const outside: Record<string, object> = {
+    "a handler path": { headless: { hooks: [{ handler: { path: "../../out.ts" } }] } },
+    "an entry": { promptTemplate: { entry: "./a/../../../out.ts" } },
+    "an absolute entry": { promptTemplate: { entry: "/tmp/out.ts" } },
+    "a script": { scripts: { run: "../../out.ts" } },
+    "a command": { promptFragments: [{ command: ["../../out.sh", "x"] }] },
+    "a prompt file": { prompt: "../../OUT.md" },
+  }
+  for (const [name, extra] of Object.entries(outside)) {
+    it(`refuses ${name} that leaves the root`, () => {
+      const pkg = plugin(root, "probe")
+      writeFileSync(join(pkg, "manifest.json"), JSON.stringify({ id: "probe", ...extra }))
+      const [blocked] = gate().blocked
+      expect(blocked?.reason).toBe("outside")
+      expect(blocked && approveProjectPlugins(home, blocked)).toBe(false)
+      expect(gate().roots.project).toEqual([])
+    })
+  }
+
+  it("permits a path to a different package in the same root", () => {
+    plugin(root, "lib")
+    const pkg = plugin(root, "probe")
+    const manifest = {
+      id: "probe",
+      description: "../../x",
+      ui: { setup: { path: "../lib/setup.ts" } },
+    }
+    writeFileSync(join(pkg, "manifest.json"), JSON.stringify(manifest))
+    expect(gate().blocked[0]?.reason).toBe("new")
+  })
+
+  it.skipIf(process.platform === "win32")("cannot approve a root with a FIFO", () => {
+    const pkg = plugin(root, "probe")
+    expect(Bun.spawnSync(["mkfifo", join(pkg, "pipe")]).exitCode).toBe(0)
+    expect(gate().blocked[0]?.reason).toBe("unreadable")
   })
 
   it("blocks with no agent home", () => {

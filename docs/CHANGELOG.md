@@ -488,9 +488,10 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
   project root that is not approved, and `approveProjectPlugins` records an
   approval in `<agent home>/project-plugins.json`. An approval is for one real
   path and one content hash of all files, so a change needs a new one. An
-  unreadable root cannot be approved.
-  `MINIMAL_AGENT_TRUST_PROJECT_PLUGINS=1` (`TRUST_PROJECT_PLUGINS_ENV`) is the
-  env value for one run. `PluginLoader` and `bootHost` do not call the gate:
+  unreadable root, or a manifest path that leaves the root, cannot be
+  approved. `MINIMAL_AGENT_TRUST_PROJECT_PLUGINS`
+  (`TRUST_PROJECT_PLUGINS_ENV`) trusts one root (its real path,
+  `projectTrustValue`) or all roots (`1`) for one run. `PluginLoader` and `bootHost` do not call the gate:
   each host must do it.
 - 2026-12-23: **Bun does not run project code before a `selfSpawn` child
   starts from source.** `selfSpawn().agent()` and `.script()` put the new
