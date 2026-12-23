@@ -35,13 +35,18 @@ import { NO_SIDEBAND } from "../sideband/api.ts"
 import type { SidebandReader } from "../sideband/types.ts"
 
 import {
+  isThinkingPolicyRecord,
   type MetaRecord,
   parseLines,
   type SessionRecord,
   sessionFilePath,
+  type ThinkingLadderStep,
+  type ThinkingPolicyRecord,
+  type ThinkingPolicyState,
 } from "./session-store.ts"
 import { collapseAdjacentUsers } from "./user-run-collapse.ts"
 
+export type { ThinkingLadderStep, ThinkingPolicyRecord, ThinkingPolicyState }
 export { appendUserTurn }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +167,36 @@ export function lastTargetSwitch(
 ): Extract<SessionRecord, { kind: "target_switch" }> | null {
   const found = records.findLast((r) => r.kind === "target_switch")
   return found?.kind === "target_switch" ? found : null
+}
+
+/**
+ * The newest valid `thinking_policy` record in `records`, or `undefined` when
+ * none is present. Malformed records are skipped; unknown future fields on a
+ * valid record are kept intact.
+ */
+export function lastThinkingPolicy(
+  records: readonly SessionRecord[],
+): ThinkingPolicyRecord | undefined {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i]
+    if (isThinkingPolicyRecord(r)) return r
+  }
+  return undefined
+}
+
+/**
+ * True when `records` contains at least one prior assistant turn (either an
+ * `assistant` record or an assistant message inside a `compact` checkpoint's
+ * `replacementMessages`).
+ */
+export function hasPriorAssistantMessages(records: readonly SessionRecord[]): boolean {
+  return records.some(
+    (r) =>
+      r.kind === "assistant" ||
+      (r.kind === "compact" &&
+        Array.isArray(r.replacementMessages) &&
+        r.replacementMessages.some((m) => m.role === "assistant")),
+  )
 }
 
 /**
@@ -303,6 +338,7 @@ function foldRecordsInternal(
       case "round_checkpoint":
       case "target_switch":
       case "control_action":
+      case "thinking_policy":
       case "attach":
       case "detach":
         continue

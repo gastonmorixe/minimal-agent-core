@@ -111,4 +111,10 @@ export class SessionStorePersistence implements SessionPersistence {
   ): void {
     this.store.appendControlAction(entry)
   }
+
+  appendThinkingPolicy(
+    policy: Parameters<NonNullable<SessionPersistence["appendThinkingPolicy"]>>[0],
+  ): void {
+    this.store.appendThinkingPolicy(policy)
+  }
 }

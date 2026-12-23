@@ -119,4 +119,11 @@ export class SessionPersistenceAdapter implements SessionPersistence {
   ): void {
     this.store.appendControlAction(entry)
   }
+
+  /** Append a thinking-policy record. */
+  appendThinkingPolicy(
+    policy: Parameters<NonNullable<SessionPersistence["appendThinkingPolicy"]>>[0],
+  ): void {
+    this.store.appendThinkingPolicy(policy)
+  }
 }

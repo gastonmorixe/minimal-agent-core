@@ -465,6 +465,15 @@ export type SessionStoreRecord =
     }
   | ({ kind: "control_action"; ts: string } & ControlActionEntry)
   | {
+      readonly kind: "thinking_policy"
+      readonly ts: string
+      readonly mode: "strip" | "keep"
+      readonly ladderStep: "keep" | "strip" | "strip_all"
+      readonly reason?: string
+      readonly reprobeAfterCompactions?: number
+      readonly compactionsSinceLatch?: number
+    }
+  | {
       kind: "attach"
       ts: string
       pid: number

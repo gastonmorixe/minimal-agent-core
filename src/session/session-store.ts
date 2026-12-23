@@ -55,6 +55,9 @@ import {
   computeSessionSummary,
   toIndexSummaryRecord,
 } from "./session-summary.ts"
+import { buildThinkingPolicyRecord, type ThinkingPolicyRecord } from "./thinking-policy-record.ts"
+
+export * from "./thinking-policy-record.ts"
 
 /**
  * The largest session file that `appendDetach` reads to write its index
@@ -386,6 +389,7 @@ export type SessionRecord =
   | RoundCheckpointRecord
   | TargetSwitchRecord
   | ControlActionRecord
+  | ThinkingPolicyRecord
   | AttachRecord
   | DetachRecord
 
@@ -1425,6 +1429,17 @@ export class SessionStore {
       decision: entry.decision,
       ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
     })
+  }
+
+  /**
+   * Append a thinking-policy record. Pure metadata, like a target switch:
+   * it does not mark the session as having real conversation.
+   */
+  appendThinkingPolicy(
+    policy: Omit<ThinkingPolicyRecord, "kind" | "ts"> & { ts?: string },
+    now: Date = new Date(),
+  ): void {
+    this.write(buildThinkingPolicyRecord(policy, now))
   }
 
   /**

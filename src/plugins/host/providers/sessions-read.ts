@@ -418,6 +418,7 @@ export function recordBodyParts(r: SessionRecord, sb: SidebandReader = NO_SIDEBA
     case "round_checkpoint":
     case "target_switch":
     case "control_action":
+    case "thinking_policy":
     case "attach":
     case "detach":
       return []
@@ -505,6 +506,9 @@ export function recordFacts(r: SessionRecord): RecordFacts {
       f.model = r.model
       break
     case "control_action":
+      f.reason = r.reason ?? null
+      break
+    case "thinking_policy":
       f.reason = r.reason ?? null
       break
     default:

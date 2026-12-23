@@ -258,6 +258,21 @@ export { NOOP_TOOL_ENV } from "./tool-env.ts"
 // Session persistence
 // ---------------------------------------------------------------------------
 
+/** Fallback ladder step of a session's thinking-history policy. */
+export type ThinkingLadderStep = "keep" | "strip" | "strip_all"
+
+/**
+ * Persisted thinking-history policy state for a session (without the JSONL
+ * envelope fields `kind` and `ts`).
+ */
+export interface ThinkingPolicyState {
+  readonly mode: "strip" | "keep"
+  readonly ladderStep: ThinkingLadderStep
+  readonly reason?: string
+  readonly reprobeAfterCompactions?: number
+  readonly compactionsSinceLatch?: number
+}
+
 /** Persists session records at turn boundaries. */
 export interface SessionPersistence {
   /** Append a user prompt record. Returns the generated message id. */
@@ -335,6 +350,12 @@ export interface SessionPersistence {
   appendControlAction?(
     entry: import("../../plugin-api/src/types/control-action.ts").ControlActionEntry,
   ): void
+  /**
+   * Append a thinking-policy record (optional on older adapters). Pure
+   * metadata: records the active thinking-history mode and fallback ladder
+   * step so a resumed or forked session retains the latched policy.
+   */
+  appendThinkingPolicy?(policy: ThinkingPolicyState & { ts?: string }): void
 }
 
 // ---------------------------------------------------------------------------
