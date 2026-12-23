@@ -130,7 +130,8 @@ export const CACHE_DID_SUMMARY = "cache.didSummary" as const
  *
  * - `fixable`: the miss is ours and we can fix it (old history changed, a
  *   marker did not reach the wire). After 3 misses with the same cause the
- *   strategy changes, and the change is saved. Loud notice only here.
+ *   plugin records the intended strategy and logs it. This version does not
+ *   apply or save it, and core does not read it yet. Loud notice only here.
  * - `expected`: ours but expected (model switch, compaction, new tools or
  *   system prompt, the normal thinking removal). Info line only.
  * - `external`: not ours (TTL expiry after idle, eviction, server fault).
