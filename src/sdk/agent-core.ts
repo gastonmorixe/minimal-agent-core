@@ -62,7 +62,7 @@ import {
   startRunTools,
   toolBatchGate,
 } from "./agent-core-runaway.ts"
-import { type CacheSendState, initCacheSend, syncThinkingPolicy } from "./cache-send-policy.ts"
+import * as cachePolicy from "./cache-send-policy.ts"
 import { CompactJob } from "./compact-job.ts"
 import {
   cappedNotice,
@@ -202,7 +202,7 @@ export class AgentCore {
   private readonly defaultStatusPort: StatusPort | undefined
   private readonly defaultPluginEvents: PluginEventsPort | undefined
   private cacheTtl: CacheTtl = DEFAULT_CACHE_TTL
-  private readonly cacheSend: CacheSendState
+  private readonly cacheSend: cachePolicy.CacheSendState
   private systemPromptOverrides: SystemPromptOverrides | undefined
   private readonly turnContentProviders: NonNullable<AgentCoreConfig["turnContentProviders"]>
   /** One-shot runtime marker for the next attachments-only continuation turn. */
@@ -290,10 +290,8 @@ export class AgentCore {
     this.serviceTier = config.serviceTier
     this.thinkingDisplay = config.thinkingDisplay
     this.cacheTtl = config.cacheTtl ?? DEFAULT_CACHE_TTL
-    const seeded = initCacheSend(config)
-    this.cacheSend = seeded.state
+    this.cacheSend = cachePolicy.initCacheSend(config, this.messages).state
     this.systemPromptOverrides = config.systemPromptOverrides
-    for (const m of seeded.messages) this.messages.push(m)
   }
 
   getModel(): string {
@@ -458,6 +456,7 @@ export class AgentCore {
   replaceMessages(next: Message[]): void {
     // Inline to avoid a circular import at module load; the helper is pure.
     this.liveSnapshot.clear()
+    delete this.cacheSend.keepFromAssistantIndex
     this.messages.length = 0
     for (const m of next) this.messages.push(m)
   }
@@ -493,7 +492,7 @@ export class AgentCore {
    */
   private async runCompactJob(opts: CompactRequestOpts | undefined, signal: AbortSignal) {
     const { compactWithLifecycle } = await import("./lifecycle-compact.ts")
-    return compactWithLifecycle({
+    const run = compactWithLifecycle({
       messages: this.messages,
       model: this.model,
       providerId: this.providerId,
@@ -513,7 +512,8 @@ export class AgentCore {
       onWaitStatus: (fields) => this.emit({ type: "status", ...fields }),
       appendNote: (text) => this.sessionPersistence?.appendNote(text),
       appendCompact: (rec) => this.sessionPersistence?.appendCompact?.(rec),
-    }).finally(() => this.liveSnapshot.clear())
+    })
+    return cachePolicy.finishCompact(run, this.cacheSend, this, () => this.liveSnapshot.clear())
   }
 
   /**
@@ -655,7 +655,7 @@ export class AgentCore {
     req: RoundRequest,
     round: number,
   ): AsyncGenerator<string, AttemptSend, undefined> {
-    const syncPolicy = () => syncThinkingPolicy(this.cacheSend, this)
+    const syncPolicy = () => cachePolicy.syncThinkingPolicy(this.cacheSend, this)
     try {
       return yield* sendAttemptInto(
         {

@@ -26,8 +26,13 @@ import type { ContentBlock, Message } from "../llm/messages.ts"
 import type { SessionPersistence, ThinkingLadderStep, ThinkingPolicyState } from "./ports.ts"
 import { lookupModelEntry } from "./run-temperature.ts"
 
+export type { ThinkingLadderStep }
+
 /** Default number of compactions before re-probing `"keep"` after a fallback latch. */
 export const DEFAULT_REPROBE_AFTER_COMPACTIONS = 1
+
+/** Upper cap on exponential backoff for post-compaction re-probes. */
+export const MAX_REPROBE_AFTER_COMPACTIONS = 64
 
 /** Per-session cache flags and fallback-ladder state. One object per {@link AgentCore}. */
 export interface CacheSendState {
@@ -39,6 +44,8 @@ export interface CacheSendState {
   reprobeAfterCompactions: number
   /** Compactions completed since the current fallback latch was armed. */
   compactionsSinceLatch: number
+  /** True while a post-compaction `"keep"` re-probe is awaiting its first clean response. */
+  reprobeInFlight?: boolean
   /** Reason for the most recent fallback latch, when latched. */
   lastFailureReason?: string
   /** 0-based assistant message index of the first assistant turn whose thinking is kept. */
@@ -51,11 +58,16 @@ interface PersistedPolicySnapshot {
   mode: ThinkingHistoryMode
   ladderStep: ThinkingLadderStep
   reason?: string
+  reprobeAfterCompactions?: number
+  compactionsSinceLatch?: number
   keepFromAssistantIndex?: number
 }
 
 /** Tracks the last persisted thinking policy per state to avoid redundant JSONL writes. */
 const persistedPolicies = new WeakMap<CacheSendState, PersistedPolicySnapshot>()
+
+/** States whose in-memory policy changed and must be persisted on the next sync. */
+const dirtyStates = new WeakSet<CacheSendState>()
 
 function isThinkingBlock(b: ContentBlock): boolean {
   return b.type === "thinking" || (b.type as string) === "redacted_thinking"
@@ -156,6 +168,12 @@ export function createCacheSendState(config: {
       mode: initial.mode,
       ladderStep: initial.ladderStep,
       ...(initial.reason !== undefined ? { reason: initial.reason } : {}),
+      ...(initial.reprobeAfterCompactions !== undefined
+        ? { reprobeAfterCompactions: initial.reprobeAfterCompactions }
+        : {}),
+      ...(initial.compactionsSinceLatch !== undefined
+        ? { compactionsSinceLatch: initial.compactionsSinceLatch }
+        : {}),
       ...(initial.keepFromAssistantIndex !== undefined && initial.keepFromAssistantIndex > 0
         ? { keepFromAssistantIndex: initial.keepFromAssistantIndex }
         : {}),
@@ -204,28 +222,41 @@ export function persistThinkingPolicyIfNeeded(
       ? state.keepFromAssistantIndex
       : undefined
   const prev = persistedPolicies.get(state)
+  const dirty = dirtyStates.has(state)
   if (effectiveMode === "keep") {
+    const reprobeKeep =
+      state.reprobeAfterCompactions > DEFAULT_REPROBE_AFTER_COMPACTIONS
+        ? state.reprobeAfterCompactions
+        : undefined
     if (
+      !dirty &&
       prev?.mode === "keep" &&
       prev.ladderStep === "keep" &&
-      prev.keepFromAssistantIndex === keepFrom
+      prev.keepFromAssistantIndex === keepFrom &&
+      prev.reprobeAfterCompactions === reprobeKeep
     ) {
       return
     }
     const rec: ThinkingPolicyState = {
       mode: "keep",
       ladderStep: "keep",
+      ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
       ...(keepFrom !== undefined ? { keepFromAssistantIndex: keepFrom } : {}),
     }
     persistence.appendThinkingPolicy(rec)
     persistedPolicies.set(state, rec)
+    dirtyStates.delete(state)
     return
   }
   if (state.stripLatched) {
     if (
+      !dirty &&
       prev?.mode === "strip" &&
       prev.ladderStep === state.ladderStep &&
-      prev.reason === state.lastFailureReason
+      prev.reason === state.lastFailureReason &&
+      prev.reprobeAfterCompactions === state.reprobeAfterCompactions &&
+      prev.compactionsSinceLatch === state.compactionsSinceLatch &&
+      prev.keepFromAssistantIndex === keepFrom
     ) {
       return
     }
@@ -239,6 +270,7 @@ export function persistThinkingPolicyIfNeeded(
     }
     persistence.appendThinkingPolicy(rec)
     persistedPolicies.set(state, rec)
+    dirtyStates.delete(state)
     return
   }
   if (prev?.mode === "keep") {
@@ -249,27 +281,33 @@ export function persistThinkingPolicyIfNeeded(
     }
     persistence.appendThinkingPolicy(rec)
     persistedPolicies.set(state, rec)
+    dirtyStates.delete(state)
   }
 }
 
 /**
  * Seed `AgentCore`'s initial messages and {@link CacheSendState} in one call
- * (keeps `agent-core.ts` within its line budget).
+ * (keeps `agent-core.ts` within its line budget). When `targetMessages` is
+ * supplied, normalized initial messages are pushed into it directly.
  */
-export function initCacheSend(config: {
-  cacheAnchor?: boolean
-  thinkingHistory?: ThinkingHistoryMode
-  initialThinkingPolicy?: ThinkingPolicyState
-  initialMessages?: Message[]
-}): { state: CacheSendState; messages: Message[] } {
-  return {
-    state: createCacheSendState(config),
-    messages: normalizeResumedMessagesForKeep(
-      config.initialMessages ?? [],
-      config.initialThinkingPolicy,
-      config.thinkingHistory,
-    ),
+export function initCacheSend(
+  config: {
+    cacheAnchor?: boolean
+    thinkingHistory?: ThinkingHistoryMode
+    initialThinkingPolicy?: ThinkingPolicyState
+    initialMessages?: Message[]
+  },
+  targetMessages?: Message[],
+): { state: CacheSendState; messages: Message[] } {
+  const messages = normalizeResumedMessagesForKeep(
+    config.initialMessages ?? [],
+    config.initialThinkingPolicy,
+    config.thinkingHistory,
+  )
+  if (targetMessages) {
+    for (const m of messages) targetMessages.push(m)
   }
+  return { state: createCacheSendState(config), messages }
 }
 
 /**
@@ -293,6 +331,37 @@ export function syncThinkingPolicy(
 }
 
 /**
+ * True when the model's capability metadata explicitly allows keeping thinking
+ * across turns: `thinkingHistoryKeep === true`, `priorThinking === "keep-all"`,
+ * and `caching.explicit === true` on a known provider.
+ */
+export function modelAllowsKeepThinking(model: string, providerId: string | undefined): boolean {
+  // No cross-provider lookup: an unknown provider keeps today's strip.
+  if (providerId === undefined || providerId === "") return false
+  const entry = lookupModelEntry(model, providerId)
+  if (!entry || entry.capabilities.caching.explicit !== true) return false
+  if (entry.capabilities.thinkingHistoryKeep !== true) return false
+  return entry.capabilities.priorThinking === "keep-all"
+}
+
+/**
+ * Resolve the effective thinking-history policy for one send.
+ *
+ * Returns `"strip"` whenever `state` is absent, `thinkingHistory !== "keep"`,
+ * or the model does not allow keep-all thinking. Otherwise returns the active
+ * ladder step (`"keep"`, `"strip"`, or `"strip_all"`).
+ */
+export function effectiveThinkingPolicy(
+  state: CacheSendState | undefined,
+  model: string,
+  providerId: string | undefined,
+): ThinkingLadderStep {
+  if (!state || state.thinkingHistory !== "keep") return "strip"
+  if (!modelAllowsKeepThinking(model, providerId)) return "strip"
+  return state.ladderStep
+}
+
+/**
  * True when this send may keep the thinking of older turns: the flag is
  * `"keep"`, no F2b latch, and the model is explicitly cleared
  * (`thinkingHistoryKeep === true`), keeps all prior thinking
@@ -304,20 +373,7 @@ export function keepsThinkingHistory(
   model: string,
   providerId: string | undefined,
 ): boolean {
-  if (
-    !state ||
-    state.thinkingHistory !== "keep" ||
-    state.stripLatched ||
-    state.ladderStep !== "keep"
-  ) {
-    return false
-  }
-  // No cross-provider lookup: an unknown provider keeps today's strip.
-  if (providerId === undefined || providerId === "") return false
-  const entry = lookupModelEntry(model, providerId)
-  if (!entry || entry.capabilities.caching.explicit !== true) return false
-  if (entry.capabilities.thinkingHistoryKeep !== true) return false
-  return entry.capabilities.priorThinking === "keep-all"
+  return effectiveThinkingPolicy(state, model, providerId) === "keep"
 }
 
 /**
@@ -342,7 +398,7 @@ const MESSAGE_MARKERS_WITH_ANCHOR = 2
  */
 export function rollingCacheOptions(
   state: CacheSendState | undefined,
-  keepThinking: boolean,
+  policyOrKeep: boolean | ThinkingLadderStep,
   // Structural type, not `SystemBlock`: it keeps sdk free of a transport import.
   system?: readonly { readonly cache_control?: unknown }[],
 ): RollingCacheOptions {
@@ -351,7 +407,14 @@ export function rollingCacheOptions(
   const anchorFits = systemMarkers + MESSAGE_MARKERS_WITH_ANCHOR <= MAX_CACHE_BREAKPOINTS
   // No state (a caller without a core config) gets the default: anchor ON.
   if (state?.anchor !== false && anchorFits) out.anchor = true
-  if (keepThinking) out.keepThinking = true
+  if (typeof policyOrKeep === "boolean") {
+    if (policyOrKeep) out.keepThinking = true
+  } else if (policyOrKeep === "keep") {
+    out.keepThinking = true
+    out.thinkingPolicy = "keep"
+  } else if (policyOrKeep === "strip_all") {
+    out.thinkingPolicy = "strip_all"
+  }
   return out
 }
 
@@ -372,23 +435,44 @@ export function errorText(err: unknown): string {
 }
 
 /**
- * True for an HTTP 400 that rejects thinking blocks: "... `thinking` or
- * `redacted_thinking` blocks ... cannot be modified", or a `signature` error
- * that also names thinking (a signature error that is not about thinking is
- * not matched).
+ * Classify a thinking-history HTTP 400 into a short provider-neutral reason,
+ * or return `undefined` when the error is not a thinking-history rejection.
+ */
+function classifyThinkingRejection(err: unknown): string | undefined {
+  if (errorStatus(err) !== 400) return undefined
+  const text = errorText(err)
+  if (/bound to a different conversation/i.test(text)) return undefined
+  if (/thinking\.type\.disabled/i.test(text)) return undefined
+  if (/thinking\.signature:\s*Field required/i.test(text)) return "missing thinking signature"
+  if (/Invalid\s+`?signature`?\s+in\s+`?thinking`?\s+block/i.test(text)) {
+    return "invalid thinking signature"
+  }
+  if (/Invalid\s+`?data`?\s+in\s+`?redacted_thinking`?\s+block/i.test(text)) {
+    return "invalid redacted thinking data"
+  }
+  if (/(?:redacted_)?thinking`?[\s\S]{0,80}?cannot be modified/i.test(text)) {
+    return "thinking block cannot be modified"
+  }
+  if (
+    /Expected\s+`?thinking`?\s+or\s+`?redacted_thinking`?/i.test(text) ||
+    /Expected\b[\s\S]*\bthinking\b[\s\S]*\bfound\b[\s\S]*\btool_use\b/i.test(text)
+  ) {
+    return "expected thinking block"
+  }
+  return undefined
+}
+
+/**
+ * True for an HTTP 400 that rejects serialized thinking blocks (invalid or
+ * missing signature, invalid `redacted_thinking` data, modified thinking block,
+ * or expected thinking block), regardless of message or content index.
  *
- * The 5.6 prefix-check error ("... bound to a different conversation ...") is
- * not matched. The provider plugin heals it: it sends again with
- * `block_binding.prefix_mismatch_behavior: "drop_block"`. A strip here does
- * not help. Old thinking with a gap before it fails the same check, and the
- * F2b strip latch then holds for the whole session.
+ * Explicitly excludes `"bound to a different conversation"` (handled first by
+ * the provider plugin via prefix-mismatch drop) and `"thinking.type.disabled"`
+ * (a request config error, not a thinking-history error).
  */
 export function isThinkingHistoryRejection(err: unknown): boolean {
-  if (errorStatus(err) !== 400) return false
-  const text = errorText(err)
-  if (/bound to a different conversation/i.test(text)) return false
-  if (/thinking/i.test(text) && /cannot be modified/i.test(text)) return true
-  return /`?signature`?/i.test(text) && /thinking/i.test(text)
+  return classifyThinkingRejection(err) !== undefined
 }
 
 /** Max length of the server error text in the F2b warn. */
@@ -400,9 +484,74 @@ function truncateErrorText(text: string): string {
 }
 
 /**
- * F2b. After a failed send that kept the thinking history: when the error is
- * a thinking rejection, latch strip mode, warn once, and return true (the
- * caller resends the same turn once). Else return false.
+ * Advance the self-healing thinking ladder after a thinking-history HTTP 400
+ * (`keep` to `strip` to `strip_all`, then stop).
+ *
+ * Only runs when `state.thinkingHistory === "keep"` and `err` matches
+ * {@link isThinkingHistoryRejection}. Emits one `cache.thinking-fallback`
+ * warning per transition and returns the next step to retry on the same turn,
+ * or `undefined` when no further step exists.
+ */
+export function advanceThinkingLadder(
+  state: CacheSendState | undefined,
+  err: unknown,
+  diagnostics: Diagnostics,
+  model: string,
+): ThinkingLadderStep | undefined {
+  if (!state || state.thinkingHistory !== "keep") return undefined
+  const reason = classifyThinkingRejection(err)
+  if (reason === undefined) return undefined
+  const detail = truncateErrorText(errorText(err))
+  if (state.ladderStep === "keep") {
+    if (state.reprobeInFlight) {
+      state.reprobeAfterCompactions = Math.min(
+        MAX_REPROBE_AFTER_COMPACTIONS,
+        state.reprobeAfterCompactions * 2,
+      )
+      delete state.reprobeInFlight
+    }
+    state.ladderStep = "strip"
+    state.lastFailureReason = reason
+    state.compactionsSinceLatch = 0
+    dirtyStates.add(state)
+    diagnostics.warn(
+      "cache.thinking-fallback",
+      `kept thinking history rejected (${reason}); retrying with strip: ${detail}`,
+      {
+        model,
+        from: "keep",
+        to: "strip",
+        reason,
+        reprobeAfterCompactions: state.reprobeAfterCompactions,
+      },
+    )
+    return "strip"
+  }
+  if (state.ladderStep === "strip") {
+    delete state.reprobeInFlight
+    state.ladderStep = "strip_all"
+    state.lastFailureReason = reason
+    state.compactionsSinceLatch = 0
+    dirtyStates.add(state)
+    diagnostics.warn(
+      "cache.thinking-fallback",
+      `stripped thinking history still rejected (${reason}); retrying with strip_all: ${detail}`,
+      {
+        model,
+        from: "strip",
+        to: "strip_all",
+        reason,
+        reprobeAfterCompactions: state.reprobeAfterCompactions,
+      },
+    )
+    return "strip_all"
+  }
+  return undefined
+}
+
+/**
+ * F2b. Backwards-compatible wrapper over {@link advanceThinkingLadder} for a
+ * single `keep` to `strip` fallback transition.
  */
 export function latchStripAfterRejection(
   state: CacheSendState | undefined,
@@ -410,23 +559,8 @@ export function latchStripAfterRejection(
   diagnostics: Diagnostics,
   model: string,
 ): boolean {
-  if (
-    !state ||
-    state.thinkingHistory !== "keep" ||
-    state.stripLatched ||
-    !isThinkingHistoryRejection(err)
-  ) {
-    return false
-  }
-  const reason = truncateErrorText(errorText(err))
-  state.ladderStep = "strip"
-  state.lastFailureReason = reason
-  diagnostics.warn(
-    "cache.thinking-fallback",
-    `kept thinking history rejected; retrying with strip for this session: ${reason}`,
-    { model },
-  )
-  return true
+  if (!state || state.ladderStep !== "keep") return false
+  return advanceThinkingLadder(state, err, diagnostics, model) === "strip"
 }
 
 /**
@@ -441,12 +575,156 @@ export function latchStripAfterProviderHeal(
   model: string,
 ): boolean {
   if (!state || state.thinkingHistory !== "keep" || state.ladderStep !== "keep") return false
+  if (state.reprobeInFlight) {
+    state.reprobeAfterCompactions = Math.min(
+      MAX_REPROBE_AFTER_COMPACTIONS,
+      state.reprobeAfterCompactions * 2,
+    )
+    delete state.reprobeInFlight
+  }
   state.ladderStep = "strip"
   state.lastFailureReason = "provider-healed"
+  state.compactionsSinceLatch = 0
+  dirtyStates.add(state)
   diagnostics.warn(
     "cache.thinking-fallback",
     "provider stripped thinking history to heal request; latching strip for this session",
     { model, from: "keep", to: "strip", reason: "provider-healed" },
   )
   return true
+}
+
+/**
+ * Record a clean `"keep"` response. When a post-compaction re-probe was in
+ * flight, clears `reprobeInFlight` and resets the backoff counter to
+ * {@link DEFAULT_REPROBE_AFTER_COMPACTIONS}.
+ *
+ * @returns True when an in-flight re-probe was confirmed clean.
+ */
+export function noteCleanKeepResponse(state: CacheSendState | undefined): boolean {
+  if (!state || !state.reprobeInFlight || state.ladderStep !== "keep") return false
+  delete state.reprobeInFlight
+  const backoffChanged = state.reprobeAfterCompactions !== DEFAULT_REPROBE_AFTER_COMPACTIONS
+  state.reprobeAfterCompactions = DEFAULT_REPROBE_AFTER_COMPACTIONS
+  if (backoffChanged) dirtyStates.add(state)
+  return true
+}
+
+/**
+ * Update thinking-history latch and boundary state after a compaction commits.
+ *
+ * Always clears `keepFromAssistantIndex` (and persists `0` when it was
+ * positive) because pre-compaction turns have been replaced. When `"keep"` mode
+ * is latched to `"strip"` or `"strip_all"`, increments `compactionsSinceLatch`
+ * and triggers a `"keep"` re-probe once the backoff threshold is reached.
+ */
+export function onCompactionSucceeded(
+  state: CacheSendState | undefined,
+  persistence: SessionPersistence | null | undefined,
+  diagnostics: Diagnostics,
+  model: string,
+): void {
+  if (!state) return
+  const hadKeepFrom = state.keepFromAssistantIndex !== undefined && state.keepFromAssistantIndex > 0
+  delete state.keepFromAssistantIndex
+  if (state.thinkingHistory === "keep" && state.ladderStep !== "keep") {
+    state.compactionsSinceLatch += 1
+    if (state.compactionsSinceLatch >= state.reprobeAfterCompactions) {
+      state.ladderStep = "keep"
+      state.compactionsSinceLatch = 0
+      state.reprobeInFlight = true
+      delete state.lastFailureReason
+      dirtyStates.add(state)
+      const reprobeKeep =
+        state.reprobeAfterCompactions > DEFAULT_REPROBE_AFTER_COMPACTIONS
+          ? state.reprobeAfterCompactions
+          : undefined
+      if (persistence?.appendThinkingPolicy) {
+        const rec: ThinkingPolicyState = {
+          mode: "keep",
+          ladderStep: "keep",
+          ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
+          ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
+        }
+        persistence.appendThinkingPolicy(rec)
+        persistedPolicies.set(state, {
+          mode: "keep",
+          ladderStep: "keep",
+          ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
+        })
+        dirtyStates.delete(state)
+      }
+      diagnostics.notice(
+        "cache.thinking-reprobe",
+        `compaction cleared history; re-probing keep thinking history (backoff=${state.reprobeAfterCompactions})`,
+        { model, reprobeAfterCompactions: state.reprobeAfterCompactions },
+      )
+      return
+    }
+    dirtyStates.add(state)
+    if (persistence?.appendThinkingPolicy) {
+      const rec: ThinkingPolicyState = {
+        mode: "strip",
+        ladderStep: state.ladderStep,
+        ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
+        reprobeAfterCompactions: state.reprobeAfterCompactions,
+        compactionsSinceLatch: state.compactionsSinceLatch,
+        ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
+      }
+      persistence.appendThinkingPolicy(rec)
+      persistedPolicies.set(state, {
+        mode: "strip",
+        ladderStep: state.ladderStep,
+        ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
+        reprobeAfterCompactions: state.reprobeAfterCompactions,
+        compactionsSinceLatch: state.compactionsSinceLatch,
+      })
+      dirtyStates.delete(state)
+    }
+    return
+  }
+  if (!hadKeepFrom) return
+  dirtyStates.add(state)
+  if (!persistence?.appendThinkingPolicy) return
+  if (state.thinkingHistory === "keep") {
+    persistence.appendThinkingPolicy({
+      mode: "keep",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 0,
+    })
+    persistedPolicies.set(state, { mode: "keep", ladderStep: "keep" })
+    dirtyStates.delete(state)
+  } else if (persistedPolicies.get(state) !== undefined) {
+    persistence.appendThinkingPolicy({
+      mode: "strip",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 0,
+    })
+    persistedPolicies.set(state, { mode: "strip", ladderStep: "keep" })
+    dirtyStates.delete(state)
+  }
+}
+
+/**
+ * Attach post-compaction re-probe bookkeeping and snapshot cleanup to a compact
+ * job promise (keeps `agent-core.ts` within its line budget).
+ */
+export function finishCompact<T extends { messagesBefore: number }>(
+  pending: Promise<T>,
+  state: CacheSendState,
+  host: {
+    getModel(): string
+    sessionPersistence: SessionPersistence | null
+    diagnostics: Diagnostics
+  },
+  onFinally: () => void,
+): Promise<T> {
+  return pending
+    .then((stats) => {
+      if (stats.messagesBefore > 0) {
+        onCompactionSucceeded(state, host.sessionPersistence, host.diagnostics, host.getModel())
+      }
+      return stats
+    })
+    .finally(onFinally)
 }

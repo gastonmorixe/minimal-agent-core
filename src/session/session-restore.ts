@@ -172,14 +172,31 @@ export function lastTargetSwitch(
 /**
  * The newest valid `thinking_policy` record in `records`, or `undefined` when
  * none is present. Malformed records are skipped; unknown future fields on a
- * valid record are kept intact.
+ * valid record are kept intact. If a `compact`, `rewind`, or `history_edit`
+ * record appears after the newest `thinking_policy` record, any positive
+ * `keepFromAssistantIndex` from before that history replacement is reset to `0`
+ * so post-replacement turns are never over-stripped on resume.
  */
 export function lastThinkingPolicy(
   records: readonly SessionRecord[],
 ): ThinkingPolicyRecord | undefined {
+  let historyReplaced = false
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]
-    if (isThinkingPolicyRecord(r)) return r
+    if (r.kind === "compact" || r.kind === "rewind" || r.kind === "history_edit") {
+      historyReplaced = true
+      continue
+    }
+    if (isThinkingPolicyRecord(r)) {
+      if (
+        historyReplaced &&
+        r.keepFromAssistantIndex !== undefined &&
+        r.keepFromAssistantIndex > 0
+      ) {
+        return { ...r, keepFromAssistantIndex: 0 }
+      }
+      return r
+    }
   }
   return undefined
 }

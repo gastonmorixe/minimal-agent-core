@@ -13,10 +13,12 @@ import {
   type CacheSendState,
   createCacheSendState,
   DEFAULT_REPROBE_AFTER_COMPACTIONS,
+  effectiveThinkingPolicy,
   isThinkingHistoryRejection,
   keepsThinkingHistory,
   latchStripAfterProviderHeal,
   normalizeResumedMessagesForKeep,
+  rollingCacheOptions,
 } from "./cache-send-policy.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
 import { emptyRunTemperature } from "./run-temperature.ts"
@@ -555,5 +557,81 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
     // Idempotent when already latched.
     expect(latchStripAfterProviderHeal(keepState, diag, "keep-msg")).toBe(false)
     expect(events.length).toBe(1)
+  })
+
+  it("effectiveThinkingPolicy returns strip for non-keep or ineligible models and ladderStep otherwise", () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+    registerModel(entry("last-msg", true, "last-turn-only", true))
+
+    expect(effectiveThinkingPolicy(undefined, "keep-msg", "test-provider")).toBe("strip")
+    const stripState = createCacheSendState({
+      thinkingHistory: "strip",
+      initialThinkingPolicy: { mode: "strip", ladderStep: "strip_all", reason: "latched" },
+    })
+    expect(effectiveThinkingPolicy(stripState, "keep-msg", "test-provider")).toBe("strip")
+
+    const keepState = createCacheSendState({ thinkingHistory: "keep" })
+    expect(effectiveThinkingPolicy(keepState, "last-msg", "test-provider")).toBe("strip")
+    expect(effectiveThinkingPolicy(keepState, "keep-msg", "test-provider")).toBe("keep")
+    keepState.ladderStep = "strip"
+    expect(effectiveThinkingPolicy(keepState, "keep-msg", "test-provider")).toBe("strip")
+    keepState.ladderStep = "strip_all"
+    expect(effectiveThinkingPolicy(keepState, "keep-msg", "test-provider")).toBe("strip_all")
+  })
+
+  it("rollingCacheOptions accepts ThinkingLadderStep and keeps anchor on for strip_all", () => {
+    const state = createCacheSendState({ thinkingHistory: "keep", cacheAnchor: true })
+    expect(rollingCacheOptions(state, "keep")).toEqual({
+      anchor: true,
+      keepThinking: true,
+      thinkingPolicy: "keep",
+    })
+    expect(rollingCacheOptions(state, "strip")).toEqual({ anchor: true })
+    expect(rollingCacheOptions(state, "strip_all")).toEqual({
+      anchor: true,
+      thinkingPolicy: "strip_all",
+    })
+    expect(
+      rollingCacheOptions(state, "strip_all", [
+        { cache_control: { type: "ephemeral" } },
+        { cache_control: { type: "ephemeral" } },
+        { cache_control: { type: "ephemeral" } },
+      ]),
+    ).toEqual({
+      thinkingPolicy: "strip_all",
+    })
+  })
+
+  it("sendAttemptInto ignores thinkingStripped when the request was already sent stripped", async () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+    const warns: string[] = []
+    let policyChanges = 0
+    const sendFn: SendAttemptDeps["sendFn"] = async function* () {
+      return {
+        blocks: [{ type: "text", text: "ok" }],
+        text: "ok",
+        stopReason: "end_turn",
+        thinkingStripped: true,
+      }
+    }
+    const latchedState = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: { mode: "strip", ladderStep: "strip", reason: "prior" },
+    })
+    await drain(
+      sendAttemptInto(
+        {
+          ...deps("keep-msg", latchedState, sendFn, warns),
+          onPolicyChange: () => {
+            policyChanges++
+          },
+        },
+        { sendOpts: {} },
+        1,
+      ),
+    )
+    expect(warns.length).toBe(0)
+    expect(policyChanges).toBe(0)
+    expect(latchedState.lastFailureReason).toBe("prior")
   })
 })

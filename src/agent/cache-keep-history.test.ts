@@ -14,7 +14,7 @@ import { foldRecordsForModel, loadSessionFromText } from "../session/session-res
 import type { SessionRecord } from "../session/session-store.ts"
 import { COMPACT_TEST_TEXT } from "../test-utils/compact-test-text.ts"
 
-import { withRollingCacheBreakpoint } from "./cache.ts"
+import { stripAllThinking, THINKING_OMITTED_TEXT, withRollingCacheBreakpoint } from "./cache.ts"
 import { runCompact } from "./run-compact.ts"
 
 const think = (t: string): ContentBlock =>
@@ -168,5 +168,88 @@ describe("keep mode after a target switch and a resume (L7)", () => {
     const shape = (ms: Message[]) =>
       JSON.stringify(ms.map((m) => ({ role: m.role, content: m.content })))
     expect(shape(fromResume)).toBe(shape(fromLive))
+  })
+})
+
+describe("stripAllThinking and rolling thinkingPolicy", () => {
+  it("strips thinking and redacted_thinking from every assistant turn including newest without mutating input", () => {
+    const msgs: Message[] = [
+      { role: "user", content: [{ type: "text", text: "u0" }] },
+      {
+        role: "assistant",
+        content: [think("old"), { type: "tool_use", id: "u0", name: "Read", input: {} }],
+        providerMessageId: "msg_old",
+      },
+      { role: "user", content: [toolResult("u0")] },
+      {
+        role: "assistant",
+        content: [
+          { type: "redacted_thinking", data: "opaque-1" } as unknown as ContentBlock,
+          think("only-thinking"),
+        ],
+      },
+      { role: "user", content: [{ type: "text", text: "u2" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "redacted_thinking", data: "opaque-2" } as unknown as ContentBlock,
+          think("newest"),
+          text("final answer"),
+        ],
+        providerMessageId: "msg_new",
+      },
+    ]
+    const before = JSON.stringify(msgs)
+
+    const stripped = stripAllThinking(msgs)
+    expect(JSON.stringify(msgs)).toBe(before)
+    expect(stripped[1].content).toEqual([{ type: "tool_use", id: "u0", name: "Read", input: {} }])
+    expect(stripped[1].providerMessageId).toBe("msg_old")
+    // All-thinking turn is replaced with THINKING_OMITTED_TEXT (no empty array, no gap).
+    expect(stripped[3].content).toEqual([{ type: "text", text: THINKING_OMITTED_TEXT }])
+    // Newest assistant turn also has both thinking and redacted_thinking stripped.
+    expect(stripped[5].content).toEqual([text("final answer")])
+    expect(stripped[5].providerMessageId).toBe("msg_new")
+  })
+
+  it("replaces an all-thinking newest (and only) assistant turn with THINKING_OMITTED_TEXT", () => {
+    const msgs: Message[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [think("solo")] },
+    ]
+    const stripped = stripAllThinking(msgs)
+    expect(stripped[1].content).toEqual([{ type: "text", text: THINKING_OMITTED_TEXT }])
+  })
+
+  it("withRollingCacheBreakpoint honors thinkingPolicy precedence over keepThinking and keeps anchor", () => {
+    const msgs = loop(2)
+    // thinkingPolicy: "strip_all" wins over keepThinking: true and strips newest assistant turn too.
+    const stripAll = withRollingCacheBreakpoint(msgs, "5m", {
+      anchor: true,
+      keepThinking: true,
+      thinkingPolicy: "strip_all",
+    })
+    expect(thinkingBytes(stripAll)).toEqual([])
+    const anchorBlock = (stripAll[2].content as Array<{ cache_control?: unknown }>)[0]
+    expect(anchorBlock.cache_control).toEqual({ type: "ephemeral", ttl: "5m" })
+
+    // thinkingPolicy: "strip" keeps only the newest assistant turn's thinking.
+    const stripOld = withRollingCacheBreakpoint(msgs, "5m", {
+      anchor: true,
+      keepThinking: true,
+      thinkingPolicy: "strip",
+    })
+    expect(thinkingBytes(stripOld)).toEqual([JSON.stringify(think("t1"))])
+
+    // thinkingPolicy: "keep" preserves all assistant turns' thinking.
+    const keepAll = withRollingCacheBreakpoint(msgs, "5m", {
+      anchor: true,
+      keepThinking: false,
+      thinkingPolicy: "keep",
+    })
+    expect(thinkingBytes(keepAll)).toEqual([
+      JSON.stringify(think("t0")),
+      JSON.stringify(think("t1")),
+    ])
   })
 })

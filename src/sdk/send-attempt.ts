@@ -28,11 +28,14 @@ import type { NetworkClient } from "../network/index.ts"
 import type { MaybePromise } from "./agent-core-helpers.ts"
 import { EMPTY_RESPONSE } from "./agent-core-helpers.ts"
 import {
+  advanceThinkingLadder,
   type CacheSendState,
-  keepsThinkingHistory,
+  effectiveThinkingPolicy,
   latchStripAfterProviderHeal,
-  latchStripAfterRejection,
+  modelAllowsKeepThinking,
+  noteCleanKeepResponse,
   rollingCacheOptions,
+  type ThinkingLadderStep,
 } from "./cache-send-policy.ts"
 import type { AgentEvent } from "./events.ts"
 import { outputConfigSpread as buildOutputConfig } from "./output-config.ts"
@@ -86,7 +89,7 @@ export interface SendAttemptDeps {
   /** Prompt-cache flags + F2b latch (`cache-send-policy.ts`). Absent: today's request. */
   cacheSend?: CacheSendState
   /** Called immediately after a fallback latch so the host persists before retry or abort. */
-  onPolicyChange?: () => void
+  onPolicyChange?: () => MaybePromise<void>
   auth: AuthResult
   sendFn: TransportFn
   emit: (event: AgentEvent) => void
@@ -118,10 +121,18 @@ export function blockEdgeEmitter(
   }
 }
 
+/** Maximum sends on one turn: initial attempt plus at most 2 ladder fallbacks (`keep`, `strip`, `strip_all`). */
+const MAX_THINKING_LADDER_ATTEMPTS = 3
+
 /**
  * One send of the current history. Streams the text and returns the
  * response, or the thrown error as data so the loop can decide from its
  * class.
+ *
+ * When `"keep"` mode is active on a cleared model, a pre-output thinking
+ * rejection steps down the bounded ladder (`keep`, `strip`, `strip_all`) on
+ * the same turn (at most 2 resends) without altering the request's `thinking`
+ * config. In `"strip"` mode, the ladder never runs.
  *
  * @yields Cleaned text deltas.
  */
@@ -130,37 +141,46 @@ export async function* sendAttemptInto(
   req: RoundRequest,
   round: number,
 ): AsyncGenerator<string, AttemptSend, undefined> {
-  const keep = keepsThinkingHistory(deps.cacheSend, deps.model, deps.providerId)
-  const first = yield* sendOnce(deps, req, round, keep)
-  // Provider-healed thinking strip: latch strip mode and persist immediately.
-  if (
-    first.kind === "response" &&
-    first.response.thinkingStripped === true &&
-    latchStripAfterProviderHeal(deps.cacheSend, deps.diagnostics, deps.model)
-  ) {
-    deps.onPolicyChange?.()
-    return first
+  const canLadder =
+    deps.cacheSend?.thinkingHistory === "keep" &&
+    modelAllowsKeepThinking(deps.model, deps.providerId)
+  let policy = effectiveThinkingPolicy(deps.cacheSend, deps.model, deps.providerId)
+  let last: AttemptSend | undefined
+  for (let attempt = 0; attempt < MAX_THINKING_LADDER_ATTEMPTS; attempt++) {
+    const res = yield* sendOnce(deps, req, round, policy)
+    last = res
+    if (res.kind === "response") {
+      // Provider-healed thinking strip: latch strip mode only when we sent in `"keep"`.
+      if (
+        policy === "keep" &&
+        res.response.thinkingStripped === true &&
+        latchStripAfterProviderHeal(deps.cacheSend, deps.diagnostics, deps.model)
+      ) {
+        await deps.onPolicyChange?.()
+      } else if (policy === "keep" && noteCleanKeepResponse(deps.cacheSend)) {
+        await deps.onPolicyChange?.()
+      }
+      return res
+    }
+    if (!res.yielded && canLadder) {
+      const next = advanceThinkingLadder(deps.cacheSend, res.err, deps.diagnostics, deps.model)
+      if (next !== undefined) {
+        await deps.onPolicyChange?.()
+        policy = next
+        continue
+      }
+    }
+    return res
   }
-  // F2b: the kept history was rejected before any output. Latch strip mode
-  // for the session, persist immediately, and resend the same turn once, stripped.
-  if (
-    first.kind === "error" &&
-    keep &&
-    !first.yielded &&
-    latchStripAfterRejection(deps.cacheSend, first.err, deps.diagnostics, deps.model)
-  ) {
-    deps.onPolicyChange?.()
-    return yield* sendOnce(deps, req, round, false)
-  }
-  return first
+  return last as AttemptSend
 }
 
-/** One send with a fixed thinking-history choice. */
+/** One send with a fixed thinking-history policy. */
 async function* sendOnce(
   deps: SendAttemptDeps,
   req: RoundRequest,
   round: number,
-  keepThinking: boolean,
+  thinkingPolicy: ThinkingLadderStep,
 ): AsyncGenerator<string, AttemptSend, undefined> {
   const schema = deps.runOutputSchema ?? deps.outputSchema
   // R2/R4. The session bridges the once-per-run strict warn into a `ch: "diag"` entry.
@@ -197,7 +217,7 @@ async function* sendOnce(
       messages: withRollingCacheBreakpoint(
         deps.messages,
         deps.cacheTtl,
-        rollingCacheOptions(deps.cacheSend, keepThinking, req.system),
+        rollingCacheOptions(deps.cacheSend, thinkingPolicy, req.system),
       ),
       model: deps.model,
       selectedProviderId: deps.providerId,

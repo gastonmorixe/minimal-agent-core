@@ -44,10 +44,15 @@ export function withRollingCacheBreakpoint(
   opts: RollingCacheOptions = {},
 ): Message[] {
   if (messages.length === 0) return messages
-  // Drop stale thinking from older assistant turns BEFORE building the request
-  // (see stripStaleThinking), unless the caller keeps the history append-only
-  // (`keepThinking`: a keep-all Anthropic model with `thinkingHistory: "keep"`).
-  const pruned = opts.keepThinking === true ? messages : stripStaleThinking(messages)
+  // Drop thinking according to `thinkingPolicy` (or legacy `keepThinking` flag)
+  // BEFORE building the request, unless the caller keeps the history append-only.
+  const policy = opts.thinkingPolicy ?? (opts.keepThinking === true ? "keep" : "strip")
+  const pruned =
+    policy === "keep"
+      ? messages
+      : policy === "strip_all"
+        ? stripAllThinking(messages)
+        : stripStaleThinking(messages)
   // Copy every message (not `{ role, content }`) so metadata fields such as
   // `providerMessageId` survive into CanonicalRequest.messages; providers
   // that need them (Anthropic's previous_message_id) read them there. Every
@@ -112,6 +117,15 @@ export interface RollingCacheOptions {
    * Only for keep-all models on the Anthropic Messages wire (the caller decides).
    */
   keepThinking?: boolean
+  /**
+   * Explicit thinking-history policy for this request (`"keep"`, `"strip"`, or
+   * `"strip_all"`). Takes precedence over {@link keepThinking} when set.
+   *
+   * - `"keep"`: preserve all thinking blocks across turns.
+   * - `"strip"`: drop thinking from older assistant turns, keeping the newest.
+   * - `"strip_all"`: drop thinking from every assistant turn, including the newest.
+   */
+  thinkingPolicy?: "keep" | "strip" | "strip_all"
 }
 
 /**
@@ -195,6 +209,29 @@ export function stripStaleThinking(messages: Message[]): Message[] {
     // An all-thinking older turn must not keep its thinking while later turns
     // are stripped (an invalid gap: the API can 400 on it). Never send []
     // either: put one short text block in its place.
+    if (kept.length === 0) return { ...m, content: [{ type: "text", text: THINKING_OMITTED_TEXT }] }
+    return { ...m, content: kept }
+  })
+}
+
+/**
+ * Drop `thinking` and `redacted_thinking` blocks from EVERY assistant message,
+ * including the newest assistant turn. Used as the final fallback ladder step
+ * (`"strip_all"`) when even keeping the latest assistant turn's thinking fails
+ * validation. If an assistant turn contains only thinking blocks, its content
+ * becomes `[{ type: "text", text: THINKING_OMITTED_TEXT }]` so the history
+ * never carries empty assistant content or gaps.
+ *
+ * Returns a new array without mutating `messages` or its elements.
+ *
+ * @param messages - Conversation history (not mutated).
+ * @returns A new message array with all assistant thinking blocks removed.
+ */
+export function stripAllThinking(messages: readonly Message[]): Message[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || typeof m.content === "string") return m
+    const kept = m.content.filter((b) => !isThinkingBlock(b))
+    if (kept.length === m.content.length) return m
     if (kept.length === 0) return { ...m, content: [{ type: "text", text: THINKING_OMITTED_TEXT }] }
     return { ...m, content: kept }
   })
