@@ -9,7 +9,13 @@
  * @module plugins/loader/event-subs
  */
 
-import { childEnv } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+import {
+  childEnv,
+  PLUGIN_DIR_ENV,
+  PROJECT_CWD_ENV,
+  pluginExecArgv,
+  pluginNeutralCwd,
+} from "@minimal-agent/core/plugin-api/utils/self-spawn"
 
 import { createPluginLogger, type DiagnosticEmitter } from "../../bus/diagnostic-bus.ts"
 import { childRegistry, registerChild } from "../../infra/child-registry.ts"
@@ -400,13 +406,20 @@ export async function invokeEventSubprocess(
   args: string[],
   ctx: EventHandlerContext,
 ): Promise<void> {
-  const proc = Bun.spawn([exe, ...args], {
+  // Neutral start folder (no project Bun files). The project folder is
+  // `MINIMAL_AGENT_CWD`, the package dir `TUI_PLUGIN_DIR`, and a Bun shebang
+  // script runs through this Bun with the isolation flags.
+  const proc = Bun.spawn(pluginExecArgv(exe, args), {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
-    cwd: ctx.packageDir,
+    cwd: pluginNeutralCwd(),
     // `childEnv` drops `BUN_BE_BUN` even when a caller built `ctx.env` itself.
-    env: childEnv(ctx.env),
+    env: childEnv({
+      ...ctx.env,
+      [PROJECT_CWD_ENV]: ctx.cwd,
+      [PLUGIN_DIR_ENV]: ctx.packageDir,
+    }),
     // Own process group, so the abort kill reaches a grandchild that holds
     // stdout open. A pid-only kill would leave the stdout read hanging.
     detached: true,

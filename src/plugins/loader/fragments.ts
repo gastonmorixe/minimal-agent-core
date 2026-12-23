@@ -16,7 +16,13 @@
  * @module plugins/loader/fragments
  */
 
-import { childEnv } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+import {
+  childEnv,
+  PLUGIN_DIR_ENV,
+  PROJECT_CWD_ENV,
+  pluginExecArgv,
+  pluginNeutralCwd,
+} from "@minimal-agent/core/plugin-api/utils/self-spawn"
 
 import { consumeStreamBounded } from "../../../plugin-api/src/utils/bounded-drain.ts"
 import { createPluginLogger, type DiagnosticEmitter } from "../../bus/diagnostic-bus.ts"
@@ -214,16 +220,22 @@ async function runFragment(
   // Disk: the resolved path. Embedded: the file extracted to `packageDir`,
   // so `TUI_PLUGIN_DIR` below names the directory that holds it.
   const exeAbs = pkg.execPath(exe)
-  // Run the probe in the agent's cwd, not the plugin dir, so probes that
-  // report `$PWD` / `git status` / etc. describe the agent's environment
-  // (which is what env-info wants). The plugin dir is exposed via
-  // TUI_PLUGIN_DIR so a probe that needs sibling files can still find them.
-  const proc = Bun.spawn([exeAbs, ...cmd.slice(1)], {
+  // Run the probe in a neutral folder, not the project folder, so Bun reads
+  // no tsconfig.json, jsconfig.json, bunfig.toml or .env of the project. The
+  // agent's cwd is exposed via `MINIMAL_AGENT_CWD` so a probe that reports
+  // the project (`$PWD` no longer does) can read it, and the plugin dir via
+  // `TUI_PLUGIN_DIR` for sibling files. A Bun shebang script runs through
+  // this Bun with the isolation flags.
+  const proc = Bun.spawn(pluginExecArgv(exeAbs, cmd.slice(1)), {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
-    cwd: process.cwd(),
-    env: childEnv({ ...env, TUI_PLUGIN_DIR: packageDir }),
+    cwd: pluginNeutralCwd(),
+    env: childEnv({
+      ...env,
+      [PROJECT_CWD_ENV]: process.cwd(),
+      [PLUGIN_DIR_ENV]: packageDir,
+    }),
     // NOT detached: the probe stays in the CLI process group and keeps the
     // controlling tty. Bun `detached` calls `setsid()`, which drops the tty
     // (https://pubs.opengroup.org/onlinepubs/9799919799/functions/setsid.html),

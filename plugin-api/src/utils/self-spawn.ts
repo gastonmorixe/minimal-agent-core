@@ -41,7 +41,7 @@
  */
 
 import fs from "node:fs"
-import { userInfo } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { delimiter, isAbsolute, join } from "node:path"
 
 function executable(path: string): boolean {
@@ -134,6 +134,71 @@ export const BUN_ISOLATION_FLAGS: readonly string[] = [
  * {@link BUN_ISOLATION_FLAGS} itself, before the script path.
  */
 export const AGENT_BIN_ENV = "MINIMAL_AGENT_BIN"
+
+/**
+ * The env var that carries the project folder (the agent cwd) to a plugin
+ * subprocess. A plugin subprocess starts in a neutral folder (see
+ * {@link pluginNeutralCwd}) so Bun reads no `tsconfig.json`, `jsconfig.json`,
+ * `bunfig.toml` or `.env` of the project. A probe that needs the project
+ * reads this variable instead of `$PWD`.
+ */
+export const PROJECT_CWD_ENV = "MINIMAL_AGENT_CWD"
+
+/**
+ * The env var that names the plugin package dir to a subprocess started in
+ * the neutral folder.
+ */
+export const PLUGIN_DIR_ENV = "TUI_PLUGIN_DIR"
+
+let neutralDir: string | undefined
+
+/**
+ * A neutral folder to start plugin subprocesses in: a fresh empty directory
+ * under the system temp dir, made once per process. It has no Bun config
+ * files and no project above it.
+ */
+export function pluginNeutralCwd(): string {
+  if (neutralDir === undefined) {
+    neutralDir = fs.mkdtempSync(join(tmpdir(), "minimal-agent-neutral-"))
+  }
+  return neutralDir
+}
+
+/** True when the first line of the file is a shebang that names Bun. */
+export function hasBunShebang(path: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = fs.openSync(path, "r")
+    const buf = Buffer.alloc(256)
+    const n = fs.readSync(fd, buf, 0, buf.length, 0)
+    const first = buf.subarray(0, n).toString("utf8").split("\n", 1)[0] ?? ""
+    return first.startsWith("#!") && /\bbun\b/.test(first)
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+
+/**
+ * The argv to start a plugin command `exeAbs` with `args` from
+ * {@link pluginNeutralCwd}. A script with a Bun shebang is started by this
+ * Bun itself with {@link BUN_ISOLATION_FLAGS} before the script path, so a
+ * third-party shebang without the flags is safe too. Any other command runs
+ * as it is.
+ */
+export function pluginExecArgv(
+  exeAbs: string,
+  args: readonly string[],
+  opts: { readonly standalone?: boolean; readonly execPath?: string } = {},
+): string[] {
+  const standalone = opts.standalone ?? isStandaloneExecutable()
+  if (!standalone && hasBunShebang(exeAbs)) {
+    return [opts.execPath ?? process.execPath, ...BUN_ISOLATION_FLAGS, exeAbs, ...args]
+  }
+  return [exeAbs, ...args]
+}
+
 
 /** The argv word that selects the CLI's embedded-script dispatch. */
 export const RUN_SCRIPT_ARG = "__run"

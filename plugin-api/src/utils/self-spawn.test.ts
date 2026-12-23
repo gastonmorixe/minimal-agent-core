@@ -11,6 +11,9 @@ import {
   childEnv,
   isStandaloneExecutable,
   isValidScriptId,
+  PROJECT_CWD_ENV,
+  pluginExecArgv,
+  pluginNeutralCwd,
   RUN_SCRIPT_ARG,
   selfSpawn,
 } from "./self-spawn.ts"
@@ -370,5 +373,47 @@ describe("childEnv", () => {
 
   it("is the same function on a SelfSpawn", () => {
     expect(selfSpawn(SOURCE).childEnv({ X: "1", BUN_BE_BUN: "1" })).toEqual({ X: "1" })
+  })
+})
+
+describe("plugin subprocess neutral folder", () => {
+  it("PROJECT_CWD_ENV names the project folder", () => {
+    expect(PROJECT_CWD_ENV).toBe("MINIMAL_AGENT_CWD")
+  })
+
+  it("pluginNeutralCwd is an empty absolute directory outside the project, the same each call", () => {
+    const dir = pluginNeutralCwd()
+    expect(fs.statSync(dir).isDirectory()).toBe(true)
+    expect(fs.readdirSync(dir)).toEqual([])
+    expect(pluginNeutralCwd()).toBe(dir)
+    expect(dir).not.toBe(process.cwd())
+  })
+
+  it("pluginExecArgv starts a Bun shebang script with this Bun and the isolation flags", () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), "ma-pluginexec-"))
+    try {
+      const bunScript = join(dir, "bun.ts")
+      fs.writeFileSync(bunScript, "#!/usr/bin/env bun\nconsole.log(1)\n")
+      const shScript = join(dir, "sh.sh")
+      fs.writeFileSync(shScript, "#!/bin/sh\necho 1\n")
+      const noShebang = join(dir, "plain")
+      fs.writeFileSync(noShebang, "echo 1\n")
+      expect(pluginExecArgv(bunScript, ["a"], { standalone: false, execPath: "/b" })).toEqual([
+        "/b",
+        ...FLAGS,
+        bunScript,
+        "a",
+      ])
+      expect(pluginExecArgv(bunScript, [], { standalone: true, execPath: "/bin" })).toEqual([
+        bunScript,
+      ])
+      expect(pluginExecArgv(shScript, [], { standalone: false, execPath: "/b" })).toEqual([shScript])
+      expect(pluginExecArgv(noShebang, ["x"], { standalone: false, execPath: "/b" })).toEqual([
+        noShebang,
+        "x",
+      ])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

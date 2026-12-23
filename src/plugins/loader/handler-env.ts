@@ -10,7 +10,7 @@
  * @module plugins/loader/handler-env
  */
 
-import { childEnv } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+import { childEnv, PROJECT_CWD_ENV } from "@minimal-agent/core/plugin-api/utils/self-spawn"
 
 import { agentContextToEnv } from "../agent-context.ts"
 import type { AgentContext } from "../types.ts"
@@ -24,13 +24,16 @@ export interface HandlerStdio {
 
 /**
  * `process.env` without `BUN_BE_BUN`, then the agent identity
- * (`MINIMAL_AGENT_*`). This is `ctx.env` and the env of every subprocess
- * handler (tool, fragment, event), so a plugin command never inherits
- * `BUN_BE_BUN` (see `plugin-api/utils/self-spawn`).
+ * (`MINIMAL_AGENT_*`) and the project folder (`MINIMAL_AGENT_CWD`). This is
+ * `ctx.env` and the env of every subprocess handler (tool, fragment, event),
+ * so a plugin command never inherits `BUN_BE_BUN` (see
+ * `plugin-api/utils/self-spawn`). A subprocess starts in a neutral folder
+ * and reads the project folder from `MINIMAL_AGENT_CWD`.
  */
 export function buildHandlerEnv(agent: AgentContext | undefined): Record<string, string> {
   return {
     ...childEnv(process.env),
+    [PROJECT_CWD_ENV]: process.cwd(),
     ...(agent ? agentContextToEnv(agent) : {}),
   }
 }

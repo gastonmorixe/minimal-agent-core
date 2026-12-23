@@ -11,6 +11,10 @@ latest-unreleased:
     type: fix
     status: unreleased
     detail: "Todo 007. The wrap-up final turn no longer retries a watchdog cut of an attempt that was in flight: wrapUpRetryWaitMs returns undefined for the tags attempt_too_long and stream_idle (IN_FLIGHT_CUT_TAGS in src/sdk/wrap-up.ts). Before, the 18 s attempt limit (WRAP_UP_ATTEMPT_TIMEOUT_MS) cut the final request, and the final turn sent the same prompt again at once, about 18 s apart. The provider may still complete and bill the first request, so the same prompt was billed two times. The watchdog starts with the attempt, when the request body is in the network client, so a cut does not prove that the provider got no request. (stream_truncated has no class and never retried.) A transient failure before any request byte went out (for example network_error) and a short Retry-After still retry, inside the 40 s deadline."
+  - id: "2026-12-23-plugin-subprocess-neutral-cwd"
+    type: security
+    status: unreleased
+    detail: "Security (todo 003). Plugin subprocess handlers (tool, event, prompt fragment) start in a neutral empty folder, not in the project folder, so Bun reads no tsconfig.json, jsconfig.json, bunfig.toml or .env of the project. New exports in ./plugin-api/utils/self-spawn: PROJECT_CWD_ENV (MINIMAL_AGENT_CWD), PLUGIN_DIR_ENV (TUI_PLUGIN_DIR), pluginNeutralCwd(), pluginExecArgv() and hasBunShebang(). A command whose first line names bun is started by this Bun with BUN_ISOLATION_FLAGS before the script path. The project folder arrives as MINIMAL_AGENT_CWD and the package dir as TUI_PLUGIN_DIR. buildHandlerEnv sets MINIMAL_AGENT_CWD to process.cwd(). Change for plugins: a subprocess that reads $PWD for the project must read MINIMAL_AGENT_CWD instead."
   - id: "2026-12-23-project-plugin-trust"
     type: security
     status: unreleased

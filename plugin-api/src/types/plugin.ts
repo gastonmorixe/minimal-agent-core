@@ -426,7 +426,10 @@ export interface TUIContext {
   trigger: TUITrigger
   /** Plugin package directory (absolute). Use as the base for relative paths. */
   packageDir: string
-  /** The agent's current working directory. */
+  /**
+   * The agent's current working directory. A subprocess handler starts in a
+   * neutral folder, not here: it reads this value from `MINIMAL_AGENT_CWD`.
+   */
   cwd: string
   /** Plugin-scoped environment. The loader injects `TUI_PLUGIN_PROTOCOL=1`. */
   env: Record<string, string>

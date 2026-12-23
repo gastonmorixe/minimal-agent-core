@@ -9,7 +9,13 @@
 import { existsSync, readdirSync, statSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
-import { childEnv } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+import {
+  childEnv,
+  PLUGIN_DIR_ENV,
+  PROJECT_CWD_ENV,
+  pluginExecArgv,
+  pluginNeutralCwd,
+} from "@minimal-agent/core/plugin-api/utils/self-spawn"
 
 import { consumeStreamBounded } from "../../../plugin-api/src/utils/bounded-drain.ts"
 import type { SyntheticTextResolver } from "../../agent/synthetic-text.ts"
@@ -411,13 +417,21 @@ export async function invokeSubprocess(
   // don't launch a child only to immediately kill it.
   if (signal?.aborted) return abortedResult()
 
-  const proc = Bun.spawn([exe, ...args], {
+  // The handler starts in a neutral folder, so Bun reads no tsconfig.json,
+  // jsconfig.json, bunfig.toml or .env of the project. A Bun shebang script
+  // runs through this Bun with the isolation flags. The project folder is
+  // `MINIMAL_AGENT_CWD`; the package dir is `TUI_PLUGIN_DIR`.
+  const proc = Bun.spawn(pluginExecArgv(exe, args), {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
-    cwd: ctx.packageDir,
+    cwd: pluginNeutralCwd(),
     // `childEnv` drops `BUN_BE_BUN` even when a caller built `ctx.env` itself.
-    env: childEnv(ctx.env),
+    env: childEnv({
+      ...ctx.env,
+      [PROJECT_CWD_ENV]: ctx.cwd,
+      [PLUGIN_DIR_ENV]: ctx.packageDir,
+    }),
     // Own process group so an abort can group-kill any descendants the
     // handler forked (mirrors core's execBash in src/tools.ts). Without
     // this, a double-forked grandchild keeps the stdout pipe open and the

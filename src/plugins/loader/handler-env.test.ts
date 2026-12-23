@@ -45,6 +45,7 @@ describe("plugin handler env drops BUN_BE_BUN", () => {
     const env = buildHandlerEnv(undefined)
     expect(env.BUN_BE_BUN).toBeUndefined()
     expect(env.PATH).toBe(process.env.PATH as string)
+    expect(env.MINIMAL_AGENT_CWD).toBe(process.cwd())
   })
 
   it("a tool subprocess handler does not see it, even from a hand-built ctx.env", async () => {
