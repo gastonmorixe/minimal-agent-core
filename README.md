@@ -230,6 +230,10 @@ The CLI uses these roots:
 ../minimal-agent-plugins/              embedded: the dev checkout next to the CLI repo
 ```
 
+Project plugins are code of the start folder. A host passes its roots through
+`gateProjectPlugins` (`@minimal-agent/core/host-kit/plugin-loader`), which
+removes each project root that the user did not approve.
+
 A compiled CLI binary also carries every first-party plugin inside it, below
 all three roots.
 

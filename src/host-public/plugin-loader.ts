@@ -6,7 +6,8 @@
  *
  * Also re-exports the plugin root types and `providerRootsOf` from
  * `src/plugins/loader/roots.ts` (S40). The host computes every plugin
- * root and passes them in as data.
+ * root and passes them in as data. A host must pass its roots through
+ * `gateProjectPlugins` first, so that project plugins need an approval.
  *
  * @module host-public/plugin-loader
  */
@@ -18,6 +19,16 @@ export {
 } from "../infra/child-registry.ts"
 export type { ContractCheckResult } from "../plugins/loader/contract-owners.ts"
 export type { PromptRole } from "../plugins/loader/helpers.ts"
+export {
+  approveProjectPlugins,
+  type BlockedProjectPlugins,
+  gateProjectPlugins,
+  type ProjectPluginsBlockReason,
+  type ProjectTrustOptions,
+  type ProjectTrustResult,
+  projectTrustPath,
+  TRUST_PROJECT_PLUGINS_ENV,
+} from "../plugins/loader/project-trust.ts"
 export type {
   PromptFragmentSpan,
   PromptProvenance,

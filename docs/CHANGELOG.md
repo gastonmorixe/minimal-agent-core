@@ -7,6 +7,10 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2026-12-23T15:47:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-project-plugin-trust"
+    type: security
+    status: unreleased
+    detail: "New in ./host-kit/plugin-loader: gateProjectPlugins, approveProjectPlugins, projectTrustPath and TRUST_PROJECT_PLUGINS_ENV. A host passes its plugin roots through the gate, which removes each project root that the user did not approve. The approval is in <agent home>/project-plugins.json, by real path and content hash."
   - id: "2026-12-23-bun-isolation-flags"
     type: fix
     status: unreleased
@@ -479,6 +483,15 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Fixed
 
+- 2026-12-23: **A host can hold back project plugins until the user approves
+  them.** New in `./host-kit/plugin-loader`: `gateProjectPlugins` removes each
+  project root that is not approved, and `approveProjectPlugins` records an
+  approval in `<agent home>/project-plugins.json`. An approval is for one real
+  path and one content hash of all files, so a change needs a new one. An
+  unreadable root cannot be approved.
+  `MINIMAL_AGENT_TRUST_PROJECT_PLUGINS=1` (`TRUST_PROJECT_PLUGINS_ENV`) is the
+  env value for one run. `PluginLoader` and `bootHost` do not call the gate:
+  each host must do it.
 - 2026-12-23: **Bun does not run project code before a `selfSpawn` child
   starts from source.** `selfSpawn().agent()` and `.script()` put the new
   `BUN_ISOLATION_FLAGS` (`--config=/dev/null`, `--no-env-file`,
