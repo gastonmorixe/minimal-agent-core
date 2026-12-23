@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T17:52:28-0500"
+updated-at: "2026-12-23T18:14:59-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-cache-did-summary"
+    type: feat
+    status: unreleased
+    detail: "Additive, todo 009 (Phase 3 of the thinking-cache work). New contract in ./plugin-api/types/cache-break (exported from ./plugin-api): CACHE_DID_SUMMARY = \"cache.didSummary\", CacheMissCategory = fixable | expected | external | unknown, CacheSummaryMiss and CacheSummaryPayload (one summary for each session, at the milestones, not one warning for each turn). The cache plugin sends it. Core sends and changes no request: a miss is a cost, never an error, and no resend."
   - id: "2026-12-23-wrap-up-no-retry-after-cut"
     type: fix
     status: unreleased
@@ -15,6 +19,7 @@ latest-unreleased:
     type: security
     status: unreleased
     detail: "Security (todo 003). Plugin subprocess handlers (tool, event, prompt fragment) start in a neutral empty folder, not in the project folder, so Bun reads no tsconfig.json, jsconfig.json, bunfig.toml or .env of the project. New exports in ./plugin-api/utils/self-spawn: PROJECT_CWD_ENV (MINIMAL_AGENT_CWD), PLUGIN_DIR_ENV (TUI_PLUGIN_DIR), pluginNeutralCwd(), pluginExecArgv() and hasBunShebang(). A command whose first line names bun is started by this Bun with BUN_ISOLATION_FLAGS before the script path. The project folder arrives as MINIMAL_AGENT_CWD and the package dir as TUI_PLUGIN_DIR. buildHandlerEnv sets MINIMAL_AGENT_CWD to process.cwd(). Change for plugins: a subprocess that reads $PWD for the project must read MINIMAL_AGENT_CWD instead."
+
   - id: "2026-12-23-project-plugin-trust"
     type: security
     status: unreleased
@@ -536,6 +541,14 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Added
 
+- 2026-12-23: **Cache-miss summary contract (`cache.didSummary`).** Todo 009.
+  `plugin-api/types/cache-break` (exported from `./plugin-api`) adds
+  `CACHE_DID_SUMMARY`, the type `CacheMissCategory` (`fixable`, `expected`,
+  `external`, `unknown`), `CacheSummaryMiss` and `CacheSummaryPayload`. The
+  cache plugin (`ma-cache-plugin`) sends ONE `cache.didSummary` bus event for
+  each session at the milestones instead of one warning for each turn. A
+  summary is loud only for a `fixable` miss with a real cost. A miss is a
+  cost, never an error: core changes no request and sends no resend.
 - 2026-12-23: **`ctx.hookEvents` for configuration hooks.** Hook and command
   handlers get an optional port, `HookEvents` in `plugin-api/types/plugin`,
   with `on(name, fn)` and `isPrivate(name)`. It subscribes to one exact
