@@ -472,6 +472,7 @@ export type SessionStoreRecord =
       readonly reason?: string
       readonly reprobeAfterCompactions?: number
       readonly compactionsSinceLatch?: number
+      readonly keepFromAssistantIndex?: number
     }
   | {
       kind: "attach"

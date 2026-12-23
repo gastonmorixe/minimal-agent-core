@@ -256,6 +256,82 @@ describe("thinking_policy persistence, restore, and fork", () => {
     expect(store.cleanupIfUnused()).toBe(true)
   })
 
+  it("fork of a meta + thinking_policy-only session does not mark hasConversation", () => {
+    const parent = SessionStore.open(openOpts("sid-parent-meta-only"))
+    parent.appendThinkingPolicy({
+      ts: "2026-12-01T00:00:01.000Z",
+      mode: "keep",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 1,
+    })
+
+    const forked = SessionStore.fork({
+      srcSid: "sid-parent-meta-only",
+      dstSid: "sid-fork-meta-only",
+      model: "test-model",
+      cwd: "/tmp/work",
+      systemHash: "sys1",
+      toolsHash: "tools1",
+      agentVersion: "0.1.0",
+      dir,
+      now: () => new Date("2026-12-01T00:01:00.000Z"),
+    })
+
+    expect(lastThinkingPolicy(loadSession("sid-fork-meta-only", dir).records)).toEqual({
+      kind: "thinking_policy",
+      ts: "2026-12-01T00:00:01.000Z",
+      mode: "keep",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 1,
+    })
+    expect(forked.cleanupIfUnused()).toBe(true)
+  })
+
+  it("validates and round-trips keepFromAssistantIndex on thinking_policy records", () => {
+    const store = SessionStore.open(openOpts("sid-keep-from"))
+    store.appendThinkingPolicy({
+      ts: "2026-12-01T00:00:05.000Z",
+      mode: "keep",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 2,
+    })
+    expect(lastThinkingPolicy(loadSession("sid-keep-from", dir).records)).toEqual({
+      kind: "thinking_policy",
+      ts: "2026-12-01T00:00:05.000Z",
+      mode: "keep",
+      ladderStep: "keep",
+      keepFromAssistantIndex: 2,
+    })
+
+    expect(
+      isThinkingPolicyRecord({
+        kind: "thinking_policy",
+        ts: "2026-12-01T00:00:05.000Z",
+        mode: "keep",
+        ladderStep: "keep",
+        keepFromAssistantIndex: 0,
+      }),
+    ).toBe(true)
+    expect(
+      isThinkingPolicyRecord({
+        kind: "thinking_policy",
+        ts: "2026-12-01T00:00:05.000Z",
+        mode: "keep",
+        ladderStep: "keep",
+        keepFromAssistantIndex: -1,
+      }),
+    ).toBe(false)
+    expect(
+      isThinkingPolicyRecord({
+        kind: "thinking_policy",
+        ts: "2026-12-01T00:00:05.000Z",
+        mode: "keep",
+        ladderStep: "keep",
+        keepFromAssistantIndex: 1.5,
+      }),
+    ).toBe(false)
+  })
+
   it("forwards appendThinkingPolicy through SessionPersistenceAdapter and SessionStorePersistence", () => {
     const store1 = SessionStore.open(openOpts("sid-adapter"))
     const adapter = new SessionPersistenceAdapter(store1)

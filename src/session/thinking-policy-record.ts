@@ -43,6 +43,14 @@ export function isThinkingPolicyRecord(rec: unknown): rec is ThinkingPolicyRecor
   ) {
     return false
   }
+  if (
+    r.keepFromAssistantIndex !== undefined &&
+    (typeof r.keepFromAssistantIndex !== "number" ||
+      !Number.isInteger(r.keepFromAssistantIndex) ||
+      r.keepFromAssistantIndex < 0)
+  ) {
+    return false
+  }
   return true
 }
 
@@ -62,6 +70,9 @@ export function buildThinkingPolicyRecord(
       : {}),
     ...(policy.compactionsSinceLatch !== undefined
       ? { compactionsSinceLatch: policy.compactionsSinceLatch }
+      : {}),
+    ...(policy.keepFromAssistantIndex !== undefined
+      ? { keepFromAssistantIndex: policy.keepFromAssistantIndex }
       : {}),
   }
 }

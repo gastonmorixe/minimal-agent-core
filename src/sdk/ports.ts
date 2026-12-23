@@ -271,6 +271,8 @@ export interface ThinkingPolicyState {
   readonly reason?: string
   readonly reprobeAfterCompactions?: number
   readonly compactionsSinceLatch?: number
+  /** 0-based assistant message index of the first assistant turn whose thinking is kept. */
+  readonly keepFromAssistantIndex?: number
 }
 
 /** Persists session records at turn boundaries. */

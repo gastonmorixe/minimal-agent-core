@@ -655,37 +655,40 @@ export class AgentCore {
     req: RoundRequest,
     round: number,
   ): AsyncGenerator<string, AttemptSend, undefined> {
-    syncThinkingPolicy(this.cacheSend, this)
-    const sent = yield* sendAttemptInto(
-      {
-        runOutputSchema: this.runOutputSchema,
-        outputSchema: this.outputSchema,
-        strict: this.strict,
-        model: this.model,
-        providerId: this.providerId,
-        messages: this.messages,
-        diagnostics: this.diagnostics,
-        credentialName: this.credentialName,
-        networkClient: this.networkClient,
-        effort: this.effort,
-        runTemp: this.runTemp,
-        speed: this.speed,
-        serviceTier: this.serviceTier,
-        thinkingDisplay: this.thinkingDisplay,
-        defaultStatusPort: this.defaultStatusPort,
-        defaultPluginEvents: this.defaultPluginEvents,
-        ...(this.idleBeat ? { tapStatusPort: this.idleBeat.tapStatusPort } : {}),
-        cacheTtl: this.cacheTtl,
-        cacheSend: this.cacheSend,
-        auth: this.auth,
-        sendFn: this.sendFn,
-        emit: (event) => this.emit(event),
-      },
-      req,
-      round,
-    )
-    syncThinkingPolicy(this.cacheSend, this)
-    return sent
+    const syncPolicy = () => syncThinkingPolicy(this.cacheSend, this)
+    try {
+      return yield* sendAttemptInto(
+        {
+          runOutputSchema: this.runOutputSchema,
+          outputSchema: this.outputSchema,
+          strict: this.strict,
+          model: this.model,
+          providerId: this.providerId,
+          messages: this.messages,
+          diagnostics: this.diagnostics,
+          credentialName: this.credentialName,
+          networkClient: this.networkClient,
+          effort: this.effort,
+          runTemp: this.runTemp,
+          speed: this.speed,
+          serviceTier: this.serviceTier,
+          thinkingDisplay: this.thinkingDisplay,
+          defaultStatusPort: this.defaultStatusPort,
+          defaultPluginEvents: this.defaultPluginEvents,
+          ...(this.idleBeat ? { tapStatusPort: this.idleBeat.tapStatusPort } : {}),
+          cacheTtl: this.cacheTtl,
+          cacheSend: this.cacheSend,
+          onPolicyChange: syncPolicy,
+          auth: this.auth,
+          sendFn: this.sendFn,
+          emit: (event) => this.emit(event),
+        },
+        req,
+        round,
+      )
+    } finally {
+      syncPolicy()
+    }
   }
 
   /** What the response record step reads and writes on this core. */

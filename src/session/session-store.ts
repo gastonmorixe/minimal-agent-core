@@ -1077,11 +1077,11 @@ export class SessionStore {
           continue
         default:
           lines.push(JSON.stringify(r))
-          // Any preserved record (user/assistant/tool_result/note/rewind)
-          // counts as conversation. A forked session that already carries
-          // history must NOT be eligible for cleanup-on-exit even if the
-          // resumed REPL session itself adds nothing new.
-          store.hasConversation = true
+          // Any preserved conversation record counts as conversation. A forked
+          // session that carries history must NOT be eligible for
+          // cleanup-on-exit, whereas metadata-only `thinking_policy` records
+          // stay consistent with `appendThinkingPolicy`.
+          if (r.kind !== "thinking_policy") store.hasConversation = true
       }
     }
     // `wx` ensures we never silently overwrite a dst that appeared

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test"
 
+import { THINKING_OMITTED_TEXT } from "../agent/cache.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import { Severity } from "../bus/diagnostic-bus.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
@@ -14,6 +15,7 @@ import {
   DEFAULT_REPROBE_AFTER_COMPACTIONS,
   isThinkingHistoryRejection,
   keepsThinkingHistory,
+  latchStripAfterProviderHeal,
   normalizeResumedMessagesForKeep,
 } from "./cache-send-policy.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
@@ -460,5 +462,98 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
     const underStripMode = normalizeResumedMessagesForKeep(msgs, undefined, "strip")
     expect(hasThinking(underStripMode[1])).toBe(true)
     expect(hasThinking(underStripMode[3])).toBe(true)
+  })
+
+  it("derives stripLatched directly from ladderStep and ignores reasonless strip switches", () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+
+    const state = createCacheSendState({ thinkingHistory: "keep" })
+    expect(state.stripLatched).toBe(false)
+    state.ladderStep = "strip"
+    expect(state.stripLatched).toBe(true)
+    state.ladderStep = "strip_all"
+    expect(state.stripLatched).toBe(true)
+    state.ladderStep = "keep"
+    expect(state.stripLatched).toBe(false)
+
+    // Plain config switch record (`ladderStep: "keep"` or missing `reason`) does not latch failure.
+    const plainSwitch = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: { mode: "strip", ladderStep: "keep" },
+    })
+    expect(plainSwitch.ladderStep).toBe("keep")
+    expect(plainSwitch.stripLatched).toBe(false)
+    expect(keepsThinkingHistory(plainSwitch, "keep-msg", "test-provider")).toBe(true)
+
+    const reasonlessStrip = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: { mode: "strip", ladderStep: "strip" },
+    })
+    expect(reasonlessStrip.ladderStep).toBe("keep")
+    expect(reasonlessStrip.stripLatched).toBe(false)
+    expect(keepsThinkingHistory(reasonlessStrip, "keep-msg", "test-provider")).toBe(true)
+  })
+
+  it("applies persisted keepFromAssistantIndex across resumes including all-thinking and redacted_thinking turns", () => {
+    const msgs = [
+      { role: "user", content: [{ type: "text", text: "u0" }] },
+      { role: "assistant", content: [think("only-thinking")] },
+      { role: "user", content: [{ type: "text", text: "u1" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "redacted_thinking", data: "opaque" },
+          { type: "text", text: "a1" },
+        ],
+      },
+      { role: "user", content: [{ type: "text", text: "u2" }] },
+      { role: "assistant", content: [think("t2"), { type: "text", text: "a2" }] },
+    ] as Message[]
+
+    const normalized = normalizeResumedMessagesForKeep(
+      msgs,
+      { mode: "keep", ladderStep: "keep", keepFromAssistantIndex: 2 },
+      "keep",
+    )
+    expect(normalized[1].content).toEqual([{ type: "text", text: THINKING_OMITTED_TEXT }])
+    expect(normalized[3].content).toEqual([{ type: "text", text: "a1" }])
+    expect(hasThinking(normalized[5])).toBe(true)
+  })
+
+  it("latchStripAfterProviderHeal latches once with structured warn data and is idempotent", () => {
+    const events: Array<{
+      source: string
+      message: string
+      structuredData?: Record<string, unknown>
+    }> = []
+    const diag = createDiagnostics({
+      emit: (e) => {
+        if (e.severity === Severity.Warning) {
+          events.push({ source: e.source, message: e.message, structuredData: e.structuredData })
+        }
+      },
+    })
+
+    const stripState = createCacheSendState({ thinkingHistory: "strip" })
+    expect(latchStripAfterProviderHeal(stripState, diag, "keep-msg")).toBe(false)
+    expect(events.length).toBe(0)
+
+    const keepState = createCacheSendState({ thinkingHistory: "keep" })
+    expect(latchStripAfterProviderHeal(keepState, diag, "keep-msg")).toBe(true)
+    expect(keepState.ladderStep).toBe("strip")
+    expect(keepState.stripLatched).toBe(true)
+    expect(keepState.lastFailureReason).toBe("provider-healed")
+    expect(events.length).toBe(1)
+    expect(events[0].source).toBe("cache.thinking-fallback")
+    expect(events[0].structuredData).toEqual({
+      model: "keep-msg",
+      from: "keep",
+      to: "strip",
+      reason: "provider-healed",
+    })
+
+    // Idempotent when already latched.
+    expect(latchStripAfterProviderHeal(keepState, diag, "keep-msg")).toBe(false)
+    expect(events.length).toBe(1)
   })
 })

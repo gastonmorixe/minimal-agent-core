@@ -30,6 +30,7 @@ import { EMPTY_RESPONSE } from "./agent-core-helpers.ts"
 import {
   type CacheSendState,
   keepsThinkingHistory,
+  latchStripAfterProviderHeal,
   latchStripAfterRejection,
   rollingCacheOptions,
 } from "./cache-send-policy.ts"
@@ -84,6 +85,8 @@ export interface SendAttemptDeps {
   cacheTtl: CacheTtl
   /** Prompt-cache flags + F2b latch (`cache-send-policy.ts`). Absent: today's request. */
   cacheSend?: CacheSendState
+  /** Called immediately after a fallback latch so the host persists before retry or abort. */
+  onPolicyChange?: () => void
   auth: AuthResult
   sendFn: TransportFn
   emit: (event: AgentEvent) => void
@@ -129,14 +132,24 @@ export async function* sendAttemptInto(
 ): AsyncGenerator<string, AttemptSend, undefined> {
   const keep = keepsThinkingHistory(deps.cacheSend, deps.model, deps.providerId)
   const first = yield* sendOnce(deps, req, round, keep)
+  // Provider-healed thinking strip: latch strip mode and persist immediately.
+  if (
+    first.kind === "response" &&
+    first.response.thinkingStripped === true &&
+    latchStripAfterProviderHeal(deps.cacheSend, deps.diagnostics, deps.model)
+  ) {
+    deps.onPolicyChange?.()
+    return first
+  }
   // F2b: the kept history was rejected before any output. Latch strip mode
-  // for the session and resend the same turn once, stripped.
+  // for the session, persist immediately, and resend the same turn once, stripped.
   if (
     first.kind === "error" &&
     keep &&
     !first.yielded &&
     latchStripAfterRejection(deps.cacheSend, first.err, deps.diagnostics, deps.model)
   ) {
+    deps.onPolicyChange?.()
     return yield* sendOnce(deps, req, round, false)
   }
   return first
