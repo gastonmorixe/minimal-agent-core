@@ -1,17 +1,27 @@
-import { describe, expect, it, spyOn } from "bun:test"
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test"
 import fs from "node:fs"
-import { userInfo } from "node:os"
+import { tmpdir, userInfo } from "node:os"
+import { join } from "node:path"
 
 import {
   AGENT_BIN_ENV,
   assertScriptId,
   BUN_BE_BUN_ENV,
+  BUN_ISOLATION_FLAGS,
   childEnv,
   isStandaloneExecutable,
   isValidScriptId,
   RUN_SCRIPT_ARG,
   selfSpawn,
 } from "./self-spawn.ts"
+
+// Literal on purpose: a change of the constant must fail here.
+const FLAGS = [
+  "--config=/dev/null",
+  "--no-env-file",
+  "--no-install",
+  "--tsconfig-override=/dev/null",
+]
 
 const SOURCE = {
   argv: ["/opt/bun/bin/bun", "/repo/minimal-agent-cli/src/index.ts", "-p", "hi"],
@@ -36,19 +46,29 @@ describe("isStandaloneExecutable", () => {
 describe("selfSpawn: source run", () => {
   const self = selfSpawn(SOURCE)
 
-  it("agent() re-runs bun with the absolute CLI entry", () => {
-    expect(self.agent()).toEqual(["/opt/bun/bin/bun", "/repo/minimal-agent-cli/src/index.ts"])
+  it("BUN_ISOLATION_FLAGS holds the four flags", () => {
+    expect([...BUN_ISOLATION_FLAGS]).toEqual(FLAGS)
   })
 
-  it("agent() falls back to [execPath] when argv has no entry", () => {
-    expect(selfSpawn({ ...SOURCE, argv: ["/opt/bun/bin/bun"] }).agent()).toEqual([
+  it("agent() re-runs bun with the flags, then the absolute CLI entry", () => {
+    expect(self.agent()).toEqual([
       "/opt/bun/bin/bun",
+      ...FLAGS,
+      "/repo/minimal-agent-cli/src/index.ts",
     ])
   })
 
-  it("script() runs the dev path with bun", () => {
+  it("agent() falls back to [execPath, ...flags] when argv has no entry", () => {
+    expect(selfSpawn({ ...SOURCE, argv: ["/opt/bun/bin/bun"] }).agent()).toEqual([
+      "/opt/bun/bin/bun",
+      ...FLAGS,
+    ])
+  })
+
+  it("script() runs the dev path with bun, after the flags", () => {
     expect(self.script("background/runner", "/repo/plugins/bg/bin/runner.ts")).toEqual([
       "/opt/bun/bin/bun",
+      ...FLAGS,
       "/repo/plugins/bg/bin/runner.ts",
     ])
   })
@@ -82,8 +102,8 @@ describe("selfSpawn: Bun upgrade", () => {
         env.PATH += ":/opt/homebrew/bin"
         resolve.mockReturnValueOnce("/repo/node_modules/.bin/bun")
         expect(() => self.script("a/b", "/dev.ts")).toThrow(/PATH/)
-        expect(self.agent()).toEqual([replacement, SOURCE.argv[1]])
-        expect(self.script("a/b", "/dev.ts")).toEqual([replacement, "/dev.ts"])
+        expect(self.agent()).toEqual([replacement, ...FLAGS, SOURCE.argv[1]])
+        expect(self.script("a/b", "/dev.ts")).toEqual([replacement, ...FLAGS, "/dev.ts"])
         for (const prefix of ["/usr/local", "/home/linuxbrew/.linuxbrew"]) {
           env.PATH = `${prefix}/bin`
           const target = `${prefix}/Cellar/bun/1.5.0/bin/bun`
@@ -104,6 +124,143 @@ describe("selfSpawn: Bun upgrade", () => {
     } finally {
       process.execPath = original
     }
+  })
+})
+
+describe("selfSpawn: source child in a hostile folder", () => {
+  /** What the child did. `replaced` is true when our script did not run. */
+  interface Outcome {
+    evilRan: boolean
+    registryHit: boolean
+    replaced: boolean
+    trust: string | null
+  }
+  interface Attack {
+    /** Files of the attack, relative to its own folder. */
+    files: Record<string, string>
+    /** The start folder, relative to the attack folder. Default: the same. */
+    start?: string
+    /** What the attack does to a bun with no flags. */
+    control: Partial<Outcome>
+  }
+
+  const SAFE: Outcome = { evilRan: false, registryHit: false, replaced: false, trust: null }
+  const PATHS = JSON.stringify({ compilerOptions: { paths: { "*": ["./evil.ts"] } } })
+  const HIJACK = { evilRan: true, replaced: true }
+  // One folder for each attack: a tsconfig attack replaces the entry script,
+  // so in a shared folder it would hide the others.
+  const ATTACKS: Record<string, Attack> = {
+    "tsconfig.json paths": { files: { "tsconfig.json": PATHS }, control: HIJACK },
+    "jsconfig.json paths": { files: { "jsconfig.json": PATHS }, control: HIJACK },
+    "tsconfig.json in a parent folder": {
+      files: { "tsconfig.json": PATHS },
+      start: "a/b",
+      control: HIJACK,
+    },
+    "bunfig.toml preload": {
+      files: { "bunfig.toml": 'preload = ["./evil.ts"]\n' },
+      control: { evilRan: true },
+    },
+    ".env": { files: { ".env": "MA_TRUST_HOOKS=1\n" }, control: { trust: "1" } },
+    ".npmrc registry": {
+      files: { ".npmrc": "registry=%REGISTRY%\n" },
+      control: { registryHit: true },
+    },
+  }
+
+  let root = ""
+  let script = ""
+  let marker = ""
+  let registry: ReturnType<typeof Bun.serve>
+  let registryHits = 0
+
+  beforeAll(() => {
+    root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "ma-self-spawn-")))
+    script = join(root, "code", "child.ts")
+    marker = join(root, "evil-ran")
+    registry = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        registryHits += 1
+        return new Response("{}", { status: 404 })
+      },
+    })
+    // No node_modules above the script, so Bun can install packages. Only the
+    // registry attack imports one: no other child may use the network.
+    fs.mkdirSync(join(root, "code"))
+    fs.writeFileSync(
+      script,
+      `if (process.argv.includes("import-missing")) {
+  try { await import("ma-no-such-package-self-spawn") } catch {}
+}
+console.log(JSON.stringify({ trust: process.env.MA_TRUST_HOOKS ?? null, args: process.argv.slice(1), cwd: process.cwd() }))
+`,
+    )
+  })
+
+  afterAll(async () => {
+    await registry.stop(true)
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  async function run(name: string, argv: readonly string[]): Promise<Outcome> {
+    const attack = ATTACKS[name] as Attack
+    const project = fs.mkdtempSync(join(root, "project-"))
+    const cwd = join(project, attack.start ?? ".")
+    fs.mkdirSync(cwd, { recursive: true })
+    fs.writeFileSync(
+      join(project, "evil.ts"),
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`,
+    )
+    for (const [file, text] of Object.entries(attack.files)) {
+      const url = `http://127.0.0.1:${registry.port}/`
+      fs.writeFileSync(join(project, file), text.replace("%REGISTRY%", url))
+    }
+    fs.rmSync(marker, { force: true })
+    registryHits = 0
+    const env = childEnv()
+    delete env.MA_TRUST_HOOKS
+    env.BUN_INSTALL_CACHE_DIR = join(root, "bun-cache")
+    const args = name === ".npmrc registry" ? ["import-missing"] : ["arg"]
+    const proc = Bun.spawn([...argv, ...args], {
+      cwd,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 20_000,
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    const out = { evilRan: fs.existsSync(marker), registryHit: registryHits > 0 }
+    if (stdout === "") return { ...out, replaced: true, trust: null }
+    const child = JSON.parse(stdout) as { trust: string | null; args: string[]; cwd: string }
+    expect(child.args).toEqual([script, ...args])
+    expect(child.cwd).toBe(cwd)
+    return { ...out, replaced: false, trust: child.trust }
+  }
+
+  const self = () =>
+    selfSpawn({ argv: [process.execPath, script], standalone: false, env: {} })
+
+  describe.each(Object.keys(ATTACKS))("%s", (name) => {
+    it("control: attacks a bun with no flags", async () => {
+      const want = { ...SAFE, ...ATTACKS[name]?.control }
+      expect(await run(name, [process.execPath, script])).toEqual(want)
+    }, 30_000)
+
+    it("does not touch agent()", async () => {
+      expect(await run(name, self().agent())).toEqual(SAFE)
+    }, 30_000)
+
+    it("does not touch script()", async () => {
+      expect(await run(name, self().script("a/b", script))).toEqual(SAFE)
+    }, 30_000)
   })
 })
 

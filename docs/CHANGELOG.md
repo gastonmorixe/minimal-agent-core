@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T15:36:04-0500"
+updated-at: "2026-12-23T15:47:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-bun-isolation-flags"
+    type: fix
+    status: unreleased
+    detail: "Security. New export BUN_ISOLATION_FLAGS in ./plugin-api/utils/self-spawn: --config=/dev/null, --no-env-file, --no-install, --tsconfig-override=/dev/null. From source, selfSpawn().agent() is [execPath, ...flags, argv[1]] and script() is [execPath, ...flags, devPath], so a child does not use the tsconfig.json or jsconfig.json paths (also of a parent folder, they can replace even the absolute entry script), run the bunfig.toml preload, read the .env, or install packages from the .npmrc registry of the folder where it starts. The override also applies to the script and its imports: plugin code from source cannot use tsconfig paths. The compiled argv and the MINIMAL_AGENT_BIN override do not change: an override that starts bun must carry the flags itself. A test that asserts an exact source argv must add the flags."
   - id: "2026-12-23-system-cache-marker-cap-2"
     type: change
     status: unreleased
@@ -474,6 +478,21 @@ write-ups live under [`docs/changes/`](changes/); research handoffs under
 BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Precedence is project > user > embedded.
 
 ### Fixed
+
+- 2026-12-23: **Bun does not run project code before a `selfSpawn` child
+  starts from source.** `selfSpawn().agent()` and `.script()` put the new
+  `BUN_ISOLATION_FLAGS` (`--config=/dev/null`, `--no-env-file`,
+  `--no-install`, `--tsconfig-override=/dev/null`) before the script path.
+  Before, the folder where the child started could run its code with no trust
+  prompt: the `paths` of a `tsconfig.json` or `jsconfig.json` (also in a
+  parent folder) replaced the script, and a `bunfig.toml` preload ran. Bun
+  also read its `.env`. Code that runs from source thus cannot use `paths` of
+  its own `tsconfig.json`, and Bun does not install a missing package for it:
+  run `bun install` in the plugin. The compiled argv and the
+  `MINIMAL_AGENT_BIN` override do not change. An override that starts `bun`
+  must carry the flags itself. This is only about the files that Bun reads.
+  The loader still runs the plugins of the `project` root with no trust
+  prompt.
 
 - 2026-12-23: **Self-heal for Claude 5.6 stop and history errors.** A
   response with the new stop reason `schema_enforcement_failed` is discarded:

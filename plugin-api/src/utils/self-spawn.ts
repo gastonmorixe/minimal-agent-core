@@ -9,12 +9,20 @@
  * | `process.argv` | `[<bun>, <abs entry .ts>, ...]` | `["bun", "/$bunfs/root/<name>", ...]` |
  * | `process.execPath` | the bun binary | the agent binary |
  * | a plugin script | a real `.ts` file on disk | an embedded module, no disk path |
+ * | child argv | `[<bun>, ...flags, <script>]` | `[<binary>]` or `[<binary>, "__run", <id>]` |
  *
  * {@link selfSpawn} hides that. `agent()` is the argv prefix for a child
  * agent, and `script(id, devPath)` is the argv for a plugin entry script.
  * From source a script runs from its disk path. In a binary it runs through
  * the hidden `<binary> __run <id>` dispatch (the CLI owns it), because
  * `BUN_BE_BUN=1 <binary> /$bunfs/...` cannot load an embedded module.
+ *
+ * ## Why a source child gets {@link BUN_ISOLATION_FLAGS}
+ *
+ * Bun reads `tsconfig.json`, `bunfig.toml` and `.env` from the folder where it
+ * starts, before the first line of the script. That folder is the project of
+ * the user, and it can be untrusted. A child does not inherit the flags of its parent, so
+ * each source argv carries them. A compiled binary does not need them.
  *
  * ## Why `childEnv` strips `BUN_BE_BUN`
  *
@@ -91,8 +99,39 @@ function sourceBun(opts: SelfSpawnOptions): string {
 export const BUN_BE_BUN_ENV = "BUN_BE_BUN"
 
 /**
+ * The Bun flags that keep a source run away from the files of the folder
+ * where it starts. Without them, an untrusted project runs its own code or
+ * sets env variables with no trust prompt:
+ *
+ * - `--config=/dev/null`: no project `bunfig.toml` (its `preload` runs code).
+ * - `--no-env-file`: no project `.env`.
+ * - `--no-install`: no automatic package install, for which a project
+ *   `.npmrc` can name the registry.
+ * - `--tsconfig-override=/dev/null`: no project `tsconfig.json` or
+ *   `jsconfig.json`, also not from a parent folder. Its `paths` can map even
+ *   the absolute path of the script to a file of the project. The override
+ *   also applies to the script and its imports, so code that runs from source
+ *   cannot use `paths` or other options of its own `tsconfig.json`.
+ *
+ * All four are necessary, and a new Bun version can read more files. The
+ * tests start a real child against each attack, one folder for each.
+ *
+ * Put them BEFORE the script path: after it, they are arguments of the
+ * script. The `=` is mandatory. Bun shows them in `process.execArgv`, not in
+ * `process.argv`.
+ */
+export const BUN_ISOLATION_FLAGS: readonly string[] = [
+  "--config=/dev/null",
+  "--no-env-file",
+  "--no-install",
+  "--tsconfig-override=/dev/null",
+]
+
+/**
  * The env var that overrides the child-agent argv (whitespace-separated, for
- * example `"bun /path/to/src/index.ts"`). Kept from the sub-agents plugin.
+ * example `"/path/to/minimal-agent"`). Kept from the sub-agents plugin. The
+ * value is used as it is: an override that starts `bun` must carry
+ * {@link BUN_ISOLATION_FLAGS} itself, before the script path.
  */
 export const AGENT_BIN_ENV = "MINIMAL_AGENT_BIN"
 
@@ -165,13 +204,15 @@ export interface SelfSpawn {
   /**
    * The argv prefix that starts another minimal-agent. Append normal CLI
    * flags. `MINIMAL_AGENT_BIN` wins when set (split on whitespace). Else
-   * `[execPath, <abs cli entry>]` from source and `[execPath]` compiled.
+   * `[execPath, ...BUN_ISOLATION_FLAGS, <abs cli entry>]` from source and
+   * `[execPath]` compiled.
    */
   agent(): string[]
   /**
    * The argv that runs the plugin entry script `id` (`"<plugin-id>/<name>"`).
-   * From source: `[execPath, devPath]`, Bun runs the file. Compiled:
-   * `[execPath, "__run", id]`, the CLI dispatch imports the embedded module.
+   * From source: `[execPath, ...BUN_ISOLATION_FLAGS, devPath]`, Bun runs the
+   * file. Compiled: `[execPath, "__run", id]`, the CLI dispatch imports the
+   * embedded module.
    * Append the script's own arguments.
    *
    * @throws Error when `id` is not a valid script id, or `devPath` is not
@@ -204,7 +245,7 @@ export function selfSpawn(opts: SelfSpawnOptions = {}): SelfSpawn {
       if (standalone()) return [execPath()]
       const entry = argv()[1]
       const bun = sourceBun(opts)
-      return entry ? [bun, entry] : [bun]
+      return entry ? [bun, ...BUN_ISOLATION_FLAGS, entry] : [bun, ...BUN_ISOLATION_FLAGS]
     },
     script(id, devPath) {
       assertScriptId(id)
@@ -214,7 +255,7 @@ export function selfSpawn(opts: SelfSpawnOptions = {}): SelfSpawn {
           `selfSpawn().script(${JSON.stringify(id)}): devPath must be absolute, got ${JSON.stringify(devPath)}`,
         )
       }
-      return [sourceBun(opts), devPath]
+      return [sourceBun(opts), ...BUN_ISOLATION_FLAGS, devPath]
     },
     childEnv(env) {
       return childEnv(env)
