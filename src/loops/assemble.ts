@@ -363,6 +363,11 @@ export interface BuildAgentCoreDeps {
    * a `run(input, {resume: true})` call.
    */
   initialCheckpoint?: AgentCoreConfig["initialCheckpoint"]
+  /**
+   * Restored thinking-history policy state from the session log's latest
+   * `thinking_policy` record (resume / fork).
+   */
+  initialThinkingPolicy?: AgentCoreConfig["initialThinkingPolicy"]
   /** Plugin loader (tools + prompt fragments + modes). Null when no plugins. */
   loader: PluginLoader | null
   /** Mode manager. Null when modes are disabled. */
@@ -685,6 +690,9 @@ export async function buildAgentCore(deps: BuildAgentCoreDeps): Promise<AgentCor
     ...(deps.thinkingHistory !== undefined ? { thinkingHistory: deps.thinkingHistory } : {}),
     ...(deps.initialMessages !== undefined ? { initialMessages: deps.initialMessages } : {}),
     ...(deps.initialCheckpoint !== undefined ? { initialCheckpoint: deps.initialCheckpoint } : {}),
+    ...(deps.initialThinkingPolicy !== undefined
+      ? { initialThinkingPolicy: deps.initialThinkingPolicy }
+      : {}),
     ports,
     ...(deps.sendFn !== undefined ? { sendFn: deps.sendFn } : {}),
     ...(deps.networkClient !== undefined ? { networkClient: deps.networkClient } : {}),
@@ -892,6 +900,9 @@ export async function openAgentCoreSession(
       : {}),
     ...(deps.initialMessages !== undefined ? { initialMessages: deps.initialMessages } : {}),
     ...(deps.initialCheckpoint !== undefined ? { initialCheckpoint: deps.initialCheckpoint } : {}),
+    ...(deps.initialThinkingPolicy !== undefined
+      ? { initialThinkingPolicy: deps.initialThinkingPolicy }
+      : {}),
     ...(deps.sendFn !== undefined ? { sendFn: deps.sendFn } : {}),
     ...(deps.networkClient !== undefined ? { networkClient: deps.networkClient } : {}),
     toolRegistry,

@@ -62,7 +62,7 @@ import {
   startRunTools,
   toolBatchGate,
 } from "./agent-core-runaway.ts"
-import { type CacheSendState, createCacheSendState } from "./cache-send-policy.ts"
+import { type CacheSendState, initCacheSend, syncThinkingPolicy } from "./cache-send-policy.ts"
 import { CompactJob } from "./compact-job.ts"
 import {
   cappedNotice,
@@ -290,9 +290,10 @@ export class AgentCore {
     this.serviceTier = config.serviceTier
     this.thinkingDisplay = config.thinkingDisplay
     this.cacheTtl = config.cacheTtl ?? DEFAULT_CACHE_TTL
-    this.cacheSend = createCacheSendState(config)
+    const seeded = initCacheSend(config)
+    this.cacheSend = seeded.state
     this.systemPromptOverrides = config.systemPromptOverrides
-    for (const m of config.initialMessages ?? []) this.messages.push(m)
+    for (const m of seeded.messages) this.messages.push(m)
   }
 
   getModel(): string {
@@ -654,7 +655,8 @@ export class AgentCore {
     req: RoundRequest,
     round: number,
   ): AsyncGenerator<string, AttemptSend, undefined> {
-    return yield* sendAttemptInto(
+    syncThinkingPolicy(this.cacheSend, this)
+    const sent = yield* sendAttemptInto(
       {
         runOutputSchema: this.runOutputSchema,
         outputSchema: this.outputSchema,
@@ -682,6 +684,8 @@ export class AgentCore {
       req,
       round,
     )
+    syncThinkingPolicy(this.cacheSend, this)
+    return sent
   }
 
   /** What the response record step reads and writes on this core. */

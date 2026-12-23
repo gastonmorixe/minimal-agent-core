@@ -11,8 +11,10 @@ import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
 import {
   type CacheSendState,
   createCacheSendState,
+  DEFAULT_REPROBE_AFTER_COMPACTIONS,
   isThinkingHistoryRejection,
   keepsThinkingHistory,
+  normalizeResumedMessagesForKeep,
 } from "./cache-send-policy.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
 import { emptyRunTemperature } from "./run-temperature.ts"
@@ -353,5 +355,110 @@ describe("sendAttemptInto with the cache flags", () => {
     )) as { kind: string }
     expect(result.kind).toBe("error")
     expect(seen.length).toBe(1)
+  })
+})
+
+describe("initialThinkingPolicy hydration and strip-to-keep normalization", () => {
+  afterEach(() => clearModelRegistry())
+
+  it("hydrates ladderStep, reprobe counters, reason, and stripLatched from initialThinkingPolicy", () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+
+    const freshKeep = createCacheSendState({ thinkingHistory: "keep" })
+    expect(freshKeep).toEqual({
+      anchor: true,
+      thinkingHistory: "keep",
+      ladderStep: "keep",
+      reprobeAfterCompactions: DEFAULT_REPROBE_AFTER_COMPACTIONS,
+      compactionsSinceLatch: 0,
+      stripLatched: false,
+    })
+    expect(keepsThinkingHistory(freshKeep, "keep-msg", "test-provider")).toBe(true)
+
+    const latchedStrip = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: {
+        mode: "strip",
+        ladderStep: "strip",
+        reason: "thinking_rejected",
+        reprobeAfterCompactions: 3,
+        compactionsSinceLatch: 1,
+      },
+    })
+    expect(latchedStrip).toEqual({
+      anchor: true,
+      thinkingHistory: "keep",
+      ladderStep: "strip",
+      reprobeAfterCompactions: 3,
+      compactionsSinceLatch: 1,
+      lastFailureReason: "thinking_rejected",
+      stripLatched: true,
+    })
+    expect(keepsThinkingHistory(latchedStrip, "keep-msg", "test-provider")).toBe(false)
+
+    const latchedStripAll = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: {
+        mode: "strip",
+        ladderStep: "strip_all",
+        reason: "second_rejection",
+        reprobeAfterCompactions: 5,
+        compactionsSinceLatch: 2,
+      },
+    })
+    expect(latchedStripAll).toEqual({
+      anchor: true,
+      thinkingHistory: "keep",
+      ladderStep: "strip_all",
+      reprobeAfterCompactions: 5,
+      compactionsSinceLatch: 2,
+      lastFailureReason: "second_rejection",
+      stripLatched: true,
+    })
+    expect(keepsThinkingHistory(latchedStripAll, "keep-msg", "test-provider")).toBe(false)
+
+    const stripModeRestoredAll = createCacheSendState({
+      thinkingHistory: "strip",
+      initialThinkingPolicy: {
+        mode: "strip",
+        ladderStep: "strip_all",
+        reason: "latched",
+        reprobeAfterCompactions: 4,
+        compactionsSinceLatch: 2,
+      },
+    })
+    expect(stripModeRestoredAll.ladderStep).toBe("strip_all")
+    expect(stripModeRestoredAll.stripLatched).toBe(false)
+    expect(stripModeRestoredAll.lastFailureReason).toBe("latched")
+  })
+
+  it("normalizeResumedMessagesForKeep strips older thinking once for legacy or mode:strip, preserves mode:keep", () => {
+    const msgs = history()
+
+    const legacyNormalized = normalizeResumedMessagesForKeep(msgs, undefined, "keep")
+    expect(hasThinking(legacyNormalized[1])).toBe(false)
+    expect(hasThinking(legacyNormalized[3])).toBe(true)
+    // Input array is never mutated.
+    expect(hasThinking(msgs[1])).toBe(true)
+
+    const stripNormalized = normalizeResumedMessagesForKeep(
+      msgs,
+      { mode: "strip", ladderStep: "strip" },
+      "keep",
+    )
+    expect(hasThinking(stripNormalized[1])).toBe(false)
+    expect(hasThinking(stripNormalized[3])).toBe(true)
+
+    const keepPreserved = normalizeResumedMessagesForKeep(
+      msgs,
+      { mode: "keep", ladderStep: "keep" },
+      "keep",
+    )
+    expect(hasThinking(keepPreserved[1])).toBe(true)
+    expect(hasThinking(keepPreserved[3])).toBe(true)
+
+    const underStripMode = normalizeResumedMessagesForKeep(msgs, undefined, "strip")
+    expect(hasThinking(underStripMode[1])).toBe(true)
+    expect(hasThinking(underStripMode[3])).toBe(true)
   })
 })

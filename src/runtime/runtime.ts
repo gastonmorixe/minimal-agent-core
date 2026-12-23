@@ -23,7 +23,11 @@ import {
   type SessionDiagnostics,
 } from "../diagnostics/hub.ts"
 import { eventLogFilePath } from "../session/event-log.ts"
-import { lastTurnRoundCheckpoint, loadSession } from "../session/session-restore.ts"
+import {
+  lastThinkingPolicy,
+  lastTurnRoundCheckpoint,
+  loadSession,
+} from "../session/session-restore.ts"
 import { defaultSessionsDir, SessionStore } from "../session/session-store.ts"
 
 import { Session, type SessionOptions } from "./session.ts"
@@ -57,7 +61,12 @@ export interface OpenSessionOptions extends SessionOptions {
 /** `runtime.resumeSession` options: like {@link OpenSessionOptions}, minus what resume derives from disk. */
 export type ResumeSessionOptions = Omit<
   OpenSessionOptions,
-  "id" | "initialMessages" | "initialCheckpoint" | "model" | "eventLogPath"
+  | "id"
+  | "initialMessages"
+  | "initialCheckpoint"
+  | "initialThinkingPolicy"
+  | "model"
+  | "eventLogPath"
 > & {
   /** Overrides the model recorded in the session's `meta` record. */
   model?: string
@@ -182,6 +191,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): Runtime {
         existsOk: true,
       })
       const checkpoint = lastTurnRoundCheckpoint(loaded.records) ?? undefined
+      const thinkingPolicy = lastThinkingPolicy(loaded.records)
       return open(
         id,
         {
@@ -189,6 +199,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): Runtime {
           model,
           initialMessages: loaded.messages,
           ...(checkpoint ? { initialCheckpoint: checkpoint } : {}),
+          ...(thinkingPolicy ? { initialThinkingPolicy: thinkingPolicy } : {}),
           sessionPersistence:
             sessionOptions.sessionPersistence ?? new SessionStorePersistence(store),
           ...(eventLogPath === null

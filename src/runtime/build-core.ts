@@ -38,6 +38,7 @@ import type {
   ModeProvider,
   PromptContributor,
   SessionPersistence,
+  ThinkingPolicyState,
   ToolAdvertisementFilter,
   ToolExecutor,
   ToolRegistry,
@@ -69,6 +70,8 @@ export interface RuntimeCoreDeps {
   initialMessages?: Message[]
   /** Round checkpoint to resume an unfinished turn from (S50). */
   initialCheckpoint?: RoundCheckpoint
+  /** Restored thinking-history policy state from the session log (resume / fork). */
+  initialThinkingPolicy?: ThinkingPolicyState
   systemPrompt?: string
   maxTokens?: number
   systemPromptOverrides?: SystemPromptOverrides
@@ -133,6 +136,9 @@ export function buildRuntimeCore(deps: RuntimeCoreDeps): AgentCore {
     ...(deps.thinkingHistory !== undefined ? { thinkingHistory: deps.thinkingHistory } : {}),
     ...(deps.initialMessages !== undefined ? { initialMessages: deps.initialMessages } : {}),
     ...(deps.initialCheckpoint !== undefined ? { initialCheckpoint: deps.initialCheckpoint } : {}),
+    ...(deps.initialThinkingPolicy !== undefined
+      ? { initialThinkingPolicy: deps.initialThinkingPolicy }
+      : {}),
     ...(deps.maxConcurrentToolCalls !== undefined
       ? { maxConcurrentToolCalls: deps.maxConcurrentToolCalls }
       : {}),

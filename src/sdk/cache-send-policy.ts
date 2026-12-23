@@ -18,33 +18,177 @@
  * @module sdk/cache-send-policy
  */
 
-import type { RollingCacheOptions } from "../agent/cache.ts"
+import { type RollingCacheOptions, stripStaleThinking } from "../agent/cache.ts"
 import type { ThinkingHistoryMode } from "../cache/cache-flags.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
+import type { Message } from "../llm/messages.ts"
 
+import type { SessionPersistence, ThinkingLadderStep, ThinkingPolicyState } from "./ports.ts"
 import { lookupModelEntry } from "./run-temperature.ts"
 
-/** Per-session cache flags and the F2b latch. One object per {@link AgentCore}. */
+/** Default number of compactions before re-probing `"keep"` after a fallback latch. */
+export const DEFAULT_REPROBE_AFTER_COMPACTIONS = 1
+
+/** Per-session cache flags and fallback-ladder state. One object per {@link AgentCore}. */
 export interface CacheSendState {
   readonly anchor: boolean
   readonly thinkingHistory: ThinkingHistoryMode
-  /** Set by F2b after a thinking rejection: strip for the rest of the session. */
+  /** Current fallback ladder step (`"keep"` | `"strip"` | `"strip_all"`). */
+  ladderStep: ThinkingLadderStep
+  /** Compactions required before re-probing `"keep"` after a fallback latch. */
+  reprobeAfterCompactions: number
+  /** Compactions completed since the current fallback latch was armed. */
+  compactionsSinceLatch: number
+  /** Reason for the most recent fallback latch, when latched. */
+  lastFailureReason?: string
+  /** Set by F2b after a thinking rejection (or restored latch): strip for this session. */
   stripLatched: boolean
 }
 
+/** Tracks the last persisted thinking policy per state to avoid redundant JSONL writes. */
+const persistedPolicies = new WeakMap<
+  CacheSendState,
+  { mode: ThinkingHistoryMode; ladderStep: ThinkingLadderStep }
+>()
+
 /**
  * Build the state from the core config. The anchor defaults ON (undefined is
- * ON, only `false` is off). The thinking history defaults to strip.
+ * ON, only `false` is off). The thinking history defaults to strip. When
+ * `initialThinkingPolicy` carries a persisted fallback latch (`"strip"` or
+ * `"strip_all"`), its ladder step, reprobe counters, and failure reason are
+ * preserved across resume and fork.
  */
 export function createCacheSendState(config: {
   cacheAnchor?: boolean
   thinkingHistory?: ThinkingHistoryMode
+  initialThinkingPolicy?: ThinkingPolicyState
 }): CacheSendState {
-  return {
+  const thinkingHistory: ThinkingHistoryMode = config.thinkingHistory === "keep" ? "keep" : "strip"
+  const initial = config.initialThinkingPolicy
+  const restoredLatch =
+    initial !== undefined && (initial.ladderStep === "strip" || initial.ladderStep === "strip_all")
+  const ladderStep: ThinkingLadderStep = restoredLatch
+    ? initial.ladderStep
+    : thinkingHistory === "keep"
+      ? "keep"
+      : "strip"
+  const state: CacheSendState = {
     anchor: config.cacheAnchor !== false,
-    thinkingHistory: config.thinkingHistory === "keep" ? "keep" : "strip",
-    stripLatched: false,
+    thinkingHistory,
+    ladderStep,
+    reprobeAfterCompactions: initial?.reprobeAfterCompactions ?? DEFAULT_REPROBE_AFTER_COMPACTIONS,
+    compactionsSinceLatch: initial?.compactionsSinceLatch ?? 0,
+    ...(initial?.reason !== undefined ? { lastFailureReason: initial.reason } : {}),
+    stripLatched: ladderStep !== "keep" && thinkingHistory === "keep",
   }
+  if (initial !== undefined) {
+    persistedPolicies.set(state, { mode: initial.mode, ladderStep: initial.ladderStep })
+  }
+  return state
+}
+
+/**
+ * Strip-to-keep resume rule: when a session with prior assistant turns is
+ * resumed under `thinkingHistory === "keep"` and its previous policy was either
+ * absent (legacy session, which ran under `"strip"`) or explicitly `"strip"`,
+ * drop thinking blocks from every assistant message except the newest one once
+ * on startup. Older thinking blocks that were never sent under `"strip"` are
+ * then never re-added on the first `"keep"` request.
+ *
+ * When the session was saved under `"keep"` (or `thinkingHistory !== "keep"`,
+ * or there are no prior assistant messages), `messages` is returned unchanged.
+ */
+export function normalizeResumedMessagesForKeep(
+  messages: readonly Message[],
+  initialThinkingPolicy: ThinkingPolicyState | undefined,
+  thinkingHistory: ThinkingHistoryMode | undefined,
+): Message[] {
+  if (thinkingHistory !== "keep") return [...messages]
+  if (initialThinkingPolicy !== undefined && initialThinkingPolicy.mode !== "strip") {
+    return [...messages]
+  }
+  if (!messages.some((m) => m.role === "assistant")) return [...messages]
+  return stripStaleThinking(messages as Message[])
+}
+
+/**
+ * Persist the active `thinking_policy` lazily on send when the effective mode
+ * or fallback latch changed relative to the last persisted record. Default
+ * `"strip"` sessions with no prior policy record write nothing.
+ */
+export function persistThinkingPolicyIfNeeded(
+  state: CacheSendState,
+  model: string,
+  providerId: string | undefined,
+  persistence: SessionPersistence | null | undefined,
+): void {
+  if (!persistence?.appendThinkingPolicy) return
+  const effectiveMode: ThinkingHistoryMode = keepsThinkingHistory(state, model, providerId)
+    ? "keep"
+    : "strip"
+  const prev = persistedPolicies.get(state)
+  if (effectiveMode === "keep") {
+    if (prev?.mode === "keep" && prev.ladderStep === "keep") return
+    persistence.appendThinkingPolicy({ mode: "keep", ladderStep: "keep" })
+    persistedPolicies.set(state, { mode: "keep", ladderStep: "keep" })
+    return
+  }
+  if (state.stripLatched) {
+    if (prev?.mode === "strip" && prev.ladderStep === state.ladderStep) return
+    persistence.appendThinkingPolicy({
+      mode: "strip",
+      ladderStep: state.ladderStep,
+      ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
+      reprobeAfterCompactions: state.reprobeAfterCompactions,
+      compactionsSinceLatch: state.compactionsSinceLatch,
+    })
+    persistedPolicies.set(state, { mode: "strip", ladderStep: state.ladderStep })
+    return
+  }
+  if (prev?.mode === "keep") {
+    persistence.appendThinkingPolicy({ mode: "strip", ladderStep: "strip" })
+    persistedPolicies.set(state, { mode: "strip", ladderStep: "strip" })
+  }
+}
+
+/**
+ * Seed `AgentCore`'s initial messages and {@link CacheSendState} in one call
+ * (keeps `agent-core.ts` within its line budget).
+ */
+export function initCacheSend(config: {
+  cacheAnchor?: boolean
+  thinkingHistory?: ThinkingHistoryMode
+  initialThinkingPolicy?: ThinkingPolicyState
+  initialMessages?: Message[]
+}): { state: CacheSendState; messages: Message[] } {
+  return {
+    state: createCacheSendState(config),
+    messages: normalizeResumedMessagesForKeep(
+      config.initialMessages ?? [],
+      config.initialThinkingPolicy,
+      config.thinkingHistory,
+    ),
+  }
+}
+
+/**
+ * Sync the active thinking policy for an {@link AgentCore}-shaped host
+ * (keeps `agent-core.ts` within its line budget).
+ */
+export function syncThinkingPolicy(
+  state: CacheSendState,
+  host: {
+    getModel(): string
+    getProviderId(): string | undefined
+    sessionPersistence: SessionPersistence | null
+  },
+): void {
+  persistThinkingPolicyIfNeeded(
+    state,
+    host.getModel(),
+    host.getProviderId(),
+    host.sessionPersistence,
+  )
 }
 
 /**
@@ -59,7 +203,14 @@ export function keepsThinkingHistory(
   model: string,
   providerId: string | undefined,
 ): boolean {
-  if (!state || state.thinkingHistory !== "keep" || state.stripLatched) return false
+  if (
+    !state ||
+    state.thinkingHistory !== "keep" ||
+    state.stripLatched ||
+    state.ladderStep !== "keep"
+  ) {
+    return false
+  }
   // No cross-provider lookup: an unknown provider keeps today's strip.
   if (providerId === undefined || providerId === "") return false
   const entry = lookupModelEntry(model, providerId)
@@ -159,10 +310,13 @@ export function latchStripAfterRejection(
   model: string,
 ): boolean {
   if (!state || state.stripLatched || !isThinkingHistoryRejection(err)) return false
+  const reason = truncateErrorText(errorText(err))
   state.stripLatched = true
+  state.ladderStep = "strip"
+  state.lastFailureReason = reason
   diagnostics.warn(
     "cache.thinking-fallback",
-    `kept thinking history rejected; retrying with strip for this session: ${truncateErrorText(errorText(err))}`,
+    `kept thinking history rejected; retrying with strip for this session: ${reason}`,
     { model },
   )
   return true

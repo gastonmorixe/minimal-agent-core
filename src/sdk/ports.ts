@@ -566,6 +566,12 @@ export interface AgentCoreConfig {
    */
   initialCheckpoint?: import("./round-checkpoint.ts").RoundCheckpoint
   /**
+   * Restored thinking-history policy state from the session log's latest
+   * `thinking_policy` record (resume / fork). Hydrates the send policy's
+   * fallback ladder and drives the `strip -> keep` resume normalization.
+   */
+  initialThinkingPolicy?: ThinkingPolicyState
+  /**
    * Retry tunables: the clock (tests inject one so they never really wait),
    * the backoff ceiling (default 60 s), and the jitter source. There is no
    * attempt limit and no round limit: the loop is unbounded by design.
