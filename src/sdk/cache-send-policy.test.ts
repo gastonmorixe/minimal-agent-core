@@ -155,6 +155,12 @@ describe("cache send policy (F2 gate)", () => {
       ),
     ).toBe(true)
     expect(isThinkingHistoryRejection(e400("prompt is too long"))).toBe(false)
+    // The 5.6 prefix-check error: the provider heals it with drop_block, no strip.
+    const bound =
+      "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound " +
+      "to a different conversation. Remove the block, or set " +
+      '`thinking.block_binding.prefix_mismatch_behavior` to "drop_block".'
+    expect(isThinkingHistoryRejection(e400(bound))).toBe(false)
     // L1: a 400 about a signature that does not name thinking is not matched.
     expect(isThinkingHistoryRejection(e400("invalid request signature for webhook"))).toBe(false)
     expect(isThinkingHistoryRejection(e400("Invalid `signature` header"))).toBe(false)

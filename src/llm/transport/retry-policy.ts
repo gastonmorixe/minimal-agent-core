@@ -51,6 +51,16 @@ export const TERMINAL_LESS_TAG = "stream_closed_without_terminal"
 export { TOOL_ARGS_RUNAWAY_TAG }
 
 /**
+ * Tag of a response that ended with `stop_reason: "schema_enforcement_failed"`
+ * (Claude 5.6+). The structured output or a strict tool call did not match
+ * its schema. The loop discards the response and sends the same request
+ * again. Always `transient`. The stop table allows
+ * `MAX_SCHEMA_ENFORCEMENT_RETRIES` retries in a round, then the round stops
+ * `waiting`.
+ */
+export const SCHEMA_ENFORCEMENT_FAILED_TAG = "schema_enforcement_failed"
+
+/**
  * Retry tags that are `transient` when the error carries no explicit class.
  * Membership only marks the error transient; {@link SLOW_RETRY_TAGS} picks
  * the curve.
@@ -68,6 +78,7 @@ const TRANSIENT_TAGS: ReadonlySet<string> = new Set([
   TERMINAL_LESS_TAG,
   "rate_limit_error",
   TOOL_ARGS_RUNAWAY_TAG,
+  SCHEMA_ENFORCEMENT_FAILED_TAG,
 ])
 
 /** Tags on the slow curve: a 429 waits the limit window out instead of hammering it. */

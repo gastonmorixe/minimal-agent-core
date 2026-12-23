@@ -27,6 +27,12 @@
  * {@link MAX_RUNAWAY_RETRIES} retry in the round gives row 11, stop
  * `waiting`. The first runaway retries under row 9, with a turn note.
  *
+ * A second check runs before row 9: a `schema_enforcement_failed` response
+ * (the loop discards it and makes a transient error) after
+ * {@link MAX_SCHEMA_ENFORCEMENT_RETRIES} retries in the round gives row 11,
+ * stop `waiting`. The prompt and the schema can disagree, so the same request
+ * must not go again with no limit.
+ *
  * No other row counts rounds or retries: there is no round cap and no retry cap.
  * The two streak guards (rows 4 and 6, decision D20) end a turn, not the
  * run. They stop a model that loops on degenerate output, which retrying
@@ -46,6 +52,7 @@
 import {
   type ClassifiedError,
   type RecoveryAction,
+  SCHEMA_ENFORCEMENT_FAILED_TAG,
   TERMINAL_LESS_TAG,
   TOOL_ARGS_RUNAWAY_TAG,
 } from "../llm/transport/retry-policy.ts"
@@ -74,10 +81,15 @@ export interface LoopState {
   recoveriesTried: readonly RecoveryAction[]
   /** `tool_args_runaway` retries already sent in this round (D4). Absent: 0. */
   runawayRetries?: number
+  /** `schema_enforcement_failed` retries already sent in this round. Absent: 0. */
+  schemaRetries?: number
 }
 
 /** D4: retries of a runaway tool argument in one round. One more stops `waiting`. */
 export const MAX_RUNAWAY_RETRIES = 1
+
+/** Retries of a `schema_enforcement_failed` response in one round. One more stops `waiting`. */
+export const MAX_SCHEMA_ENFORCEMENT_RETRIES = 2
 
 /** The facts of a model response the table reads. */
 export interface ResponseFacts {
@@ -136,6 +148,13 @@ export function decideNext(state: LoopState, result: AttemptResult): StopDecisio
           if (
             error.cause === TOOL_ARGS_RUNAWAY_TAG &&
             (state.runawayRetries ?? 0) >= MAX_RUNAWAY_RETRIES
+          ) {
+            return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
+          }
+          // Before row 9: a schema enforcement failure retries a fixed number of times.
+          if (
+            error.cause === SCHEMA_ENFORCEMENT_FAILED_TAG &&
+            (state.schemaRetries ?? 0) >= MAX_SCHEMA_ENFORCEMENT_RETRIES
           ) {
             return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
           }

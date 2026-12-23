@@ -41,6 +41,7 @@ import {
   resolveMaxOutputTokens,
   runTemperatureOption,
 } from "./run-temperature.ts"
+import { schemaEnforcementError } from "./schema-enforcement.ts"
 
 /** Per-turn request parts that every attempt of every round reuses. */
 export interface RoundRequest {
@@ -214,6 +215,17 @@ async function* sendOnce(
       const { done, value } = await gen.next()
       if (done) {
         const response: StreamedResponse = (value as StreamedResponse | undefined) ?? EMPTY_RESPONSE
+        // A `schema_enforcement_failed` response is discarded here. It becomes
+        // a transient error, so it never reaches history or tool dispatch.
+        const schemaError = schemaEnforcementError(response)
+        if (schemaError) {
+          deps.diagnostics.warn(
+            "agent.schema-enforcement-discard",
+            "schema_enforcement_failed: the response was discarded and its tool calls did not run",
+            { discardedToolCalls: schemaError.discardedToolCalls, round, model: deps.model },
+          )
+          return { kind: "error", err: schemaError, yielded }
+        }
         if (response.truncatedToolBatch) {
           deps.emit({
             type: "notice",

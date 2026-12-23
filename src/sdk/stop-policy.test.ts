@@ -14,6 +14,7 @@ import {
   decideNext,
   type LoopState,
   MAX_INTERRUPTED_TURN_CONTINUATIONS,
+  MAX_SCHEMA_ENFORCEMENT_RETRIES,
   MAX_TOKENS_CONTINUATION_CAP,
   type ResponseFacts,
 } from "./stop-policy.ts"
@@ -185,5 +186,32 @@ describe("decideNext: tool_args_runaway (D4, one retry)", () => {
   it("the runaway count does not stop other transient errors", () => {
     const other = error({ errorClass: "transient", cause: "overloaded_error" })
     expect(decideNext({ ...fresh, runawayRetries: 3 }, other).kind).toBe("retry")
+  })
+})
+
+describe("decideNext: schema_enforcement_failed (bounded retry)", () => {
+  const failed = error({ errorClass: "transient", cause: "schema_enforcement_failed" })
+
+  it("the bound is 2 retries in a round", () => {
+    expect(MAX_SCHEMA_ENFORCEMENT_RETRIES).toBe(2)
+  })
+
+  it("the first and the second failure retry (row 9)", () => {
+    for (const schemaRetries of [0, 1]) {
+      const d = decideNext({ ...fresh, schemaRetries }, failed)
+      expect(d.row).toBe(9)
+      expect(d.kind).toBe("retry")
+    }
+  })
+
+  it("the third failure in the round stops `waiting` (row 11)", () => {
+    const d = decideNext({ ...fresh, schemaRetries: 2 }, failed)
+    expect(d.row).toBe(11)
+    expect(d).toMatchObject({ kind: "stop", outcome: "waiting" })
+  })
+
+  it("the schema count does not stop other transient errors", () => {
+    const other = error({ errorClass: "transient", cause: "overloaded_error" })
+    expect(decideNext({ ...fresh, schemaRetries: 5 }, other).kind).toBe("retry")
   })
 })

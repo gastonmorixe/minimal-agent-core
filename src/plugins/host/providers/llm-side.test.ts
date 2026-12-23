@@ -206,6 +206,24 @@ describe("llm.request: request mapping", () => {
     expect(r.json).toBeUndefined()
     expect(r.text).toBe("not json")
   })
+
+  it("schema_enforcement_failed: no parse, reason invalid-json, one attempt", async () => {
+    let calls = 0
+    const fake = fakeAttempt(() => {
+      calls++
+      return response('{"title":"looks ok"}', { stopReason: "schema_enforcement_failed" })
+    })
+    const r = await createLlmSideRequest(deps(fake))({
+      ...BASE,
+      model: CHEAP,
+      outputSchema: SCHEMA,
+    })
+    expect(calls).toBe(1)
+    expect(r.stopReason).toBe("schema_enforcement_failed")
+    expect(r.reason).toBe("invalid-json")
+    expect(r.detail).toBe("schema_enforcement_failed")
+    expect(r.json).toBeUndefined()
+  })
 })
 
 describe("llm.request: bounded attempts (M1)", () => {

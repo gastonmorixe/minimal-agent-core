@@ -70,6 +70,11 @@ export type StopReason =
   | "pause_turn"
   | "context_window_exceeded"
   | "content_filter"
+  /**
+   * Anthropic (Claude 5.6+): the structured output or a strict tool call did
+   * not match its schema. Discard the response and send the request again.
+   */
+  | "schema_enforcement_failed"
   | "error"
 
 /**

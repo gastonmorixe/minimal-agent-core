@@ -194,6 +194,39 @@ describe("fix 2: a 401 gives reason auth", () => {
   })
 })
 
+describe("schema_enforcement_failed: the fork does not accept the response", () => {
+  const failed = (extra: Partial<StreamedResponse>): StreamedResponse => ({
+    blocks: [
+      { type: "text", text: "bad" },
+      { type: "tool_use", id: "t1", name: "Read", input: {} },
+    ] as ContentBlock[],
+    text: "bad",
+    stopReason: "end_turn",
+    usage: USAGE,
+    ...extra,
+  })
+
+  it("the stop reason gives an error with the tag and no text", async () => {
+    const { core, queue } = await afterTurn()
+    queue.push(replyWith(failed({ stopReason: "schema_enforcement_failed" })))
+    const result = await core.liveForkPort().forkLive(REQ)
+    expect(result.kind).toBe("error")
+    expect(result.ok).toBe(false)
+    expect(result.reason).toBe("other")
+    expect(result.detail).toBe("schema_enforcement_failed")
+    expect(result.text).toBe("")
+  })
+
+  it("stopDetails.type alone gives the same error", async () => {
+    const { core, queue } = await afterTurn()
+    queue.push(replyWith(failed({ stopDetails: { type: "schema_enforcement_failed" } })))
+    const result = await core.liveForkPort().forkLive(REQ)
+    expect(result.kind).toBe("error")
+    expect(result.detail).toBe("schema_enforcement_failed")
+    expect(result.text).toBe("")
+  })
+})
+
 describe("fix 3: request checks", () => {
   const bad: Array<[string, unknown]> = [
     ["a non-string instruction", { ...REQ, instruction: 42 }],

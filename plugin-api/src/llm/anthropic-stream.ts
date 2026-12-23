@@ -345,6 +345,8 @@ function mapStopReason(raw: string | null): StopReason | null {
       return "pause_turn"
     case "model_context_window_exceeded":
       return "context_window_exceeded"
+    case "schema_enforcement_failed":
+      return "schema_enforcement_failed"
     default:
       return "error"
   }

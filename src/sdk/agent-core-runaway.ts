@@ -12,7 +12,11 @@ import { addToolArgsRunawayNote } from "../agent/synthetic-texts.ts"
 import type { ToolBatchRound } from "../agent/tool-batch-gate.ts"
 import { fatalErrorFields } from "../llm/error-hint.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
-import type { ClassifiedError, RecoveryAction } from "../llm/transport/retry-policy.ts"
+import {
+  type ClassifiedError,
+  type RecoveryAction,
+  SCHEMA_ENFORCEMENT_FAILED_TAG,
+} from "../llm/transport/retry-policy.ts"
 import type { SidebandApi } from "../sideband/types.ts"
 
 import type { AgentEvent } from "./events.ts"
@@ -34,6 +38,8 @@ export interface RoundStopState {
 export interface AttemptErrorState extends RoundStopState {
   /** `tool_args_runaway` retries sent in this round. The decision counts it up. */
   runawayRetries: number
+  /** `schema_enforcement_failed` retries sent in this round. The decision counts it up. */
+  schemaRetries: number
 }
 
 /**
@@ -81,6 +87,7 @@ export interface HistoryHost {
  *   a user record, as the other turn notes (the continue nudge, the wrap-up
  *   note), so `--resume` folds it into the same user message.
  * @param state - The round state. A noted retry adds 1 to `runawayRetries`.
+ *   A retry of a `schema_enforcement_failed` response adds 1 to `schemaRetries`.
  * @param error - The classified error of the attempt.
  * @returns The stop decision: a stop, a retry or a recovery.
  * @throws Error when the stop table has no error row for the decision.
@@ -95,6 +102,10 @@ export function decideAttemptError(
     throw new Error(`no row ${d.row} for errors`)
   }
   if (d.kind !== "retry") return d
+  if (error.cause === SCHEMA_ENFORCEMENT_FAILED_TAG) {
+    state.schemaRetries++
+    return d
+  }
   // Build the note on a copy of history. History gets it only from `addNote`.
   const scratch = host.messages.slice()
   const noted = addToolArgsRunawayNote(host.syntheticText, scratch, error)

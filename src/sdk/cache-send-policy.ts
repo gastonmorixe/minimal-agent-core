@@ -120,10 +120,17 @@ export function errorText(err: unknown): string {
  * `redacted_thinking` blocks ... cannot be modified", or a `signature` error
  * that also names thinking (a signature error that is not about thinking is
  * not matched).
+ *
+ * The 5.6 prefix-check error ("... bound to a different conversation ...") is
+ * not matched. The provider plugin heals it: it sends again with
+ * `block_binding.prefix_mismatch_behavior: "drop_block"`. A strip here does
+ * not help. Old thinking with a gap before it fails the same check, and the
+ * F2b strip latch then holds for the whole session.
  */
 export function isThinkingHistoryRejection(err: unknown): boolean {
   if (errorStatus(err) !== 400) return false
   const text = errorText(err)
+  if (/bound to a different conversation/i.test(text)) return false
   if (/thinking/i.test(text) && /cannot be modified/i.test(text)) return true
   return /`?signature`?/i.test(text) && /thinking/i.test(text)
 }

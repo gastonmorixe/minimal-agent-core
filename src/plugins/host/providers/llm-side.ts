@@ -50,7 +50,9 @@ import {
 import { calculateUsageCost } from "../../../llm/pricing.ts"
 import { findProviderPlugin } from "../../../llm/provider-plugin.ts"
 import { canonicalAttemptFn } from "../../../llm/transport/canonical-send.ts"
+import { SCHEMA_ENFORCEMENT_FAILED_TAG } from "../../../llm/transport/retry-policy.ts"
 import type { SendOptions, TransportFn } from "../../../llm/transport/types.ts"
+import { isSchemaEnforcementFailed } from "../../../sdk/schema-enforcement.ts"
 import { runAsAuxUsage } from "../../../session/session-tokens.ts"
 import type { LlmSideRequest, LlmSideResult, LlmSideUsage } from "../capabilities.ts"
 
@@ -486,7 +488,12 @@ export function createLlmSideRequest(
         }
         const cost = costOf(resp.usage, entry)
         if (cost !== undefined) result.costUsd = cost
-        if (req.outputSchema) {
+        if (req.outputSchema && isSchemaEnforcementFailed(resp.stopReason)) {
+          // Claude 5.6+: the output did not match the schema. Never parse it.
+          // One attempt only (the rules above): the caller plugin retries.
+          result.reason = "invalid-json"
+          result.detail = SCHEMA_ENFORCEMENT_FAILED_TAG
+        } else if (req.outputSchema) {
           try {
             result.json = JSON.parse(text)
           } catch (err) {

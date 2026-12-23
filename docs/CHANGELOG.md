@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-22T14:49:24-0500"
+updated-at: "2026-12-23T13:10:23-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-claude-56-self-heal"
+    type: fix
+    status: unreleased
+    detail: "Self-heal for Claude 5.6 edge cases. (1) New canonical stop reason schema_enforcement_failed (mapStopReason maps it). sendOnce discards such a response (src/sdk/schema-enforcement.ts): it never reaches history, persistence or tool dispatch. It becomes a transient error with the tag SCHEMA_ENFORCEMENT_FAILED_TAG, so the normal retry, backoff and retry-boundary path runs. The stop table bounds it: MAX_SCHEMA_ENFORCEMENT_RETRIES = 2 retries per round, then row 11 stop waiting (the checkpoint stays, the run can resume). (2) llm.request side calls never parse a schema_enforcement_failed text: reason invalid-json, detail schema_enforcement_failed. One attempt only, the caller plugin retries. (3) isThinkingHistoryRejection no longer matches the 5.6 \"bound to a different conversation\" 400. The anthropic plugin heals it with drop_block. A strip leaves a gap that fails the same prefix check, and the F2b strip latch held for the whole session."
   - id: "2026-12-22-self-spawn-bun"
     type: fix
     status: unreleased
@@ -460,6 +464,16 @@ write-ups live under [`docs/changes/`](changes/); research handoffs under
 ## [Unreleased]
 
 BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Precedence is project > user > embedded.
+
+### Fixed
+
+- 2026-12-23: **Self-heal for Claude 5.6 stop and history errors.** A
+  response with the new stop reason `schema_enforcement_failed` is discarded:
+  its tool calls do not run and it does not go into history. The loop retries
+  it at most 2 times in a round, then the round pauses as `waiting`. A side
+  call (`llm.request`) never parses such a text as JSON. The thinking strip
+  fallback (F2b) no longer fires on the 5.6 "bound to a different
+  conversation" 400, because the anthropic plugin heals it with `drop_block`.
 
 ### Added
 

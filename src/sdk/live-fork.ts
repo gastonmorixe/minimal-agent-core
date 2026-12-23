@@ -51,6 +51,7 @@ import { estimateTokensForModel } from "../llm/token-estimate.ts"
 import { is401 } from "../llm/transport/auth-refresh.ts"
 import { transportSessionId } from "../llm/transport/canonical-send.ts"
 import { runAsForkSend } from "../llm/transport/fork-send.ts"
+import { SCHEMA_ENFORCEMENT_FAILED_TAG } from "../llm/transport/retry-policy.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
 
 import { isDenied, type LifecyclePort } from "./lifecycle.ts"
@@ -61,6 +62,7 @@ import {
   snapshotHashAll,
   snapshotPartHash,
 } from "./live-snapshot.ts"
+import { isSchemaEnforcementFailed } from "./schema-enforcement.ts"
 import { requestView, snapshotToSystem, systemToSnapshot } from "./with-lifecycle-send.ts"
 
 // AgentCore imports the snapshot parts from here, to keep its import list short.
@@ -402,12 +404,23 @@ async function runFork(
   }
 }
 
-/** Map a fork response to a result: text, usage, price, and the tool-call rule. */
+/**
+ * Map a fork response to a result: text, usage, price, and the tool-call rule.
+ * A `schema_enforcement_failed` response is an error. Its text and its tool
+ * calls are not used, because the model output did not agree with its schema.
+ */
 function resultOf(
   { response, streamed }: { response: StreamedResponse; streamed: string },
   entry: ModelEntry | undefined,
   end: (kind: LlmForkKind, extra?: Partial<LlmForkResult>) => LlmForkResult,
 ): LlmForkResult {
+  if (isSchemaEnforcementFailed(response.stopReason, response.stopDetails?.type)) {
+    return end("error", {
+      reason: "other",
+      detail: SCHEMA_ENFORCEMENT_FAILED_TAG,
+      ...(response.stopReason ? { stopReason: response.stopReason } : {}),
+    })
+  }
   const blocks: ContentBlock[] = response.blocks ?? []
   const textBlocks = blocks.filter((b) => b.type === "text")
   const text = textBlocks.length > 0 ? textBlocks.map((b) => b.text).join("") : streamed
