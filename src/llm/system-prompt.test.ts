@@ -189,7 +189,7 @@ describe.skipIf(!textFixturesPresent())("buildAgentSystemBody cache TTL", () => 
 })
 
 describe.skipIf(!textFixturesPresent())("buildAgentSystemBody afterInstructions", () => {
-  it("inserts plain afterInstructions between instructions and sessionContext", () => {
+  it("inserts plain afterInstructions between instructions and sessionContext with at most 2 system markers", () => {
     const body = buildAgentSystemBody({
       afterInstructions: "PLAIN GUIDANCE",
       sessionContext: "ENV",
@@ -201,9 +201,11 @@ describe.skipIf(!textFixturesPresent())("buildAgentSystemBody afterInstructions"
       scope: "global",
     })
     expect(body[1].text).toBe("PLAIN GUIDANCE")
-    expect(body[1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" })
+    expect(body[1].cache_control).toBeUndefined()
     expect(body[2].text).toBe("ENV")
     expect(body[2].cache_control).toEqual({ type: "ephemeral", ttl: "1h" })
+    const totalMarkers = body.filter((b) => b.cache_control !== undefined).length
+    expect(totalMarkers).toBe(2)
   })
 
   it("omits empty or whitespace-only afterInstructions", () => {
@@ -218,12 +220,34 @@ describe.skipIf(!textFixturesPresent())("buildAgentSystemBody afterInstructions"
     expect(missing).toHaveLength(2)
   })
 
-  it("emits afterInstructions alone when sessionContext is absent", () => {
+  it("emits afterInstructions alone when sessionContext is absent and keeps 2 markers total", () => {
     const body = buildAgentSystemBody({ afterInstructions: "ONLY PLAIN" })
     expect(body).toHaveLength(2)
+    expect(body[0].cache_control).toEqual({
+      type: "ephemeral",
+      ttl: "1h",
+      scope: "global",
+    })
     expect(body[1].text).toBe("ONLY PLAIN")
-    // per-session cache — no global scope
+    // per-session cache — no global scope (last per-session block)
     expect(body[1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" })
+    const totalMarkers = body.filter((b) => b.cache_control !== undefined).length
+    expect(totalMarkers).toBe(2)
+  })
+
+  it("puts the single per-session marker on sessionContext when instructions are omitted via override", () => {
+    const body = buildAgentSystemBody({
+      afterInstructions: "PLAIN GUIDANCE",
+      sessionContext: "ENV",
+      overrides: { instructions: { kind: "omit" } },
+    })
+    expect(body).toHaveLength(2)
+    expect(body[0].text).toBe("PLAIN GUIDANCE")
+    expect(body[0].cache_control).toBeUndefined()
+    expect(body[1].text).toBe("ENV")
+    expect(body[1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" })
+    const totalMarkers = body.filter((b) => b.cache_control !== undefined).length
+    expect(totalMarkers).toBe(1)
   })
 
   it("threads afterInstructions through resolveSystemPromptForModel", () => {

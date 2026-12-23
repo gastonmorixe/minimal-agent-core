@@ -80,9 +80,11 @@ const MESSAGE_MARKERS_WITH_ANCHOR = 2
 
 /**
  * The options for `withRollingCacheBreakpoint` of one send. `system` is the
- * system prompt of the same request. When its markers plus the tail marker
- * and the anchor go above {@link MAX_CACHE_BREAKPOINTS}, the anchor drops
- * (3 system markers today). The tail marker always stays.
+ * system prompt of the same request. Core emits at most 2 system markers, so
+ * the anchor normally fits alongside the tail marker inside
+ * {@link MAX_CACHE_BREAKPOINTS}. If a caller or plugin adds extra system
+ * markers so the total would go above the cap, the anchor drops while the tail
+ * marker always stays.
  */
 export function rollingCacheOptions(
   state: CacheSendState | undefined,

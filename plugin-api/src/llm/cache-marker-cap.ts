@@ -2,11 +2,12 @@
  * The 4-marker budget of the Anthropic Messages API (F3).
  *
  * "You can define up to 4 cache breakpoints" (prompt-caching docs). A body
- * with a fifth `cache_control` marker gets an HTTP 400. Core places up to 3
+ * with a fifth `cache_control` marker gets an HTTP 400. Core places at most 2
  * system markers, one rolling tail marker and (with the anchor flag) one
- * anchor marker, and a plugin can add more through `message.willSend`. This
- * module counts every marker of the FINAL body (system + tools + messages,
- * also the blocks nested in a `tool_result`) and drops the extra ones.
+ * anchor marker (up to 4 total), and a plugin can add more through
+ * `message.willSend`. This module counts every marker of the FINAL body
+ * (system + tools + messages, also the blocks nested in a `tool_result`) and
+ * drops the extra ones.
  *
  * Drop order when the body has more than {@link MAX_CACHE_MARKERS}:
  * 1. Message markers other than the last one (the anchor), from the start.

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T14:19:03-0500"
+updated-at: "2026-12-23T15:36:04-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-system-cache-marker-cap-2"
+    type: change
+    status: unreleased
+    detail: "Phase 1 of thinking-cache stability. buildAgentSystemBody (src/llm/system-prompt.ts) now emits at most 2 system cache markers: global scope on instructions, plus one per-session marker on the last per-session block (sessionContext when present, else afterInstructions). Previously both afterInstructions and sessionContext carried markers (3 system markers total), which forced rollingCacheOptions to drop the F1 rolling anchor marker under the 4-marker API cap. Freeing slot 3 lets the F1 anchor and tail markers fit (2 + 2 = 4) with zero drops in capCacheMarkers."
   - id: "2026-12-23-config-event-hooks"
     type: feat
     status: unreleased
@@ -524,6 +528,13 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Changed
 
+- 2026-12-23: **System prompt emits at most 2 cache markers (Phase 1).**
+  `buildAgentSystemBody` (`src/llm/system-prompt.ts`) now puts `cache_control`
+  on `instructions` (`scope: "global"`) and on only the last per-session block
+  (`sessionContext` when present, else `afterInstructions`). Dropping the
+  redundant middle marker frees slot 3 inside the 4-marker Anthropic API cap so
+  the F1 rolling anchor marker fits alongside the tail marker (`2 + 2 = 4`)
+  with zero drops in `capCacheMarkers`.
 - 2026-12-23: **A slash command in a scoped session gets the agent of that
   session.** `ctx.agent` and `ctx.env` of a command handler now come from the
   session scope, as they do for hook handlers. A host with one session sees

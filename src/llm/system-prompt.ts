@@ -65,7 +65,8 @@ export interface AgentSystemPromptOptions extends InstructionsBlockOptions {
    * Plain-markdown block inserted immediately AFTER the instructions block
    * and BEFORE {@link sessionContext}. For plugin/host content that should
    * read as first-class guidance (not a plugin `<ma::sys::…>` section).
-   * Per-session cache (no `scope:"global"`).
+   * Shares the single per-session cache breakpoint with {@link sessionContext}
+   * (gets `cache_control` only when {@link sessionContext} is absent).
    */
   afterInstructions?: string
   /** Session-specific guidance block (plugin prompts, env snapshot, …). */
@@ -84,9 +85,13 @@ export interface AgentSystemPromptOptions extends InstructionsBlockOptions {
  * Build the provider-neutral BODY blocks (everything after the identity):
  * the cached instructions block, then optional after-instructions (plain
  * markdown), then the optional session-context block.
- * Cache-control mirrors live traffic (`scope:"global"` on instructions;
- * per-session on after-instructions and session context). The `ttl` bucket
- * is configurable via `opts.cacheTtl` and defaults to {@link DEFAULT_CACHE_TTL}
+ *
+ * Emits at most 2 system cache breakpoints: `scope:"global"` on instructions,
+ * plus one per-session breakpoint on the LAST per-session block
+ * (`sessionContext` when present, else `afterInstructions`). Keeping system
+ * markers at most 2 leaves room inside the 4-marker API cap for both the
+ * rolling tail marker and the conversation anchor marker. The `ttl` bucket is
+ * configurable via `opts.cacheTtl` and defaults to {@link DEFAULT_CACHE_TTL}
  * (`"1h"`).
  */
 export function buildAgentSystemBody(opts?: AgentSystemPromptOptions): SystemPromptBlock[] {
@@ -104,15 +109,15 @@ export function buildAgentSystemBody(opts?: AgentSystemPromptOptions): SystemPro
     recordSystemBlock(instructionsText, instructionsSpans(parts))
   }
   const afterInstructions = opts?.afterInstructions?.trim()
+  const sessionContext = applyPromptPartOverride(opts?.sessionContext, overrides?.sessionContext)
   if (afterInstructions) {
-    blocks.push({
-      type: "text",
-      text: afterInstructions,
-      cache_control: { type: "ephemeral", ttl },
-    })
+    blocks.push(
+      sessionContext
+        ? { type: "text", text: afterInstructions }
+        : { type: "text", text: afterInstructions, cache_control: { type: "ephemeral", ttl } },
+    )
     recordWholeBlock(afterInstructions, "afterInstructions", false)
   }
-  const sessionContext = applyPromptPartOverride(opts?.sessionContext, overrides?.sessionContext)
   if (sessionContext) {
     blocks.push({
       type: "text",

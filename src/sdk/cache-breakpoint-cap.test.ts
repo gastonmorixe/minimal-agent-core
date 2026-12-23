@@ -7,10 +7,16 @@
  */
 import { describe, expect, it } from "bun:test"
 
+import {
+  capCacheMarkers,
+  countCacheMarkers,
+  MAX_CACHE_MARKERS,
+} from "../../plugin-api/src/llm/cache-marker-cap.ts"
 import { withRollingCacheBreakpoint } from "../agent/cache.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
 import type { Message } from "../llm/messages.ts"
+import { buildAgentSystemBody } from "../llm/system-prompt.ts"
 import type { SendOptions, StreamedResponse, SystemBlock } from "../llm/transport/types.ts"
 
 import { createCacheSendState, rollingCacheOptions } from "./cache-send-policy.ts"
@@ -23,7 +29,7 @@ const MAX_BREAKPOINTS = 4
 
 const marker = { type: "ephemeral", ttl: "5m" } as const
 
-/** The 3 system blocks of `buildAgentSystemBody` with every part on. */
+/** Synthetic marked system blocks (for example, when a plugin adds an extra marker). */
 function systemBlocks(n: number): SystemBlock[] {
   const out: SystemBlock[] = []
   for (let i = 0; i < n; i++) {
@@ -127,5 +133,156 @@ describe("cache breakpoint cap of 4 (offline test 12)", () => {
     const opts = rollingCacheOptions(createCacheSendState({}), false, systemBlocks(3))
     const out = withRollingCacheBreakpoint(history(), "5m", opts)
     expect(markedMessages(out)).toEqual([out.length - 1])
+  })
+})
+
+type WireRequestBody = Parameters<typeof capCacheMarkers>[0]
+
+/** OAuth preamble blocks (unmarked) prepended before the real `buildAgentSystemBody` blocks. */
+function buildWireSystem(sessionContext?: string): SystemBlock[] {
+  const preamble: SystemBlock[] = [
+    { type: "text", text: "x-billing-header: cc_version=test; cc_entrypoint=cli;" },
+    { type: "text", text: "OAuth provider identity preamble." },
+  ]
+  const body = buildAgentSystemBody({
+    instructions: "BASE INSTRUCTIONS",
+    afterInstructions: "AFTER INSTRUCTIONS",
+    ...(sessionContext !== undefined ? { sessionContext } : {}),
+    cacheTtl: "1h",
+  }) as SystemBlock[]
+  return [...preamble, ...body]
+}
+
+function sampleTools(): NonNullable<WireRequestBody["tools"]> {
+  return [
+    {
+      name: "Read",
+      description: "Read a file",
+      input_schema: { type: "object", properties: { path: { type: "string" } } },
+    },
+    {
+      name: "Edit",
+      description: "Edit a file",
+      input_schema: { type: "object", properties: { path: { type: "string" } } },
+    },
+  ]
+}
+
+function buildWireBody(system: SystemBlock[], messages: Message[]): WireRequestBody {
+  const opts = rollingCacheOptions(createCacheSendState({}), false, system)
+  const markedMsgs = withRollingCacheBreakpoint(messages, "1h", opts)
+  return {
+    model: "cap-test-model",
+    max_tokens: 4096,
+    system,
+    tools: sampleTools(),
+    messages: markedMsgs,
+  } as unknown as WireRequestBody
+}
+
+describe("Phase 1: real buildAgentSystemBody + rollingCacheOptions + capCacheMarkers", () => {
+  it("keeps <= 2 system markers, keeps anchor + tail on multi-turn, and capCacheMarkers drops 0 across turns and sessionContext change", () => {
+    const turn1Messages: Message[] = [{ role: "user", content: [{ type: "text", text: "turn 1" }] }]
+    const turn2Messages: Message[] = [
+      ...turn1Messages,
+      { role: "assistant", content: [{ type: "tool_use", id: "u0", name: "Read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "u0", content: "ok-0" }] },
+    ]
+    const turn3Messages: Message[] = [
+      ...turn2Messages,
+      { role: "assistant", content: [{ type: "tool_use", id: "u1", name: "Edit", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: "ok-1" }] },
+    ]
+    const turn4Messages: Message[] = [
+      ...turn3Messages,
+      { role: "assistant", content: [{ type: "tool_use", id: "u2", name: "Read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "u2", content: "ok-2" }] },
+    ]
+
+    const turns: Array<{
+      name: string
+      sessionContext: string
+      messages: Message[]
+      expectedMarkedMessages: number[]
+      expectedTotalMarkers: number
+    }> = [
+      {
+        name: "turn 1 (0 assistant messages)",
+        sessionContext: "SESSION CONTEXT v1",
+        messages: turn1Messages,
+        expectedMarkedMessages: [0],
+        expectedTotalMarkers: 3,
+      },
+      {
+        name: "turn 2 (1 assistant message)",
+        sessionContext: "SESSION CONTEXT v1",
+        messages: turn2Messages,
+        expectedMarkedMessages: [2],
+        expectedTotalMarkers: 3,
+      },
+      {
+        name: "turn 3 (2 assistant messages: anchor + tail)",
+        sessionContext: "SESSION CONTEXT v1",
+        messages: turn3Messages,
+        expectedMarkedMessages: [2, 4],
+        expectedTotalMarkers: 4,
+      },
+      {
+        name: "turn 4 (3 assistant messages, mid-session sessionContext change)",
+        sessionContext: "SESSION CONTEXT v2 (updated mid-session)",
+        messages: turn4Messages,
+        expectedMarkedMessages: [4, 6],
+        expectedTotalMarkers: 4,
+      },
+    ]
+
+    for (const t of turns) {
+      const system = buildWireSystem(t.sessionContext)
+      // 2 unmarked OAuth preamble blocks + instructions + afterInstructions + sessionContext = 5 blocks.
+      expect(system, t.name).toHaveLength(5)
+      expect(system[0].cache_control, t.name).toBeUndefined()
+      expect(system[1].cache_control, t.name).toBeUndefined()
+      // Global instructions marker covers the tools + preamble + instructions prefix.
+      expect(system[2].cache_control, t.name).toEqual({
+        type: "ephemeral",
+        ttl: "1h",
+        scope: "global",
+      })
+      // afterInstructions carries no cache_control when sessionContext is present.
+      expect(system[3].cache_control, t.name).toBeUndefined()
+      // Only sessionContext carries the per-session cache_control marker.
+      expect(system[4].text, t.name).toBe(t.sessionContext)
+      expect(system[4].cache_control, t.name).toEqual({ type: "ephemeral", ttl: "1h" })
+      expect(systemMarkers(system), t.name).toBeLessThanOrEqual(2)
+
+      const wireBody = buildWireBody(system, t.messages)
+      const toolMarkers = (wireBody.tools ?? []).filter(
+        (tool) => (tool as { cache_control?: unknown }).cache_control !== undefined,
+      ).length
+      expect(toolMarkers, t.name).toBe(0)
+
+      expect(markedMessages(wireBody.messages as unknown as Message[]), t.name).toEqual(
+        t.expectedMarkedMessages,
+      )
+      expect(countCacheMarkers(wireBody), t.name).toBe(t.expectedTotalMarkers)
+      expect(countCacheMarkers(wireBody), t.name).toBeLessThanOrEqual(MAX_CACHE_MARKERS)
+      // Wire cap must drop 0 markers in every turn.
+      expect(capCacheMarkers(wireBody), t.name).toBe(0)
+      expect(countCacheMarkers(wireBody), t.name).toBe(t.expectedTotalMarkers)
+    }
+  })
+
+  it("keeps anchor + tail and drops 0 markers when sessionContext is absent (afterInstructions holds per-session marker)", () => {
+    const system = buildWireSystem(undefined)
+    expect(system).toHaveLength(4)
+    expect(system[2].cache_control).toEqual({ type: "ephemeral", ttl: "1h", scope: "global" })
+    expect(system[3].text).toBe("AFTER INSTRUCTIONS")
+    expect(system[3].cache_control).toEqual({ type: "ephemeral", ttl: "1h" })
+    expect(systemMarkers(system)).toBe(2)
+
+    const wireBody = buildWireBody(system, history())
+    expect(markedMessages(wireBody.messages as unknown as Message[])).toEqual([2, 4])
+    expect(countCacheMarkers(wireBody)).toBe(4)
+    expect(capCacheMarkers(wireBody)).toBe(0)
   })
 })

@@ -14,11 +14,7 @@
   },
   {
     "type": "text",
-    "text": "AFTER-INSTRUCTIONS fixed text.",
-    "cache_control": {
-      "type": "ephemeral",
-      "ttl": "1h"
-    }
+    "text": "AFTER-INSTRUCTIONS fixed text."
   },
   {
     "type": "text",

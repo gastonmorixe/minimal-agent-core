@@ -17,11 +17,12 @@ import type { ContentBlock, Message } from "../llm/messages.ts"
  * markers in messages stripped. The `ttl` bucket is configurable via the
  * second argument and defaults to {@link DEFAULT_CACHE_TTL} (`"1h"`); it must
  * match the TTL given to the system-prompt breakpoints so the whole cached
- * prefix uses one bucket. The request has up to 3 static system-prompt
- * breakpoints (instructions, after-instructions, session context), this
- * rolling tail breakpoint, and the optional anchor. The API accepts at most 4
- * breakpoints, so the send policy (`sdk/cache-send-policy.ts`) turns the
- * anchor off when 3 system breakpoints exist.
+ * prefix uses one bucket. Core emits at most 2 static system-prompt
+ * breakpoints (global instructions plus the last per-session block), leaving
+ * room inside the 4-breakpoint API limit for both this rolling tail breakpoint
+ * and the optional anchor. If a caller or plugin adds extra system markers
+ * beyond 2, the send policy (`sdk/cache-send-policy.ts`) turns the anchor off
+ * to stay within the 4-breakpoint cap.
  *
  * "Cache-eligible" excludes `thinking` / `redacted_thinking` blocks: the
  * Anthropic API forbids modifying those in the latest assistant message, and
