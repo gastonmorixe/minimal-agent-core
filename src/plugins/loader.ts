@@ -40,6 +40,7 @@ import { NO_SIDEBAND, sidebandForPlugin } from "../sideband/api.ts"
 
 import { createAgentContext } from "./agent-context.ts"
 import { EventBus } from "./event-bus.ts"
+import { createHookEvents } from "./hook-events.ts"
 import { Hooks } from "./hooks/hooks.ts"
 import type { PluginHost } from "./host/capabilities.ts"
 import { buildPluginHost, type LoaderHostOptions } from "./host/factory.ts"
@@ -624,7 +625,9 @@ export class PluginLoader {
     // NO_SIDEBAND. Event and hook handlers read it at event time.
     let sbApi = NO_SIDEBAND
     // A plugin gets the display read scope only with `sessions:read` (F3).
+    const hookEvents = createHookEvents(eventBus, agent, parsed)
     const subOpts = (pkg: LoadedPlugin) => ({
+      hookEvents,
       ...runFactOpts(opts.runMode, () => loaderRef?.targetSource?.()),
       sideband: () => sidebandForPlugin(sbApi, pkg.manifest.capabilities),
       ...(opts.countdown ? { countdown: opts.countdown } : {}),
@@ -696,11 +699,10 @@ export class PluginLoader {
       // plugin's tools/inline-tags — a missing event handler module is
       // a partial-functionality bug, not a poisoned manifest. We log and
       // skip just the offending sub.
-      const resolvedSubs = await resolveEventSubs(pkg.manifest.events ?? [], pkg.packageDir, logger)
-      pkg.eventSubs = resolvedSubs
+      pkg.eventSubs = await resolveEventSubs(pkg.manifest.events ?? [], pkg.packageDir, logger)
 
       // Subscribe each on the shared bus.
-      for (const r of resolvedSubs) {
+      for (const r of pkg.eventSubs) {
         registerEventSub(
           eventBus,
           hooksFacade,
@@ -717,11 +719,10 @@ export class PluginLoader {
       }
 
       // Resolve hook subscriptions (lenient, permission gated).
-      const resolvedHookSubs = await resolvePluginHookSubs(pkg, logger)
-      pkg.hookSubs = resolvedHookSubs
+      pkg.hookSubs = await resolvePluginHookSubs(pkg, logger)
 
       // Subscribe each on the hooks facade.
-      for (const r of resolvedHookSubs) {
+      for (const r of pkg.hookSubs) {
         registerHookSub(
           hooksFacade,
           pkg.packageDir,
@@ -830,6 +831,7 @@ export class PluginLoader {
     const hostModes = await collectHostModes(finalPlugins, logger)
 
     const commandRegistry = new CommandRegistry(allCommands, {
+      hookEvents,
       timeoutMs,
       agent,
       eventBus,

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T13:10:23-0500"
+updated-at: "2026-12-23T13:28:12-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-config-event-hooks"
+    type: feat
+    status: unreleased
+    detail: "Additive. HookHandlerContext and CommandContext get hookEvents?: HookEvents {on(name, fn), isPrivate(name)} (plugin-api/types/plugin), one port for each session, so a config hook plugin can subscribe to an exact EventBus event. Events are public by default. Private in core: editor.key, editor.buffer.set, editor.buffer.changed, editor.submitted, history.edit.expanded, prompt.input.changed, prompt.inject, command.run, message.didSend, memory.saved, quota.headersReceived. prompt.submitted is public. New manifest field headless.privateEvents (exact <pluginId>.<name> names). Delivery is by emit scope. Core does not filter on payload.sid (it can name a worker), so a script that needs only its own session must compare payload.sid with the top-level sid. In a scoped session, a command handler now gets the agent and env of that session. See docs/hooks.md."
   - id: "2026-12-23-claude-56-self-heal"
     type: fix
     status: unreleased
@@ -477,6 +481,15 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Added
 
+- 2026-12-23: **`ctx.hookEvents` for configuration hooks.** Hook and command
+  handlers get an optional port, `HookEvents` in `plugin-api/types/plugin`,
+  with `on(name, fn)` and `isPrivate(name)`. It subscribes to one exact
+  EventBus event in the current session. Events are public by default. Core
+  keeps a private list, and a plugin adds its own names with the new manifest
+  field `headless.privateEvents`. `prompt.submitted` is public and carries the
+  prompt text. Core does not filter on `payload.sid`, which can name a worker.
+  A script that needs only its own session must compare `payload.sid` with the
+  top-level `sid`. See [`docs/hooks.md`](hooks.md).
 - 2026-12-19: **`matchSidPrefix` and `matchSessionTarget`** in
   `src/session/session-index.ts` (public subpath `host/session-index`). They
   return the result of a `<sid|last>` lookup as data: `resolved` with the
@@ -509,6 +522,10 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Changed
 
+- 2026-12-23: **A slash command in a scoped session gets the agent of that
+  session.** `ctx.agent` and `ctx.env` of a command handler now come from the
+  session scope, as they do for hook handlers. A host with one session sees
+  no change.
 - 2026-12-15: **The mid-stream idle budget is 300 s, and a long Retry-After
   is a quota wait.** Phase 0 of the antigravity stall fix (research PLAN
   track A). This entry replaces "Mid-stream idle stays 30 s" in the

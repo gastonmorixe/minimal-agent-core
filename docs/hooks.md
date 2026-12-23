@@ -10,7 +10,8 @@ over `loader.hooks()`.
 
 ## Declaring a hook
 
-Hooks exist only inside plugins. There is no user-config hook surface.
+Hooks exist only inside plugins. Core itself reads no user hook config. A plugin
+can give users one with `ctx.hookEvents` (see below).
 A plugin declares them in `manifest.json` under `headless.hooks[]`
 (parsed by `parseHookSub` in `src/plugins/manifest.ts`):
 
@@ -58,6 +59,70 @@ A handler is `(payload, ctx) => result | Promise<result>`. `ctx` is a
 `HookHandlerContext` with `channel`, `packageDir`, `cwd`, `env`, `abort`,
 `priority`, `emit(channel, payload)`, `log`, `agent`, and, when available,
 `stderr` and `listCommands`.
+
+## Exact event subscriptions for configuration hooks
+
+In a module hook handler or slash command, `ctx.hookEvents` gives access to
+public events on the asynchronous EventBus. It is absent without an agent
+session. The same session gets the same port on each call, so a command can
+replace subscriptions installed at startup.
+
+```ts
+const off = ctx.hookEvents?.on("build.done", async (payload) => {
+  await recordBuild(payload)
+})
+// Before replacing the subscription:
+off?.()
+```
+
+Names are exact. There are no patterns or wildcard subscriptions. Delivery
+runs on a microtask in the emitting session. Unsubscribe or bus disposal
+cancels queued calls, not a callback that has already started. Listeners
+cannot block a producer or change a policy decision.
+
+A subscription starts only when a handler calls `on()`. Core does not replay
+events, so an event emitted earlier in startup is not delivered.
+
+Core does not filter on `payload.sid`. That field can name a subject and not
+the emitter: in `subagent.didReport` and `subagent.didExit` it is the id of
+the worker, and the event arrives in the lead session. A hook script that needs
+only its own session must compare `payload.sid` with the top-level `sid` of its
+input.
+
+### Public and private events
+
+EventBus names are public by default. An event is private when its payload is
+raw editor or keystroke state, command text, a full conversation or memory
+body, or a value that JSON cannot hold. `isPrivate(name)` returns true and
+`on` returns `undefined` for a private name, and for each core channel that is
+not on the EventBus. The private names of core are in `PRIVATE_EVENTS`
+([`src/plugins/hook-events.ts`](../src/plugins/hook-events.ts)):
+
+| Reason | Names |
+|--------|-------|
+| Raw editor or keystroke state | `editor.key`, `editor.buffer.set`, `editor.buffer.changed`, `editor.submitted`, `history.edit.expanded`, `prompt.input.changed` |
+| Command text (a request that the host runs) | `command.run`, `prompt.inject` |
+| Full conversation or memory body | `message.didSend` (all messages and the system prompt), `memory.saved` |
+| JSON cannot hold it | `quota.headersReceived` (a `Map`) |
+
+Two events that carry text are public by decision:
+
+- `prompt.submitted` carries the prompt text. A configuration hook on it can
+  read each prompt that enters the queue.
+- `notification.emit` can carry full message text, for example of a message
+  that arrives through Intercom. It stays public because it is already a
+  native hook channel of `ma-hooks-plugin`, so a private name here would hide
+  nothing.
+
+### `privateEvents` (manifest field)
+
+A publisher can exclude its own exact names. For example, a plugin with
+`"id": "build"` can set `"privateEvents": ["build.secret"]` in the
+`headless` block of `manifest.json`, next to `events`. Start each name with
+the plugin ID and a dot. Use nonempty dot-separated parts with ASCII letters,
+digits, underscores or hyphens. Invalid entries fail manifest validation.
+Privacy here only limits configuration hooks. Ordinary plugin listeners still
+receive these events. Never publish credentials on the bus.
 
 ## Shapes
 

@@ -144,6 +144,7 @@ const FLAT_MANIFEST_KEYS: readonly string[] = [
   "tools",
   "modes",
   "events",
+  "privateEvents",
   "hooks",
   "promptFragments",
   "commands",
@@ -332,6 +333,20 @@ export function parseManifest(
   }
 
   const seenEventIds = new Set<string>()
+  const privateEvents: string[] = []
+  if (h.privateEvents !== undefined) {
+    if (!Array.isArray(h.privateEvents)) err("headless.privateEvents must be an array")
+    for (const name of h.privateEvents as unknown[]) {
+      if (
+        typeof name !== "string" ||
+        !name.startsWith(`${id}.`) ||
+        !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(name)
+      ) {
+        throw new ManifestError(`headless.privateEvents requires exact ${id}. names`, manifestPath)
+      }
+      privateEvents.push(name)
+    }
+  }
   const events: ManifestEventSubscription[] = []
   const eventsRaw = (h.events ?? []) as unknown[]
   for (let i = 0; i < eventsRaw.length; i++) {
@@ -404,6 +419,7 @@ export function parseManifest(
     tools,
     modes,
     events,
+    ...(privateEvents.length ? { privateEvents } : {}),
     hooks,
     commands,
     hostModes,

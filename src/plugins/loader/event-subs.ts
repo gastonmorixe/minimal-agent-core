@@ -144,6 +144,8 @@ export const HIGH_FREQUENCY_EVENT_CHANNELS: ReadonlySet<string> = new Set([
 
 /** Late-bound host data for event handler contexts (`ctx.host`, `ctx.run`). */
 export interface EventSubHostOptions {
+  /** Session port for hook handlers. */
+  hookEvents?: () => HookHandlerContext["hookEvents"]
   /**
    * The capability-scoped host of the plugin (default deny). Called at event
    * time, only for a module handler whose sub declares `"host": true`.
@@ -330,7 +332,9 @@ export function registerHookSub(
   const listener = (payload: unknown, ctx: { abort: AbortSignal; priority: number }): unknown => {
     // A run of a scoped session (a host with many sessions) gives its own agent.
     const live = scopedAgent(agent)
+    const hookEvents = runOpts.hookEvents?.()
     const handlerCtx: HookHandlerContext = {
+      ...(hookEvents ? { hookEvents } : {}),
       channel,
       packageDir,
       cwd: process.cwd(),

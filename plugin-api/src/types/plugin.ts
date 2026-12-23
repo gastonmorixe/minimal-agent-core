@@ -908,6 +908,8 @@ export interface ManifestFile {
    * Optional; may be empty.
    */
   events?: ManifestEventSubscription[]
+  /** Exact `<id>.<name>` events excluded from config hooks via `headless.privateEvents`. */
+  privateEvents?: string[]
   /**
    * Hook-bus subscriptions. See {@link ManifestHookSubscription}.
    *
@@ -1816,6 +1818,8 @@ export type CommandResult =
  * Runtime context passed to a command handler's default export.
  */
 export interface CommandContext {
+  /** Same session port as on hook handlers. Use it to update subscriptions. */
+  hookEvents?: HookEvents
   /** Command name invoked, without the slash (e.g. `"loop"`). */
   name: string
   /**
@@ -2577,6 +2581,19 @@ export interface CountdownRequest {
  */
 export type CountdownFn = (request: CountdownRequest) => Promise<CountdownResult>
 
+/** Exact, asynchronous EventBus subscriptions for configuration hooks in one session. */
+export interface HookEvents {
+  /**
+   * Subscribe to one public event. Returns an unsubscribe function, or
+   * undefined for private names. Only events emitted in this session arrive.
+   * Core does not filter on `payload.sid`: it can name a subject, for example
+   * a worker.
+   */
+  on(name: string, fn: (payload: unknown) => Promise<void>): (() => void) | undefined
+  /** True if configuration hooks cannot subscribe to this name. */
+  isPrivate(name: string): boolean
+}
+
 /**
  * Runtime context passed to a hook-subscription handler.
  *
@@ -2584,6 +2601,8 @@ export type CountdownFn = (request: CountdownRequest) => Promise<CountdownResult
  * the listener's resolved `priority` for diagnostics.
  */
 export interface HookHandlerContext {
+  /** Stable for this session. Absent on older hosts or without an agent identity. */
+  hookEvents?: HookEvents
   /** Channel name being dispatched. */
   channel: string
   /** Plugin package directory (absolute). */

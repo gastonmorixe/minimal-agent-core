@@ -26,6 +26,7 @@ import type {
 } from "../types.ts"
 
 import { buildHandlerEnv } from "./handler-env.ts"
+import { scopedAgent } from "./session-scope-ctx.ts"
 import { parseCommandLine } from "./slash-command-parse.ts"
 
 // S34 PORT fold #5: re-export the slash-command parser here so a caller
@@ -60,6 +61,8 @@ export interface CommandRegistryOptions {
   timeoutMs: number
   /** Main-agent identity, forwarded to every command context. */
   agent: AgentContext | undefined
+  /** Session port for config event hooks. */
+  hookEvents?: () => CommandContext["hookEvents"]
   /** Shared event bus for broadcast-async emits. */
   eventBus: EventBus
   /** Hooks facade for broadcast-sync / chain emits. */
@@ -89,6 +92,7 @@ export class CommandRegistry {
   readonly index: Map<string, ResolvedCommand>
   private readonly timeoutMs: number
   private readonly agent: AgentContext | undefined
+  private readonly hookEvents: CommandRegistryOptions["hookEvents"]
   private readonly eventBus: EventBus
   private readonly hooksFacade: Hooks
   private readonly logger: (msg: string) => void
@@ -102,6 +106,7 @@ export class CommandRegistry {
   ) {
     this.timeoutMs = opts.timeoutMs
     this.agent = opts.agent
+    this.hookEvents = opts.hookEvents
     this.eventBus = opts.eventBus
     this.hooksFacade = opts.hooksFacade
     this.logger = opts.logger
@@ -234,12 +239,15 @@ export class CommandRegistry {
       }
     }
 
+    const agent = scopedAgent(this.agent)
+    const hookEvents = this.hookEvents?.()
     const ctx: CommandContext = {
+      ...(hookEvents ? { hookEvents } : {}),
       name: parsed.name,
       argv: parsed.argv,
       rawLine: line,
       cwd: opts.cwd ?? process.cwd(),
-      env: buildHandlerEnv(this.agent),
+      env: buildHandlerEnv(agent),
       abort: ctrl.signal,
       log: createPluginLogger(cmd.pluginId, this.diagnostics),
       // Shape-aware emit so a command can fan out to ANY channel
@@ -269,7 +277,7 @@ export class CommandRegistry {
           )
         }
       },
-      agent: this.agent,
+      agent,
       ...(this.hostFor?.(cmd.pluginId) ? { host: this.hostFor(cmd.pluginId) } : {}),
       ...(opts.writeStream ? { writeStream: opts.writeStream } : {}),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
