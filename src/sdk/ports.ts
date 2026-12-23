@@ -273,6 +273,14 @@ export interface ThinkingPolicyState {
   readonly compactionsSinceLatch?: number
   /** 0-based assistant message index of the first assistant turn whose thinking is kept. */
   readonly keepFromAssistantIndex?: number
+  /** Count of self-scheduled automatic ladder retries already used. */
+  readonly ladderRetryCount?: number
+  /** Epoch ms of the next scheduled automatic ladder retry. */
+  readonly nextLadderRetryAt?: number
+  /** Delay in ms of the scheduled automatic ladder retry. */
+  readonly ladderRetryDelayMs?: number
+  /** True when the automatic ladder retry budget is exhausted. */
+  readonly ladderRetryLimitReached?: boolean
 }
 
 /** Persists session records at turn boundaries. */

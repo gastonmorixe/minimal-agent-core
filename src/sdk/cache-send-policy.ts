@@ -50,6 +50,14 @@ export interface CacheSendState {
   lastFailureReason?: string
   /** 0-based assistant message index of the first assistant turn whose thinking is kept. */
   keepFromAssistantIndex?: number
+  /** Count of self-scheduled automatic ladder retries already used. */
+  ladderRetryCount?: number
+  /** Epoch ms of the next scheduled automatic ladder retry. */
+  nextLadderRetryAt?: number
+  /** Delay in ms of the scheduled automatic ladder retry. */
+  ladderRetryDelayMs?: number
+  /** True when the automatic ladder retry budget is spent. */
+  ladderRetryLimitReached?: boolean
   /** Derived from `ladderStep`: true when `"keep"` mode is latched to strip. */
   readonly stripLatched: boolean
 }
@@ -61,6 +69,10 @@ interface PersistedPolicySnapshot {
   reprobeAfterCompactions?: number
   compactionsSinceLatch?: number
   keepFromAssistantIndex?: number
+  ladderRetryCount?: number
+  nextLadderRetryAt?: number
+  ladderRetryDelayMs?: number
+  ladderRetryLimitReached?: boolean
 }
 
 /** Tracks the last persisted thinking policy per state to avoid redundant JSONL writes. */
@@ -68,6 +80,69 @@ const persistedPolicies = new WeakMap<CacheSendState, PersistedPolicySnapshot>()
 
 /** States whose in-memory policy changed and must be persisted on the next sync. */
 const dirtyStates = new WeakSet<CacheSendState>()
+
+/** Mark `state` so the next {@link persistThinkingPolicyIfNeeded} writes it. */
+export function markThinkingPolicyDirty(state: CacheSendState): void {
+  dirtyStates.add(state)
+}
+
+/** Normalize a policy record into the last-persisted snapshot shape. */
+function policySnapshot(rec: ThinkingPolicyState): PersistedPolicySnapshot {
+  return {
+    mode: rec.mode,
+    ladderStep: rec.ladderStep,
+    ...(rec.reason !== undefined ? { reason: rec.reason } : {}),
+    ...(rec.reprobeAfterCompactions !== undefined
+      ? { reprobeAfterCompactions: rec.reprobeAfterCompactions }
+      : {}),
+    ...(rec.compactionsSinceLatch !== undefined
+      ? { compactionsSinceLatch: rec.compactionsSinceLatch }
+      : {}),
+    ...(rec.keepFromAssistantIndex !== undefined && rec.keepFromAssistantIndex > 0
+      ? { keepFromAssistantIndex: rec.keepFromAssistantIndex }
+      : {}),
+    ...(rec.ladderRetryCount !== undefined ? { ladderRetryCount: rec.ladderRetryCount } : {}),
+    ...(rec.nextLadderRetryAt !== undefined ? { nextLadderRetryAt: rec.nextLadderRetryAt } : {}),
+    ...(rec.ladderRetryDelayMs !== undefined ? { ladderRetryDelayMs: rec.ladderRetryDelayMs } : {}),
+    ...(rec.ladderRetryLimitReached !== undefined
+      ? { ladderRetryLimitReached: rec.ladderRetryLimitReached }
+      : {}),
+  }
+}
+
+/** The single writer of `thinking_policy` records (updates snapshot and dirty flag). */
+function writeThinkingPolicy(
+  state: CacheSendState,
+  persistence: SessionPersistence | null | undefined,
+  rec: ThinkingPolicyState,
+): void {
+  if (!persistence?.appendThinkingPolicy) return
+  persistence.appendThinkingPolicy(rec)
+  persistedPolicies.set(state, policySnapshot(rec))
+  dirtyStates.delete(state)
+}
+
+/** True when two persisted snapshots carry identical policy fields. */
+function sameSnapshot(a: PersistedPolicySnapshot | undefined, b: PersistedPolicySnapshot): boolean {
+  if (a === undefined) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** Include optional ladder auto-retry fields on a record when present. */
+function withLadderRetryFields(state: CacheSendState): Partial<ThinkingPolicyState> {
+  return {
+    ...(state.ladderRetryCount !== undefined ? { ladderRetryCount: state.ladderRetryCount } : {}),
+    ...(state.nextLadderRetryAt !== undefined
+      ? { nextLadderRetryAt: state.nextLadderRetryAt }
+      : {}),
+    ...(state.ladderRetryDelayMs !== undefined
+      ? { ladderRetryDelayMs: state.ladderRetryDelayMs }
+      : {}),
+    ...(state.ladderRetryLimitReached !== undefined
+      ? { ladderRetryLimitReached: state.ladderRetryLimitReached }
+      : {}),
+  }
+}
 
 function isThinkingBlock(b: ContentBlock): boolean {
   return b.type === "thinking" || (b.type as string) === "redacted_thinking"
@@ -159,6 +234,18 @@ export function createCacheSendState(config: {
     compactionsSinceLatch: initial?.compactionsSinceLatch ?? 0,
     ...(hasFailureLatch ? { lastFailureReason: initial.reason } : {}),
     ...(keepFrom !== undefined && keepFrom > 0 ? { keepFromAssistantIndex: keepFrom } : {}),
+    ...(initial?.ladderRetryCount !== undefined
+      ? { ladderRetryCount: initial.ladderRetryCount }
+      : {}),
+    ...(initial?.nextLadderRetryAt !== undefined
+      ? { nextLadderRetryAt: initial.nextLadderRetryAt }
+      : {}),
+    ...(initial?.ladderRetryDelayMs !== undefined
+      ? { ladderRetryDelayMs: initial.ladderRetryDelayMs }
+      : {}),
+    ...(initial?.ladderRetryLimitReached !== undefined
+      ? { ladderRetryLimitReached: initial.ladderRetryLimitReached }
+      : {}),
     get stripLatched(): boolean {
       return this.thinkingHistory === "keep" && this.ladderStep !== "keep"
     },
@@ -176,6 +263,18 @@ export function createCacheSendState(config: {
         : {}),
       ...(initial.keepFromAssistantIndex !== undefined && initial.keepFromAssistantIndex > 0
         ? { keepFromAssistantIndex: initial.keepFromAssistantIndex }
+        : {}),
+      ...(initial.ladderRetryCount !== undefined
+        ? { ladderRetryCount: initial.ladderRetryCount }
+        : {}),
+      ...(initial.nextLadderRetryAt !== undefined
+        ? { nextLadderRetryAt: initial.nextLadderRetryAt }
+        : {}),
+      ...(initial.ladderRetryDelayMs !== undefined
+        ? { ladderRetryDelayMs: initial.ladderRetryDelayMs }
+        : {}),
+      ...(initial.ladderRetryLimitReached !== undefined
+        ? { ladderRetryLimitReached: initial.ladderRetryLimitReached }
         : {}),
     })
   }
@@ -228,38 +327,17 @@ export function persistThinkingPolicyIfNeeded(
       state.reprobeAfterCompactions > DEFAULT_REPROBE_AFTER_COMPACTIONS
         ? state.reprobeAfterCompactions
         : undefined
-    if (
-      !dirty &&
-      prev?.mode === "keep" &&
-      prev.ladderStep === "keep" &&
-      prev.keepFromAssistantIndex === keepFrom &&
-      prev.reprobeAfterCompactions === reprobeKeep
-    ) {
-      return
-    }
     const rec: ThinkingPolicyState = {
       mode: "keep",
       ladderStep: "keep",
       ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
       ...(keepFrom !== undefined ? { keepFromAssistantIndex: keepFrom } : {}),
     }
-    persistence.appendThinkingPolicy(rec)
-    persistedPolicies.set(state, rec)
-    dirtyStates.delete(state)
+    if (!dirty && sameSnapshot(prev, policySnapshot(rec))) return
+    writeThinkingPolicy(state, persistence, rec)
     return
   }
   if (state.stripLatched) {
-    if (
-      !dirty &&
-      prev?.mode === "strip" &&
-      prev.ladderStep === state.ladderStep &&
-      prev.reason === state.lastFailureReason &&
-      prev.reprobeAfterCompactions === state.reprobeAfterCompactions &&
-      prev.compactionsSinceLatch === state.compactionsSinceLatch &&
-      prev.keepFromAssistantIndex === keepFrom
-    ) {
-      return
-    }
     const rec: ThinkingPolicyState = {
       mode: "strip",
       ladderStep: state.ladderStep,
@@ -267,10 +345,10 @@ export function persistThinkingPolicyIfNeeded(
       reprobeAfterCompactions: state.reprobeAfterCompactions,
       compactionsSinceLatch: state.compactionsSinceLatch,
       ...(keepFrom !== undefined ? { keepFromAssistantIndex: keepFrom } : {}),
+      ...withLadderRetryFields(state),
     }
-    persistence.appendThinkingPolicy(rec)
-    persistedPolicies.set(state, rec)
-    dirtyStates.delete(state)
+    if (!dirty && sameSnapshot(prev, policySnapshot(rec))) return
+    writeThinkingPolicy(state, persistence, rec)
     return
   }
   if (prev?.mode === "keep") {
@@ -279,9 +357,7 @@ export function persistThinkingPolicyIfNeeded(
       ladderStep: "keep",
       ...(keepFrom !== undefined ? { keepFromAssistantIndex: keepFrom } : {}),
     }
-    persistence.appendThinkingPolicy(rec)
-    persistedPolicies.set(state, rec)
-    dirtyStates.delete(state)
+    writeThinkingPolicy(state, persistence, rec)
   }
 }
 
@@ -639,21 +715,12 @@ export function onCompactionSucceeded(
         state.reprobeAfterCompactions > DEFAULT_REPROBE_AFTER_COMPACTIONS
           ? state.reprobeAfterCompactions
           : undefined
-      if (persistence?.appendThinkingPolicy) {
-        const rec: ThinkingPolicyState = {
-          mode: "keep",
-          ladderStep: "keep",
-          ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
-          ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
-        }
-        persistence.appendThinkingPolicy(rec)
-        persistedPolicies.set(state, {
-          mode: "keep",
-          ladderStep: "keep",
-          ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
-        })
-        dirtyStates.delete(state)
-      }
+      writeThinkingPolicy(state, persistence, {
+        mode: "keep",
+        ladderStep: "keep",
+        ...(reprobeKeep !== undefined ? { reprobeAfterCompactions: reprobeKeep } : {}),
+        ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
+      })
       diagnostics.notice(
         "cache.thinking-reprobe",
         `compaction cleared history; re-probing keep thinking history (backoff=${state.reprobeAfterCompactions})`,
@@ -662,46 +729,31 @@ export function onCompactionSucceeded(
       return
     }
     dirtyStates.add(state)
-    if (persistence?.appendThinkingPolicy) {
-      const rec: ThinkingPolicyState = {
-        mode: "strip",
-        ladderStep: state.ladderStep,
-        ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
-        reprobeAfterCompactions: state.reprobeAfterCompactions,
-        compactionsSinceLatch: state.compactionsSinceLatch,
-        ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
-      }
-      persistence.appendThinkingPolicy(rec)
-      persistedPolicies.set(state, {
-        mode: "strip",
-        ladderStep: state.ladderStep,
-        ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
-        reprobeAfterCompactions: state.reprobeAfterCompactions,
-        compactionsSinceLatch: state.compactionsSinceLatch,
-      })
-      dirtyStates.delete(state)
-    }
+    writeThinkingPolicy(state, persistence, {
+      mode: "strip",
+      ladderStep: state.ladderStep,
+      ...(state.lastFailureReason !== undefined ? { reason: state.lastFailureReason } : {}),
+      reprobeAfterCompactions: state.reprobeAfterCompactions,
+      compactionsSinceLatch: state.compactionsSinceLatch,
+      ...(hadKeepFrom ? { keepFromAssistantIndex: 0 } : {}),
+      ...withLadderRetryFields(state),
+    })
     return
   }
   if (!hadKeepFrom) return
   dirtyStates.add(state)
-  if (!persistence?.appendThinkingPolicy) return
   if (state.thinkingHistory === "keep") {
-    persistence.appendThinkingPolicy({
+    writeThinkingPolicy(state, persistence, {
       mode: "keep",
       ladderStep: "keep",
       keepFromAssistantIndex: 0,
     })
-    persistedPolicies.set(state, { mode: "keep", ladderStep: "keep" })
-    dirtyStates.delete(state)
   } else if (persistedPolicies.get(state) !== undefined) {
-    persistence.appendThinkingPolicy({
+    writeThinkingPolicy(state, persistence, {
       mode: "strip",
       ladderStep: "keep",
       keepFromAssistantIndex: 0,
     })
-    persistedPolicies.set(state, { mode: "strip", ladderStep: "keep" })
-    dirtyStates.delete(state)
   }
 }
 

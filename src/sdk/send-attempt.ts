@@ -31,6 +31,7 @@ import {
   advanceThinkingLadder,
   type CacheSendState,
   effectiveThinkingPolicy,
+  isThinkingHistoryRejection,
   latchStripAfterProviderHeal,
   modelAllowsKeepThinking,
   noteCleanKeepResponse,
@@ -46,6 +47,7 @@ import {
   runTemperatureOption,
 } from "./run-temperature.ts"
 import { schemaEnforcementError } from "./schema-enforcement.ts"
+import { resetLadderRetryBudget, scheduleLadderAutoRetry } from "./thinking-retry.ts"
 
 /** Per-turn request parts that every attempt of every round reuses. */
 export interface RoundRequest {
@@ -90,6 +92,8 @@ export interface SendAttemptDeps {
   cacheSend?: CacheSendState
   /** Called immediately after a fallback latch so the host persists before retry or abort. */
   onPolicyChange?: () => MaybePromise<void>
+  /** Current epoch ms (the retry clock); defaults to `Date.now`. */
+  now?: () => number
   auth: AuthResult
   sendFn: TransportFn
   emit: (event: AgentEvent) => void
@@ -160,6 +164,10 @@ export async function* sendAttemptInto(
       } else if (policy === "keep" && noteCleanKeepResponse(deps.cacheSend)) {
         await deps.onPolicyChange?.()
       }
+      if (deps.cacheSend?.ladderRetryCount !== undefined) {
+        resetLadderRetryBudget(deps.cacheSend)
+        await deps.onPolicyChange?.()
+      }
       return res
     }
     if (!res.yielded && canLadder) {
@@ -169,6 +177,17 @@ export async function* sendAttemptInto(
         policy = next
         continue
       }
+    }
+    const state = deps.cacheSend
+    if (
+      !res.yielded &&
+      state !== undefined &&
+      canLadder &&
+      policy === "strip_all" &&
+      isThinkingHistoryRejection(res.err) &&
+      scheduleLadderAutoRetry(state, deps.model, deps.diagnostics, (deps.now ?? Date.now)())
+    ) {
+      await deps.onPolicyChange?.()
     }
     return res
   }

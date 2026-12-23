@@ -473,6 +473,10 @@ export type SessionStoreRecord =
       readonly reprobeAfterCompactions?: number
       readonly compactionsSinceLatch?: number
       readonly keepFromAssistantIndex?: number
+      readonly ladderRetryCount?: number
+      readonly nextLadderRetryAt?: number
+      readonly ladderRetryDelayMs?: number
+      readonly ladderRetryLimitReached?: boolean
     }
   | {
       kind: "attach"

@@ -683,6 +683,10 @@ describe("SDK port boundaries scanner", () => {
     // stripStaleThinking from agent/cache (-1 type-only) and type-imports
     // Message (llm/messages) and ThinkingPolicyState/SessionPersistence (./ports)
     // (+2 type-only). agent-core.ts has the same edges. No forbidden boundary.
-    expect(typeOnlySdkImportCount(result)).toBe(175)
+    // +1 (thinking-ladder auto-retry): sdk/thinking-retry.ts (kept out of
+    // agent-core.ts for max-lines/810) type-imports Diagnostics
+    // (diagnostics/hub). No forbidden boundary is crossed (the `violations`
+    // assertion stays empty).
+    expect(typeOnlySdkImportCount(result)).toBe(176)
   })
 })

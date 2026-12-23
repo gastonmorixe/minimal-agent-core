@@ -238,7 +238,10 @@ describe("bounded self-healing thinking ladder on one turn", () => {
     // Exhausted all 3 ladder steps: 1 initial send + exactly 2 resends = 3 sends total.
     expect(result.kind).toBe("error")
     expect(seen.length).toBe(3)
-    expect(persistedSteps).toEqual(["strip", "strip_all"])
+    expect(persistedSteps).toEqual(["strip", "strip_all", "strip_all"])
+    expect(state.nextLadderRetryAt).toBeDefined()
+    expect(state.ladderRetryCount).toBe(1)
+    expect(state.ladderRetryDelayMs).toBe(30_000)
 
     // Attempt 0 (keep): keeps both t0 and t1.
     expect(hasThinking(seen[0].messages[1])).toBe(true)
@@ -343,55 +346,28 @@ describe("bounded self-healing thinking ladder on one turn", () => {
     expect(eventsDisabled.length).toBe(0)
   })
 
-  it("pauses AgentCore.run with checkpoint kept and persists strip_all when all 3 steps fail", async () => {
+  it("emits exactly one cache.thinking-ladder-retry notice per scheduled retry", async () => {
     registerModel(keepAllEntry("keep-msg"))
-    const dir = tempSessionsDir()
-    const store = SessionStore.open({
-      sid: "sid-exhaust",
-      model: "keep-msg",
-      cwd: "/tmp/work",
-      systemHash: "sys",
-      toolsHash: "tools",
-      agentVersion: "test",
-      dir,
-    })
-    store.appendThinkingPolicy({ mode: "keep", ladderStep: "keep" })
-    store.appendUser("turn 1")
-    store.appendAssistant([think("t0"), { type: "text", text: "r1" }], "end_turn")
-    store.appendUser("turn 2")
-    store.appendAssistant([think("t1"), { type: "text", text: "r2" }], "end_turn")
-
-    let calls = 0
+    const events: LogEvent[] = []
+    const state = createCacheSendState({ thinkingHistory: "keep" })
     const sendFn: TransportFn = async function* () {
-      calls++
       throw apiError(400, BAD_SIGNATURE_400_BODY)
     }
-
-    const runtime = createRuntime()
-    const session = runtime.resumeSession("sid-exhaust", {
-      auth: AUTH,
-      providerId: "test-provider",
-      thinkingHistory: "keep",
-      persist: { dir },
-      sendFn,
+    await drain(
+      sendAttemptInto(
+        makeDeps({ cacheSend: state, sendFn, events, onPolicyChange: () => {} }),
+        { sendOpts: {} },
+        1,
+      ),
+    )
+    const retryNotices = events.filter((e) => e.source === "cache.thinking-ladder-retry")
+    expect(retryNotices.length).toBe(1)
+    expect(retryNotices[0].severity).toBe(Severity.Notice)
+    expect(retryNotices[0].structuredData).toMatchObject({
+      model: "keep-msg",
+      attempt: 1,
+      delayMs: 30_000,
     })
-    const run = session.run("turn 3")
-    for await (const _entry of run) {
-      // drain
-    }
-    const result = await run.result
-    // The final thinking rejection propagates and pauses the run as waiting.
-    expect(calls).toBe(3)
-    expect(result.outcome).toBe("waiting")
-    const loaded = loadSession("sid-exhaust", dir)
-    const policies = loaded.records.filter((r) => r.kind === "thinking_policy")
-    expect(policies.map((p) => p.ladderStep)).toEqual(["keep", "strip", "strip_all"])
-    expect(lastThinkingPolicy(loaded.records)).toMatchObject({
-      mode: "strip",
-      ladderStep: "strip_all",
-      reason: "invalid thinking signature",
-    })
-    runtime.close()
   })
 })
 

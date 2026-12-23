@@ -51,7 +51,18 @@ export function isThinkingPolicyRecord(rec: unknown): rec is ThinkingPolicyRecor
   ) {
     return false
   }
+  if (!isOptionalNonNegativeNumber(r.ladderRetryCount)) return false
+  if (!isOptionalNonNegativeNumber(r.nextLadderRetryAt)) return false
+  if (!isOptionalNonNegativeNumber(r.ladderRetryDelayMs)) return false
+  if (r.ladderRetryLimitReached !== undefined && typeof r.ladderRetryLimitReached !== "boolean") {
+    return false
+  }
   return true
+}
+
+/** True when `value` is absent, or a finite number that is not negative. */
+function isOptionalNonNegativeNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0)
 }
 
 /** Build a normalized {@link ThinkingPolicyRecord} for append-only JSONL persistence. */
@@ -73,6 +84,16 @@ export function buildThinkingPolicyRecord(
       : {}),
     ...(policy.keepFromAssistantIndex !== undefined
       ? { keepFromAssistantIndex: policy.keepFromAssistantIndex }
+      : {}),
+    ...(policy.ladderRetryCount !== undefined ? { ladderRetryCount: policy.ladderRetryCount } : {}),
+    ...(policy.nextLadderRetryAt !== undefined
+      ? { nextLadderRetryAt: policy.nextLadderRetryAt }
+      : {}),
+    ...(policy.ladderRetryDelayMs !== undefined
+      ? { ladderRetryDelayMs: policy.ladderRetryDelayMs }
+      : {}),
+    ...(policy.ladderRetryLimitReached !== undefined
+      ? { ladderRetryLimitReached: policy.ladderRetryLimitReached }
       : {}),
   }
 }

@@ -122,6 +122,7 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
+import { awaitLadderAutoRetry } from "./thinking-retry.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
@@ -294,28 +295,18 @@ export class AgentCore {
     this.systemPromptOverrides = config.systemPromptOverrides
   }
 
-  getModel(): string {
-    return this.model
-  }
-  getProviderId(): string | undefined {
-    return this.providerId
-  }
-  getCredentialName(): string | undefined {
-    return this.credentialName
-  }
-  getTarget(): TargetState {
-    return {
-      ...(this.credentialName !== undefined ? { credentialName: this.credentialName } : {}),
-      ...(this.providerId !== undefined ? { providerId: this.providerId } : {}),
-      model: this.model,
-      effort: this.effort,
-    }
-  }
+  getModel = (): string => this.model
+  getProviderId = (): string | undefined => this.providerId
+  getCredentialName = (): string | undefined => this.credentialName
+  getTarget = (): TargetState => ({
+    ...(this.credentialName !== undefined ? { credentialName: this.credentialName } : {}),
+    ...(this.providerId !== undefined ? { providerId: this.providerId } : {}),
+    model: this.model,
+    effort: this.effort,
+  })
 
   /** Current reasoning effort, or `undefined` for the model default. */
-  getEffort(): string | undefined {
-    return this.effort
-  }
+  getEffort = (): string | undefined => this.effort
 
   /**
    * Switch the model for every request from the NEXT model request onward
@@ -327,7 +318,7 @@ export class AgentCore {
    * support to the model default. No notice (the caller already knows it
    * changed the model). The target-change steps of {@link switchTarget} apply.
    */
-  setModel(model: string, opts?: ControlByOpts): void {
+  setModel = (model: string, opts?: ControlByOpts): void => {
     this.controlAudit.run(opts?.by, () => this.changeTarget({ model }, false))
   }
 
@@ -359,9 +350,8 @@ export class AgentCore {
    * `by` is the transport sender (N2): each call writes one `control_action`
    * record, accepted, or refused when the switch throws. No `by`: `unknown`.
    */
-  switchTarget(sel: TargetSelection, opts?: SwitchTargetOpts): TargetSwitch {
-    return this.controlAudit.run(opts?.by, () => this.changeTarget(sel, opts?.quiet !== true))
-  }
+  switchTarget = (sel: TargetSelection, opts?: SwitchTargetOpts): TargetSwitch =>
+    this.controlAudit.run(opts?.by, () => this.changeTarget(sel, opts?.quiet !== true))
 
   /**
    * Write one `control_action` record and its ma.log line for a decision
@@ -369,14 +359,10 @@ export class AgentCore {
    * it refused from an injected prompt, or a control line that it refused.
    * The entry must hold no token, key, mac or line text.
    */
-  recordControlAction(entry: ControlActionEntry): void {
-    this.controlAudit.record(entry)
-  }
+  recordControlAction = (entry: ControlActionEntry): void => this.controlAudit.record(entry)
 
   /** Subscribe to each change of the live target. Returns the unsubscribe function. */
-  onTargetChange(listener: TargetChangeListener): () => void {
-    return this.targetChange.on(listener)
-  }
+  onTargetChange = (listener: TargetChangeListener): (() => void) => this.targetChange.on(listener)
 
   private changeTarget(sel: TargetSelection, notice: boolean): TargetSwitch {
     const current = this.getTarget()
@@ -413,7 +399,7 @@ export class AgentCore {
    * clears it at start. `undefined` disarms it. The session-level schema
    * is never changed.
    */
-  setNextRunOutputSchema(schema: object | undefined): void {
+  setNextRunOutputSchema = (schema: object | undefined): void => {
     this.pendingRunOutputSchema = schema
   }
 
@@ -424,7 +410,7 @@ export class AgentCore {
    * {@link setNextRunOutputSchema}: a run option wins, the next `run` clears
    * it at start, and `undefined` disarms it.
    */
-  setNextRunTemperature(temperature: number | undefined): void {
+  setNextRunTemperature = (temperature: number | undefined): void => {
     this.runTemp.pending = temperature
   }
 
@@ -433,7 +419,7 @@ export class AgentCore {
    * {@link run} only, for a host whose run wrapper does not forward the
    * `outputStrict` run option. Same rules as {@link setNextRunOutputSchema}.
    */
-  setNextRunOutputStrict(strict: boolean | undefined): void {
+  setNextRunOutputStrict = (strict: boolean | undefined): void => {
     this.strict.pending = strict
   }
 
@@ -441,13 +427,11 @@ export class AgentCore {
    * Sets the session-level strict flag (R2) for every later run. A run
    * option or a {@link setNextRunOutputStrict} value wins for its run.
    */
-  setOutputStrict(strict: boolean): void {
+  setOutputStrict = (strict: boolean): void => {
     this.strict.session = strict
   }
 
-  history(): Message[] {
-    return [...this.messages]
-  }
+  history = (): Message[] => [...this.messages]
 
   /**
    * Replace model-facing history in place (compaction / preflight).
@@ -468,9 +452,7 @@ export class AgentCore {
    * next loop-top safe point of that turn (or the turn end). Only
    * {@link abortCompact} aborts it: `opts.signal` is ignored.
    */
-  compact(opts?: CompactRequestOpts): Promise<CompactStats> {
-    return this.compactJob.request(opts)
-  }
+  compact = (opts?: CompactRequestOpts): Promise<CompactStats> => this.compactJob.request(opts)
 
   /** True while a compaction runs or waits (see {@link compact}). */
   get compacting(): boolean {
@@ -524,9 +506,7 @@ export class AgentCore {
    * change. Blank entries are dropped. The CLI calls this with the
    * `session.willStart` context.
    */
-  addSessionContext(lines: readonly HookContextEntry[]): void {
-    this.sessionContext.add(lines)
-  }
+  addSessionContext = (lines: readonly HookContextEntry[]): void => this.sessionContext.add(lines)
 
   /**
    * Emit one structured {@link AgentEvent} to the configured sink, if any.
@@ -545,11 +525,10 @@ export class AgentCore {
     this.sinkGuard.call(() => sink.emit(event))
   }
 
-  rollbackPendingTurn(): boolean {
-    return this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
-  }
+  rollbackPendingTurn = (): boolean =>
+    this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
 
-  notePreviousTurnAborted(): void {
+  notePreviousTurnAborted = (): void => {
     this.pendingTurnMarker = "aborted"
   }
 
@@ -561,23 +540,21 @@ export class AgentCore {
    * turn with the resumed marker. A host never continues an unfinished turn
    * without the user: it calls this only for `/continue`.
    */
-  noteSessionResumed(): void {
+  noteSessionResumed = (): void => {
     this.pendingTurnMarker = "resumed"
   }
 
   /** Persist a free-form session note (metadata; not folded into model history). */
-  appendNote(text: string): void {
-    this.sessionPersistence?.appendNote(text)
-  }
+  appendNote = (text: string): void => this.sessionPersistence?.appendNote(text)
 
   pushSystemMessage(text: string): void {
     this.messages.push({ role: "system", content: text })
   }
 
-  repairOrphanedToolUse(): ToolResultBlock[] {
-    const repaired = repairOrphanedToolUseImpl(this.messages, null, this.syntheticText)
-    return this.liveSnapshot.clearIfChanged(repaired)
-  }
+  repairOrphanedToolUse = (): ToolResultBlock[] =>
+    this.liveSnapshot.clearIfChanged(
+      repairOrphanedToolUseImpl(this.messages, null, this.syntheticText),
+    )
 
   /** What the retry and recovery steps need from this core. */
   private recoveryHost(): RecoveryHost {
@@ -679,6 +656,7 @@ export class AgentCore {
           cacheTtl: this.cacheTtl,
           cacheSend: this.cacheSend,
           onPolicyChange: syncPolicy,
+          now: () => (this.retryPolicy.clock ?? SYSTEM_CLOCK).now(),
           auth: this.auth,
           sendFn: this.sendFn,
           emit: (event) => this.emit(event),
@@ -965,6 +943,20 @@ export class AgentCore {
         // D4: a runaway retry adds a turn note. No note text: no identical resend.
         const d = decideAttemptError(this, errorState, error)
         if (d.kind === "stop") {
+          if (
+            await awaitLadderAutoRetry({
+              cacheSend: this.cacheSend,
+              clock,
+              signal,
+              onAbort: () => this.stopAborted(),
+              onPolicyChange: () => cachePolicy.syncThinkingPolicy(this.cacheSend, this),
+            })
+          ) {
+            attempt = 0
+            recoveriesTried.length = 0
+            errorState.schemaRetries = 0
+            continue
+          }
           pausedOn = error
           break rounds
         }
