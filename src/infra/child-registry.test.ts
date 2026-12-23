@@ -166,4 +166,61 @@ describe("child registry", () => {
     ])
     expect(reg.pids()).toEqual([])
   })
+
+  it("terminateAllGraceful sends SIGTERM first and returns early when children exit", async () => {
+    const live = new Set([-100, 200])
+    const calls: Array<[number, ChildSignal]> = []
+    let clock = 0
+    const reg = createChildRegistry({
+      kill: (pid, signal) => {
+        calls.push([pid, signal])
+        if (!live.has(pid)) throw esrch()
+        if (signal === "SIGTERM") live.delete(pid)
+      },
+      onExit: () => {},
+      sleep: async (ms) => {
+        clock += ms
+      },
+      now: () => clock,
+    })
+    reg.register(100, { group: true })
+    reg.register(200, { group: false })
+    calls.length = 0
+
+    await reg.terminateAllGraceful(1500)
+    expect(calls.filter(([, sig]) => sig === "SIGTERM")).toEqual([
+      [-100, "SIGTERM"],
+      [200, "SIGTERM"],
+    ])
+    expect(calls.filter(([, sig]) => sig === "SIGKILL")).toEqual([])
+    expect(reg.pids()).toEqual([])
+  })
+
+  it("terminateAllGraceful escalates survivors to SIGKILL after graceMs while preserving exit fallback", async () => {
+    const live = new Set([-100])
+    const calls: Array<[number, ChildSignal]> = []
+    const listeners: Array<() => void> = []
+    let clock = 0
+    const reg = createChildRegistry({
+      kill: (pid, signal) => {
+        calls.push([pid, signal])
+        if (!live.has(pid)) throw esrch()
+      },
+      onExit: (fn) => listeners.push(fn),
+      sleep: async (ms) => {
+        // While waiting in grace, entry stays registered for sync exit fallback
+        expect(reg.pids()).toEqual([100])
+        clock += ms
+      },
+      now: () => clock,
+    })
+    reg.register(100, { group: true })
+    calls.length = 0
+
+    await reg.terminateAllGraceful(100)
+    expect(calls.some(([p, s]) => p === -100 && s === "SIGTERM")).toBe(true)
+    expect(calls.some(([p, s]) => p === -100 && s === "SIGKILL")).toBe(true)
+    expect(listeners.length).toBe(1)
+    expect(reg.pids()).toEqual([])
+  })
 })

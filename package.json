@@ -122,6 +122,7 @@
     "./plugin-api/utils/sse-parser": "./plugin-api/src/utils/sse-parser.ts",
     "./plugin-api/utils/style-slots": "./plugin-api/src/utils/style-slots.ts",
     "./plugin-api/utils/self-spawn": "./plugin-api/src/utils/self-spawn.ts",
+    "./plugin-api/utils/daemon-lease": "./plugin-api/src/utils/daemon-lease.ts",
     "./plugin-api/utils/target-control": "./plugin-api/src/utils/target-control.ts",
     "./plugin-api/utils/display-format": "./plugin-api/src/utils/display-format.ts",
     "./plugin-api/types/plugin": "./plugin-api/src/types/plugin.ts",

@@ -749,6 +749,14 @@ export type TUIResult =
        * wrap and emits a `tool-result-envelope.skipped` warning.
        */
       envelope?: Readonly<Record<string, string | number | boolean>>
+      /**
+       * Optional machine-readable infrastructure error code (for example
+       * `"capture_timeout"` or `"daemon_unreachable"`). Signals a transient
+       * backing-infrastructure failure rather than a model input mistake,
+       * enabling bounded tool-layer recovery via an optional module
+       * {@link ToolRecover} export.
+       */
+      infraError?: string
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }
@@ -807,6 +815,50 @@ export interface ToolAvailabilityContext {
  * Absent ⇒ the tool is always advertised (the default).
  */
 export type ToolAvailability = (ctx: ToolAvailabilityContext) => boolean
+
+/**
+ * Context passed to an optional module-handler {@link ToolRecover} export after
+ * a tool call fails with `infraError` or a dispatch timeout.
+ */
+export interface ToolRecoveryContext {
+  /** The trigger that failed. */
+  readonly trigger: TUITrigger
+  /** Machine-readable failure code (`infraError`, or `"timeout"` on dispatch timeout). */
+  readonly infraError: string
+  /** Consecutive infrastructure failures seen for this tool (including this call). */
+  readonly consecutiveFailures: number
+  /** Absolute path to the plugin package directory. */
+  readonly packageDir: string
+  /** Agent working directory. */
+  readonly cwd: string
+  /** Abort signal bounding the recovery attempt. */
+  readonly abort: AbortSignal
+  /** Plugin logger. */
+  readonly log: PluginLogger
+  /** Boot-time agent identity, when available. */
+  readonly agent?: AgentContext
+}
+
+/** Result returned by an optional module-handler {@link ToolRecover} export. */
+export interface ToolRecoveryResult {
+  /** True when backing infrastructure was repaired and the failed call may retry once. */
+  readonly recovered: boolean
+  /** Optional diagnostic detail describing what recovery did. */
+  readonly detail?: string
+}
+
+/**
+ * Optional named export a tool handler module may provide to repair its backing
+ * infrastructure (for example recycling a wedged helper daemon) after a timeout
+ * or `infraError` result. Bounded to at most one retry per dispatch call.
+ */
+export type ToolRecover = (ctx: ToolRecoveryContext) => Promise<ToolRecoveryResult>
+
+/**
+ * Optional named export a handler module may provide to release resources
+ * (such as shared daemon leases) when `PluginLoader.dispose()` runs on shutdown.
+ */
+export type ToolDispose = () => void | Promise<void>
 
 /**
  * Optional named export of a tool handler module that decides for each call
@@ -2209,6 +2261,12 @@ export interface ManifestHandler {
    * Optional. Default: all platforms.
    */
   platforms?: string[]
+  /**
+   * Optional per-handler dispatch timeout in milliseconds. Overrides the
+   * loader's default dispatch timeout when present. Must be a positive integer
+   * in `manifest.json`.
+   */
+  timeoutMs?: number
 }
 
 /** Trigger variant tag. */
@@ -2730,6 +2788,16 @@ export interface ResolvedHandler {
    * {@link ToolConcurrencySafe}.
    */
   concurrencySafe?: ToolConcurrencySafe
+  /**
+   * Optional tool-layer recovery hook, captured from the handler module's
+   * `recover` named export (tool triggers only). See {@link ToolRecover}.
+   */
+  recover?: ToolRecover
+  /**
+   * Optional teardown hook, captured from the handler module's `dispose` named
+   * export. Invoked by `PluginLoader.dispose()`. See {@link ToolDispose}.
+   */
+  dispose?: ToolDispose
 }
 
 /** Manifest form of a sideband kind. The registry sets the owner. */

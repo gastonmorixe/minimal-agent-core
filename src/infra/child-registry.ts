@@ -46,6 +46,10 @@ export interface ChildRegistryDeps {
   kill: (pid: number, signal: ChildSignal) => void
   /** Same contract as `process.on("exit", fn)`. */
   onExit: (listener: () => void) => void
+  /** Async sleep used during graceful shutdown polling. Default: `AbortSignal.timeout`. */
+  sleep?: (ms: number) => Promise<void>
+  /** Wall-clock milliseconds. Default: `Date.now`. */
+  now?: () => number
 }
 
 /** Options of {@link ChildRegistry.register}. */
@@ -53,6 +57,9 @@ export interface RegisterOptions {
   /** True when `pid` is the leader of its own process group (`detached: true`). */
   group: boolean
 }
+
+/** Default grace window (ms) between `SIGTERM` and `SIGKILL` in {@link ChildRegistry.terminateAllGraceful}. */
+export const DEFAULT_TERMINATE_GRACE_MS = 1500
 
 /** A set of spawned children that one exit listener kills. */
 export interface ChildRegistry {
@@ -64,9 +71,21 @@ export interface ChildRegistry {
   prune: () => void
   /** Send `signal` to every entry. Ignores errors (ESRCH and others). */
   killAll: (signal?: NodeJS.Signals) => void
+  /**
+   * Send `SIGTERM` to every tracked child/group, wait up to `graceMs`
+   * (default 1500 ms) for exit, then escalate any survivor to `SIGKILL`.
+   * Keeps the sync `process.on("exit")` `SIGKILL` sweep intact while waiting.
+   */
+  terminateAllGraceful: (graceMs?: number) => Promise<void>
   /** Snapshot of the tracked pids, for tests and diagnostics. */
   pids: () => number[]
 }
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const safeMs = Math.max(1, Math.trunc(ms))
+    AbortSignal.timeout(safeMs).addEventListener("abort", () => resolve(), { once: true })
+  })
 
 const defaultDeps: ChildRegistryDeps = {
   kill: (pid, signal) => {
@@ -75,6 +94,8 @@ const defaultDeps: ChildRegistryDeps = {
   onExit: (listener) => {
     process.on("exit", listener)
   },
+  sleep: defaultSleep,
+  now: () => Date.now(),
 }
 
 /** True when the error is "no such process". */
@@ -90,6 +111,8 @@ export function createChildRegistry(deps: ChildRegistryDeps = defaultDeps): Chil
   // pid -> true when the pid is a process group leader.
   const entries = new Map<number, boolean>()
   let listenerInstalled = false
+  const sleep = deps.sleep ?? defaultSleep
+  const now = deps.now ?? (() => Date.now())
 
   const target = (pid: number, group: boolean): number => (group ? -pid : pid)
 
@@ -109,7 +132,7 @@ export function createChildRegistry(deps: ChildRegistryDeps = defaultDeps): Chil
     }
   }
 
-  const killAll = (signal: NodeJS.Signals = "SIGKILL"): void => {
+  const sendSignalToAll = (signal: NodeJS.Signals): void => {
     for (const [pid, group] of entries) {
       try {
         deps.kill(target(pid, group), signal)
@@ -125,7 +148,35 @@ export function createChildRegistry(deps: ChildRegistryDeps = defaultDeps): Chil
         }
       }
     }
+  }
+
+  const killAll = (signal: NodeJS.Signals = "SIGKILL"): void => {
+    sendSignalToAll(signal)
     entries.clear()
+  }
+
+  const terminateAllGraceful = async (
+    graceMs: number = DEFAULT_TERMINATE_GRACE_MS,
+  ): Promise<void> => {
+    prune()
+    if (entries.size === 0) return
+    // Keep `entries` populated while waiting so the sync `exit` SIGKILL
+    // fallback still covers survivors if the host exits abruptly mid-grace.
+    sendSignalToAll("SIGTERM")
+    const budget = Number.isFinite(graceMs) && graceMs > 0 ? graceMs : 0
+    if (budget > 0) {
+      const deadline = now() + budget
+      const pollMs = Math.min(25, Math.max(1, budget))
+      while (entries.size > 0) {
+        prune()
+        if (entries.size === 0) return
+        const remaining = deadline - now()
+        if (remaining <= 0) break
+        await sleep(Math.min(pollMs, remaining))
+      }
+    }
+    prune()
+    if (entries.size > 0) killAll("SIGKILL")
   }
 
   const register = (pid: number, opts: RegisterOptions): (() => void) => {
@@ -152,7 +203,14 @@ export function createChildRegistry(deps: ChildRegistryDeps = defaultDeps): Chil
     return true
   }
 
-  return { register, releaseIfGone, prune, killAll, pids: () => [...entries.keys()] }
+  return {
+    register,
+    releaseIfGone,
+    prune,
+    killAll,
+    terminateAllGraceful,
+    pids: () => [...entries.keys()],
+  }
 }
 
 /** Process-wide registry. Its exit listener is installed on the first register. */
@@ -161,4 +219,9 @@ export const childRegistry: ChildRegistry = createChildRegistry()
 /** Register `pid` in the process-wide {@link childRegistry}. */
 export function registerChild(pid: number, opts: RegisterOptions): () => void {
   return childRegistry.register(pid, opts)
+}
+
+/** Gracefully terminate every child tracked in {@link childRegistry}. */
+export function terminateAllChildrenGraceful(graceMs?: number): Promise<void> {
+  return childRegistry.terminateAllGraceful(graceMs)
 }

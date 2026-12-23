@@ -952,12 +952,25 @@ function parseHandler(
 
   const platforms = parsePlatforms(obj.platforms, `${at}.platforms`, err)
 
+  let timeoutMs: number | undefined
+  if (obj.timeoutMs !== undefined) {
+    if (
+      typeof obj.timeoutMs !== "number" ||
+      !Number.isInteger(obj.timeoutMs) ||
+      obj.timeoutMs <= 0
+    ) {
+      err(`timeoutMs must be a positive integer (got: ${JSON.stringify(obj.timeoutMs)})`)
+    }
+    timeoutMs = obj.timeoutMs as number
+  }
+
   return {
     id,
     trigger,
     handler,
     interactive: obj.interactive as boolean,
     ...(platforms ? { platforms } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   }
 }
 

@@ -25,9 +25,11 @@ import type {
   ResolvedHandler,
   ToolAvailability,
   ToolConcurrencySafe,
+  ToolDispose,
   ToolHandler,
   ToolHandlerContext,
   ToolHandlerResult,
+  ToolRecover,
 } from "../types.ts"
 
 import { parseJsonToolResult } from "./subprocess-json.ts"
@@ -299,6 +301,8 @@ export async function resolveHandler(
       default?: ToolHandler
       available?: ToolAvailability
       concurrencySafe?: ToolConcurrencySafe
+      recover?: ToolRecover
+      dispose?: ToolDispose
     }
     try {
       mod = (await pkg.importModule(rel)) as typeof mod
@@ -325,12 +329,17 @@ export async function resolveHandler(
       h.trigger.type === "tool" && typeof mod.concurrencySafe === "function"
         ? mod.concurrencySafe
         : undefined
+    const recover =
+      h.trigger.type === "tool" && typeof mod.recover === "function" ? mod.recover : undefined
+    const dispose = typeof mod.dispose === "function" ? mod.dispose : undefined
     return {
       definition: h,
       entryAbsolute: abs,
       invoke: async (ctx) => fn(ctx),
       ...(available ? { available } : {}),
       ...(concurrencySafe ? { concurrencySafe } : {}),
+      ...(recover ? { recover } : {}),
+      ...(dispose ? { dispose } : {}),
     }
   }
 

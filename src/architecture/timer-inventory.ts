@@ -97,10 +97,7 @@ export const TIMER_INVENTORY: ReadonlyMap<string, TimerEntry> = new Map<string, 
     "src/plugins/host/factory.ts",
     { sites: 1, reason: "Timeout on a plugin's llm.complete capability call." },
   ],
-  [
-    "src/plugins/loader.ts",
-    { sites: 2, reason: "Prompt-fragment timeout and plugin handler timeout." },
-  ],
+  ["src/plugins/loader.ts", { sites: 1, reason: "Prompt-fragment timeout." }],
   ["src/plugins/loader/commands.ts", { sites: 1, reason: "Slash-command handler timeout." }],
   [
     "src/plugins/loader/helpers.ts",

@@ -11,6 +11,11 @@
  * @module host-public/plugin-loader
  */
 
+export {
+  childRegistry,
+  DEFAULT_TERMINATE_GRACE_MS,
+  terminateAllChildrenGraceful,
+} from "../infra/child-registry.ts"
 export type { ContractCheckResult } from "../plugins/loader/contract-owners.ts"
 export type { PromptRole } from "../plugins/loader/helpers.ts"
 export type {

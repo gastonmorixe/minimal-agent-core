@@ -43,6 +43,7 @@ export function parseJsonToolResult(out: string, code: number): ToolResult | nul
   }
   for (const k of STRING_FIELDS) if (typeof o[k] === "string") r[k] = o[k] as string
   if (typeof o.suppressToolTime === "boolean") r.suppressToolTime = o.suppressToolTime
+  if (typeof o.infraError === "string" && o.infraError.length > 0) r.infraError = o.infraError
   if (Array.isArray(o.attachments)) r.attachments = o.attachments
   return r
 }

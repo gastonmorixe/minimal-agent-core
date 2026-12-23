@@ -44,19 +44,18 @@ import { createHookEvents } from "./hook-events.ts"
 import { Hooks } from "./hooks/hooks.ts"
 import type { PluginHost } from "./host/capabilities.ts"
 import { buildPluginHost, type LoaderHostOptions } from "./host/factory.ts"
-import { decodeWire } from "./loader/attachment-wire.ts"
 import { findToolCollision } from "./loader/collisions.ts"
 import type { CommandDispatchOptions } from "./loader/commands.ts"
 import { createDiagnosticsRelay, type DiagnosticsRelay } from "./loader/diagnostics-relay.ts"
+import {
+  DEFAULT_DISPOSE_GRACE_MS,
+  dispatchHandlerWithLifecycle,
+  runPluginDisposers,
+} from "./loader/dispatch-lifecycle.ts"
 import { type ErrorRendererOptions, registerErrorRenderers } from "./loader/error-renderers.ts"
 import { startPluginFragments } from "./loader/fragments.ts"
 import type { HandlerStdio } from "./loader/handler-env.ts"
-import {
-  computeEffectiveName,
-  pluginHandlerErrorText,
-  toolConcurrencyOf,
-  unknownPluginToolText,
-} from "./loader/helpers.ts"
+import { computeEffectiveName, toolConcurrencyOf, unknownPluginToolText } from "./loader/helpers.ts"
 import { resolvePluginHookSubs } from "./loader/hook-subs.ts"
 import { installHostCoreResolver } from "./loader/host-core-resolver.ts"
 import { collectHostModes, type ResolvedHostMode } from "./loader/host-modes.ts"
@@ -71,7 +70,6 @@ import {
   NO_PLUGIN_PROMPT_SUPPRESSION,
   type PluginPromptSuppression,
 } from "./plugin-prompt-resolution.ts"
-import { createPluginPromptsContext } from "./prompts-context.ts"
 import type {
   AgentContext,
   CommandInfo,
@@ -360,6 +358,9 @@ export class PluginLoader {
   private readonly hostModes: Map<string, ResolvedHostMode>
   /** Lazily memoized frozen capability hosts. */
   private readonly hostCache = new Map<string, PluginHost>()
+  private readonly infraFailures = new Map<string, number>()
+  private readonly disposers = new Set<() => void | Promise<void>>()
+  private disposePromise: Promise<void> | null = null
   private readonly promptProvider: () => PromptTemplateProvider | undefined
   /** Capability-host overrides (test sessionsDir injection). See {@link PluginLoaderOptions.hostOptions}. */
   private readonly hostOptions: LoaderHostOptions | undefined
@@ -1376,75 +1377,64 @@ export class PluginLoader {
         : { kind: "rendered", ansi: "" }
     }
 
-    const ctrl = new AbortController()
-    setTimeout(() => ctrl.abort(), this.timeoutMs).unref?.()
-
-    // Either source firing aborts ctx.abort and stops progress delivery.
-    const externalAbortListener = () => ctrl.abort()
-    if (externalSignal?.aborted) ctrl.abort()
-    else externalSignal?.addEventListener("abort", externalAbortListener, { once: true })
-
     const pluginId = findPluginIdFor(this.plugins, handler)
     const packageDir = findPackageDirFor(this.plugins, handler)
-    // The identity fields: the session of the run (a host with many
-    // sessions), else the loader's own values (session-scope-ctx.ts).
-    const identity = scopedIdentity({
-      agent: this.agent,
-      queryModelInfo: this.modelInfoProvider,
-      recommendSubagentModels: this.recommendSubagentModels,
-      queryTarget: this.targetSource,
-      host: this.hostFor(pluginId),
-    })
-    const ctx: ToolHandlerContext = {
-      trigger,
-      ...(progress
-        ? {
-            progress: (update) => {
-              if (!ctrl.signal.aborted) progress?.(update)
-            },
-          }
-        : {}),
-      packageDir,
-      cwd: agentCwd,
-      abort: ctrl.signal,
-      ...(this.stdio?.stdout ? { stdout: this.stdio.stdout } : {}),
-      ...(this.stdio?.stdin ? { stdin: this.stdio.stdin } : {}),
-      ...(this.stdio?.stderr ? { stderr: this.stdio.stderr } : {}),
-      log: createPluginLogger(pluginId, this.relay),
-      ...(pluginId
-        ? { prompts: createPluginPromptsContext(this.promptProvider, pluginId, packageDir) }
-        : {}),
-      ...(this.hostPolicySource ? { queryHostPolicy: this.hostPolicySource } : {}),
-      ...(this.startupProfileInfo ? { startupProfile: this.startupProfileGetter } : {}),
-      ...identity,
-      sideband: trc.pluginSideband(this.sideband(), this.plugins, pluginId),
-      emitChain: (ch, payload) =>
-        this.hooksFacade
-          .emitChain(ch, payload)
-          .catch(() => ({ payload, halted: false as const, additionalContext: [] })),
-    }
-    withRunFact(ctx, this.hostOptions?.runMode) // ctx.run: the event and hook rule, lazy
 
-    try {
-      return decodeWire(await handler.invoke(ctx), this.relay, pluginId, trigger.name)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (trigger.type === "tool") {
-        return {
-          kind: "tool_result",
-          content: pluginHandlerErrorText(this.syntheticText(), msg),
-          is_error: true,
-        }
-      }
-      // Inline handler: emit empty render and let the caller fall back to raw.
-      return { kind: "rendered", ansi: "" }
-    } finally {
-      // Drop our listener on the caller's signal so we don't pin a long-lived
-      // turn AbortController via a still-attached listener after the handler
-      // has returned. The internal timeout timer is `.unref()`-d already.
-      progress = undefined
-      externalSignal?.removeEventListener("abort", externalAbortListener)
+    return dispatchHandlerWithLifecycle({
+      handler,
+      trigger,
+      agentCwd,
+      pluginId,
+      packageDir,
+      defaultTimeoutMs: this.timeoutMs,
+      ...(externalSignal ? { externalSignal } : {}),
+      ...(progress ? { progress } : {}),
+      syntheticText: () => this.syntheticText(),
+      relay: this.relay,
+      ...(this.agent ? { agent: this.agent } : {}),
+      infraFailures: this.infraFailures,
+      contextDeps: {
+        stdio: this.stdio,
+        promptProvider: this.promptProvider,
+        hostPolicySource: this.hostPolicySource,
+        startupProfile: this.startupProfileInfo ? this.startupProfileGetter : undefined,
+        identity: {
+          agent: this.agent,
+          queryModelInfo: this.modelInfoProvider,
+          recommendSubagentModels: this.recommendSubagentModels,
+          queryTarget: this.targetSource,
+          host: this.hostFor(pluginId),
+        },
+        sideband: trc.pluginSideband(this.sideband(), this.plugins, pluginId),
+        hooksFacade: this.hooksFacade,
+        runMode: this.hostOptions?.runMode,
+      },
+    })
+  }
+
+  /** Register a cleanup callback run by {@link dispose}. Returns an unregister function. */
+  registerDisposer(fn: () => void | Promise<void>): () => void {
+    this.disposers.add(fn)
+    return () => {
+      this.disposers.delete(fn)
     }
+  }
+
+  /**
+   * Idempotently tear down plugins and buses: runs registered disposers and
+   * optional module `dispose()` exports bounded by `graceMs` (default 1500 ms),
+   * then disposes `hooks()` and `bus()`.
+   */
+  async dispose(opts?: { readonly graceMs?: number }): Promise<void> {
+    if (this.disposePromise) return this.disposePromise
+    const graceMs = opts?.graceMs ?? DEFAULT_DISPOSE_GRACE_MS
+    this.disposePromise = (async () => {
+      await runPluginDisposers(this.plugins, this.disposers, graceMs)
+      this.disposers.clear()
+      this.hooksFacade.dispose()
+      this.eventBus.dispose()
+    })()
+    return this.disposePromise
   }
 
   /** Run optional plugin setup handlers without performing host-side effects. */
@@ -1499,5 +1489,4 @@ import {
   type ToolOwner,
 } from "./loader/late.ts"
 import { composeSessionContext, type SessionContextResult } from "./loader/session-context.ts"
-import { scopedIdentity, withRunFact } from "./loader/session-scope-ctx.ts"
 import * as promptBoot from "./loader/system-prompt-base-boot.ts"
