@@ -98,6 +98,12 @@ export interface MessageStartEvent {
   serviceTier?: string
   inferenceGeo?: string
   initialUsage: CanonicalUsage
+  /**
+   * Set to `true` when the provider adapter stripped thinking blocks in-flight
+   * to recover from a request rejection, signaling core to latch strip mode
+   * and persist it in the session record.
+   */
+  readonly thinkingStripped?: boolean
 }
 
 export interface MessageDeltaEvent {

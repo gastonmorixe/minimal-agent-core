@@ -263,6 +263,12 @@ export interface StreamedResponse {
   /** At max_tokens, at least one tool lacked a completion signal. Run no calls. */
   truncatedToolBatch?: boolean
   /**
+   * Set to `true` when the provider adapter stripped thinking blocks in-flight
+   * to recover from a request rejection, signaling core to latch strip mode
+   * and persist it in the session record.
+   */
+  readonly thinkingStripped?: boolean
+  /**
    * Provider-assigned id for THIS response, captured from the stream's
    * `message_start` (`messageId`). On OpenAI Responses this is the
    * `response.id` (e.g. `"resp_..."`) that a future request could thread

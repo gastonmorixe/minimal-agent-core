@@ -158,6 +158,7 @@ class ResponseBuilder {
   stopReason: string | null = null
   readonly pendingTools = new Set<number>()
   forcedToolStop = false
+  thinkingStripped = false
   stopDetails: { type: string; message?: string } | null = null
   responseId: string | undefined
   /** True once `message_stop` arrived: the response completed normally. */
@@ -185,6 +186,7 @@ class ResponseBuilder {
   start(ev: Extract<CanonicalEvent, { type: "message_start" }>): void {
     this.startUsage = ev.initialUsage
     this.usage = ev.initialUsage
+    if (ev.thinkingStripped) this.thinkingStripped = true
     if (ev.messageId) {
       this.responseId = ev.messageId
       this.progress = { ...this.progress, responseId: ev.messageId }
@@ -362,6 +364,7 @@ class ResponseBuilder {
       (this.forcedToolStop || this.pendingTools.size > 0)
         ? { truncatedToolBatch: true }
         : {}),
+      ...(this.thinkingStripped ? { thinkingStripped: true } : {}),
       stopDetails: stop ? stop.stopDetails : this.stopDetails,
       usage: this.usageRecord(),
       responseId: this.responseId,
