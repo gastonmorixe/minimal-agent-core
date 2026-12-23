@@ -201,6 +201,11 @@ describe("gateProjectPlugins", () => {
     "a script": { scripts: { run: "../../out.ts" } },
     "a command": { promptFragments: [{ command: ["../../out.sh", "x"] }] },
     "a prompt file": { prompt: "../../OUT.md" },
+    "a tool handler": {
+      headless: { tools: [{ input_schema: {}, handler: { path: "../../out.ts" } }] },
+    },
+    "a script with the name input_schema": { scripts: { input_schema: "../../out.ts" } },
+    "an input_schema that is not in a tool": { ui: { input_schema: { path: "../../out.ts" } } },
   }
   for (const [name, extra] of Object.entries(outside)) {
     it(`refuses ${name} that leaves the root`, () => {
@@ -212,6 +217,14 @@ describe("gateProjectPlugins", () => {
       expect(gate().roots.project).toEqual([])
     })
   }
+
+  it("does not read the example values of a tool schema as paths", () => {
+    const pkg = plugin(root, "probe")
+    const input_schema = { type: "object", examples: [{ path: "/tmp/a.txt", entry: "../../x" }] }
+    const manifest = { id: "probe", headless: { tools: [{ name: "T", input_schema }] } }
+    writeFileSync(join(pkg, "manifest.json"), JSON.stringify(manifest))
+    expect(gate().blocked[0]?.reason).toBe("new")
+  })
 
   it("permits a path to a different package in the same root", () => {
     plugin(root, "lib")

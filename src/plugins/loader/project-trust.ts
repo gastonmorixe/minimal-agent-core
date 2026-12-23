@@ -189,15 +189,23 @@ function packageIds(root: string): string[] {
 /** Manifest keys that hold the path of a file that the loader reads or runs. */
 const PATH_KEYS = new Set(["path", "entry", "prompt"])
 
-/** All file paths in a manifest value. Of a `command`, only the executable. */
+/**
+ * All file paths in a manifest value. Of a `command`, only the executable.
+ * The `input_schema` of a tool is data for the model: an example in it can
+ * hold a `path` that the loader never opens.
+ */
 function manifestPaths(value: unknown, key = "", parent = ""): string[] {
   if (typeof value === "string") return PATH_KEYS.has(key) || parent === "scripts" ? [value] : []
   if (key === "command" && Array.isArray(value)) {
     return typeof value[0] === "string" ? [value[0]] : []
   }
-  if (Array.isArray(value)) return value.flatMap((v) => manifestPaths(v))
+  if (Array.isArray(value)) {
+    return value.flatMap((v) => manifestPaths(v, typeof v === "string" ? "" : key))
+  }
   if (value === null || typeof value !== "object") return []
-  return Object.entries(value).flatMap(([k, v]) => manifestPaths(v, k, key))
+  return Object.entries(value).flatMap(([k, v]) =>
+    key === "tools" && k === "input_schema" ? [] : manifestPaths(v, k, key),
+  )
 }
 
 /** True when a manifest path of a package leaves `root`, so no hash covers it. */
