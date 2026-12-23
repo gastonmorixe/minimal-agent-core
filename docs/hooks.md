@@ -120,7 +120,22 @@ A publisher can exclude its own exact names. For example, a plugin with
 `"id": "build"` can set `"privateEvents": ["build.secret"]` in the
 `headless` block of `manifest.json`, next to `events`. Start each name with
 the plugin ID and a dot. Use nonempty dot-separated parts with ASCII letters,
-digits, underscores or hyphens. Invalid entries fail manifest validation.
+digits, underscores or hyphens. The name of a core channel (`channels.ts`) is
+refused, so a plugin with the ID `prompt` cannot hide `prompt.submitted`. An
+invalid or refused entry is a manifest error, and the loader skips the plugin.
+
+Know the limits of this field:
+
+- It is a prefix check on the plugin ID, not a proof of ownership. Core does
+  not check which plugin emits an event. An event that is not in
+  `channels.ts` (for example `target.didSwitch`) has no protection from a
+  plugin with that prefix as its ID.
+- A plugin whose event names do not start with its ID cannot hide them this
+  way. For example, `sub-agents` emits `subagent.*` and `ma-bg` emits
+  `bgjob.*`.
+- It is not a security boundary between plugins. Plugins already run code in
+  the process.
+
 Privacy here only limits configuration hooks. Ordinary plugin listeners still
 receive these events. Never publish credentials on the bus.
 

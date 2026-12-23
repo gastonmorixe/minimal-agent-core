@@ -6,12 +6,14 @@ import { afterAll, describe, expect, it } from "bun:test"
 import { runInSessionScope, type SessionScope } from "../infra/session-scope.ts"
 
 import { PRIVATE_EVENTS } from "./hook-events.ts"
-import { ROOT, writePackage } from "./loader.fixtures.ts"
+import { writePackage } from "./loader.fixtures.ts"
 import { PluginLoader } from "./loader.ts"
 import { parseManifest } from "./manifest.ts"
 import type { HookEvents } from "./types.ts"
 
-const root = join(ROOT, "hook-events")
+// One folder for each process, and not under the shared ROOT of the loader
+// fixtures: other test files delete that folder.
+const root = join(import.meta.dir, "../../tmp", `hook-events-${process.pid}`)
 const publisher = { id: "build", name: "build", version: "1.0.0", description: "Publisher" }
 const probe = { id: "hooks", name: "hooks", version: "1.0.0", description: "Consumer" }
 const handler = { type: "module", path: "./probe.ts", export: "default" }
@@ -220,6 +222,16 @@ describe("configuration event hooks", () => {
     for (const privateEvents of ["build.done", [0], ["other.done"], ["build.*"], ["build."]]) {
       const raw = { ...publisher, headless: { privateEvents } }
       expect(() => parseManifest(raw, "manifest.json")).toThrow(/privateEvents/)
+    }
+  })
+
+  it("refuses a core channel name, also when the plugin id is its prefix", () => {
+    for (const name of ["prompt.submitted", "tool.permissionChecked", "subagent.didExit"]) {
+      const id = name.split(".")[0]
+      const parse = (privateEvents: string[]) =>
+        parseManifest({ ...publisher, id, headless: { privateEvents } }, "manifest.json")
+      expect(() => parse([`${id}.custom`, name])).toThrow(`core channel "${name}"`)
+      expect(parse([`${id}.custom`]).privateEvents).toEqual([`${id}.custom`])
     }
   })
 })

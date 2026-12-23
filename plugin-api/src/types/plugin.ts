@@ -908,7 +908,10 @@ export interface ManifestFile {
    * Optional; may be empty.
    */
   events?: ManifestEventSubscription[]
-  /** Exact `<id>.<name>` events excluded from config hooks via `headless.privateEvents`. */
+  /**
+   * Exact `<id>.<name>` events excluded from config hooks via
+   * `headless.privateEvents`. A core channel name is a manifest error.
+   */
   privateEvents?: string[]
   /**
    * Hook-bus subscriptions. See {@link ManifestHookSubscription}.

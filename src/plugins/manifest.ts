@@ -17,6 +17,7 @@ import { Severity } from "../bus/diagnostic-bus.ts"
 import { processDiagnostics } from "../diagnostics/hub.ts"
 import { emitTyped } from "../diagnostics/typed.ts"
 
+import { CHANNEL_BY_NAME } from "./hooks/channels.ts"
 import { type CapabilityToken, isCapabilityToken, KNOWN_CAPABILITIES } from "./host/capabilities.ts"
 import { type CliWarn, parseCli } from "./manifest-cli.ts"
 import { parseErrorRenderers } from "./manifest-error-renderer.ts"
@@ -343,6 +344,11 @@ export function parseManifest(
         !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(name)
       ) {
         throw new ManifestError(`headless.privateEvents requires exact ${id}. names`, manifestPath)
+      }
+      // The id prefix is no proof of ownership: a plugin `prompt` must not hide
+      // `prompt.submitted` from the config hooks of the user.
+      if (CHANNEL_BY_NAME.has(name)) {
+        err(`headless.privateEvents cannot hide the core channel "${name}"`)
       }
       privateEvents.push(name)
     }
