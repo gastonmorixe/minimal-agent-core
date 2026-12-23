@@ -199,12 +199,11 @@ function manifestPaths(value: unknown, key = "", parent = ""): string[] {
   if (key === "command" && Array.isArray(value)) {
     return typeof value[0] === "string" ? [value[0]] : []
   }
-  if (Array.isArray(value)) {
-    return value.flatMap((v) => manifestPaths(v, typeof v === "string" ? "" : key))
-  }
+  if (Array.isArray(value)) return value.flatMap((v) => manifestPaths(v))
   if (value === null || typeof value !== "object") return []
+  const isTool = parent === "trigger" && key === "tool"
   return Object.entries(value).flatMap(([k, v]) =>
-    key === "tools" && k === "input_schema" ? [] : manifestPaths(v, k, key),
+    isTool && k === "input_schema" ? [] : manifestPaths(v, k, key),
   )
 }
 
