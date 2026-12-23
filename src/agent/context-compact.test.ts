@@ -4,10 +4,16 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import type { SyntheticFacts, SyntheticKind } from "../../plugin-api/src/types/synthetic-text.ts"
+import type { CanonicalRequest } from "../llm/canonical-request.ts"
 import type { Message } from "../llm/messages.ts"
+import { clearModelRegistry, clearProviderRegistry } from "../llm/model-registry.ts"
+import { clearProviderPlugins } from "../llm/provider-plugin.ts"
+import { registerTestProvider, sseBodyFromEvents } from "../llm/test-fixtures.ts"
+import { NetworkClient, NetworkResponse, type NetworkTransport } from "../network/index.ts"
+import { NOOP_LIFECYCLE } from "../sdk/lifecycle.ts"
 import { NO_SIDEBAND } from "../sideband/api.ts"
 import { COMPACT_TEST_TEXT } from "../test-utils/compact-test-text.ts"
 import { SIBLING_REPO_ROOT } from "../test-utils/sibling-repo.ts"
@@ -17,6 +23,7 @@ import {
   textFixturesPresent,
 } from "../test-utils/text-fixture-providers.ts"
 
+import { THINKING_OMITTED_TEXT } from "./cache.ts"
 import {
   buildLocalCompactMessages,
   buildReplacementHistory,
@@ -27,6 +34,7 @@ import {
   flattenHistoryForSummary,
   replaceMessagesInPlace,
 } from "./context-compact.ts"
+import { runCompact } from "./run-compact.ts"
 
 /** The real codec (sibling checkout), else none. */
 const SB = fixtureSidebandOrNone()
@@ -385,5 +393,206 @@ describe("compaction checkpoint with NO_SIDEBAND (design step 7)", () => {
   it("no codec and no prose: an empty checkpoint text", () => {
     const tail = buildTailCompactMessages(NO_SIDEBAND, prev, 1)
     expect(tail[0]!.content).toEqual([{ type: "text", text: "", sideband: { kind: "compaction" } }])
+  })
+})
+
+describe("runCompact no-thinking policy", () => {
+  beforeEach(() => {
+    clearModelRegistry()
+    clearProviderRegistry()
+    clearProviderPlugins()
+  })
+
+  afterEach(() => {
+    clearModelRegistry()
+    clearProviderRegistry()
+    clearProviderPlugins()
+  })
+
+  function historyWithThinking(): Message[] {
+    return [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "inspect screenshot" },
+          { type: "image", source: { type: "url", url: "https://example.test/a.png" } },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "secret reasoning 1", signature: "sig-secret-1" },
+          { type: "redacted_thinking", data: "opaque-redacted-1" },
+          { type: "text", text: "running tool" },
+          { type: "tool_use", id: "t1", name: "Read", input: { path: "a.ts" } },
+        ],
+      },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "file body" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "secret reasoning 2", signature: "sig-secret-2" },
+          { type: "redacted_thinking", data: "opaque-redacted-2" },
+        ],
+      },
+      { role: "user", content: "continue" },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "secret reasoning 3", signature: "sig-secret-3" },
+          { type: "text", text: "final answer" },
+        ],
+      },
+    ]
+  }
+
+  it("remote compaction drops thinking and redacted_thinking, keeps blocks, and fills all-thinking turns", async () => {
+    const handle = registerTestProvider({
+      id: "compact-nothink-remote-prov",
+      displayName: "Compact NoThink Remote Prov",
+      shortCode: "cnr",
+      models: [{ id: "compact-nothink-remote-model" }],
+    })
+    let seenReq: CanonicalRequest | undefined
+    handle.adapter.compact = async ({ req }) => {
+      seenReq = req
+      return { kind: "remote", replacementMessages: [{ role: "user", content: "compacted" }] }
+    }
+    const stats = await runCompact({
+      text: COMPACT_TEST_TEXT,
+      lifecycle: NOOP_LIFECYCLE,
+      messages: historyWithThinking(),
+      model: "compact-nothink-remote-model",
+      providerId: "compact-nothink-remote-prov",
+      auth: { type: "api-key", token: "x" },
+      reason: "manual",
+      mode: "remote",
+    })
+    expect(stats.kind).toBe("remote")
+    expect(seenReq).toBeDefined()
+    expect(seenReq?.thinking).toBeUndefined()
+    const allBlocks = seenReq!.messages.flatMap((m) => m.content)
+    expect(allBlocks.some((b) => b.type === "thinking" || b.type === "redacted_thinking")).toBe(
+      false,
+    )
+    expect(seenReq!.messages[0].content).toEqual([
+      { type: "text", text: "inspect screenshot" },
+      { type: "image", source: { kind: "url", url: "https://example.test/a.png" } },
+    ])
+    expect(seenReq!.messages[1].content).toEqual([
+      { type: "text", text: "running tool" },
+      { type: "tool_use", id: "t1", name: "Read", input: { path: "a.ts" } },
+    ])
+    expect(seenReq!.messages[2].content).toEqual([
+      { type: "tool_result", toolUseId: "t1", content: [{ type: "text", text: "file body" }] },
+    ])
+    expect(seenReq!.messages[3].content).toEqual([{ type: "text", text: THINKING_OMITTED_TEXT }])
+    expect(seenReq!.messages[5].content).toEqual([{ type: "text", text: "final answer" }])
+  })
+
+  it("remote compaction emits non-empty placeholder when a non-thinking message becomes empty", async () => {
+    const handle = registerTestProvider({
+      id: "compact-empty-remote-prov",
+      displayName: "Compact Empty Remote Prov",
+      shortCode: "cer",
+      models: [{ id: "compact-empty-remote-model" }],
+    })
+    let seenReq: CanonicalRequest | undefined
+    handle.adapter.compact = async ({ req }) => {
+      seenReq = req
+      return { kind: "remote", replacementMessages: [{ role: "user", content: "compacted" }] }
+    }
+    const stats = await runCompact({
+      text: COMPACT_TEST_TEXT,
+      lifecycle: NOOP_LIFECYCLE,
+      messages: [
+        { role: "user", content: "" },
+        { role: "assistant", content: [] },
+        {
+          role: "user",
+          content: [
+            {
+              type: "document",
+              source: { type: "text", media_type: "text/plain", data: "doc" },
+            },
+          ],
+        },
+        { role: "assistant", content: "done" },
+      ],
+      model: "compact-empty-remote-model",
+      providerId: "compact-empty-remote-prov",
+      auth: { type: "api-key", token: "x" },
+      reason: "manual",
+      mode: "remote",
+    })
+    expect(stats.kind).toBe("remote")
+    expect(seenReq!.messages[0].content).toEqual([{ type: "text", text: "(empty)" }])
+    expect(seenReq!.messages[1].content).toEqual([{ type: "text", text: "(empty)" }])
+    expect(seenReq!.messages[2].content).toEqual([{ type: "text", text: "(empty)" }])
+    expect(seenReq!.messages[3].content).toEqual([{ type: "text", text: "done" }])
+  })
+
+  it("local summary compaction sends zero thinking or redacted_thinking blocks", async () => {
+    const handle = registerTestProvider({
+      id: "compact-nothink-local-prov",
+      displayName: "Compact NoThink Local Prov",
+      shortCode: "cnl",
+      models: [{ id: "compact-nothink-local-model" }],
+    })
+    let seenReq: CanonicalRequest | undefined
+    const origRun = handle.adapter.run.bind(handle.adapter)
+    handle.adapter.run = async function* (req, model, ctx) {
+      seenReq = req
+      yield* origRun(req, model, ctx)
+    }
+    const transport: NetworkTransport = {
+      id: "fake",
+      request: async () =>
+        new NetworkResponse({
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+          transport: { id: "fake", protocol: "h2" },
+          body: sseBodyFromEvents([
+            {
+              type: "message_start",
+              messageId: "msg_nt",
+              modelId: "compact-nothink-local-model",
+              initialUsage: { inputTokens: 1, outputTokens: 0 },
+            },
+            { type: "text_start", index: 0 },
+            { type: "text_delta", index: 0, text: "clean-summary" },
+            { type: "text_stop", index: 0 },
+            {
+              type: "message_delta",
+              stopReason: "end_turn",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            },
+            { type: "message_stop" },
+          ]),
+        }),
+    }
+    const stats = await runCompact({
+      text: COMPACT_TEST_TEXT,
+      lifecycle: NOOP_LIFECYCLE,
+      messages: historyWithThinking(),
+      model: "compact-nothink-local-model",
+      providerId: "compact-nothink-local-prov",
+      auth: { type: "api-key", token: "x" },
+      reason: "manual",
+      mode: "local",
+      networkClient: new NetworkClient({ primary: transport }),
+    })
+    expect(stats.summaryError).toBeUndefined()
+    expect(stats.summaryText).toBe("clean-summary")
+    expect(seenReq).toBeDefined()
+    expect(seenReq?.thinking).toBeUndefined()
+    const allBlocks = seenReq!.messages.flatMap((m) => m.content)
+    expect(allBlocks.some((b) => b.type === "thinking" || b.type === "redacted_thinking")).toBe(
+      false,
+    )
+    const wireJson = JSON.stringify(seenReq!.messages)
+    expect(wireJson).not.toContain("secret reasoning")
+    expect(wireJson).not.toContain("sig-secret")
+    expect(wireJson).not.toContain("opaque-redacted")
   })
 })

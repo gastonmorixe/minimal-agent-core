@@ -73,6 +73,7 @@ import type { LifecyclePort } from "../sdk/lifecycle.ts"
 import { NO_SIDEBAND, sidebandForPlugin } from "../sideband/api.ts"
 import type { SidebandApi } from "../sideband/types.ts"
 
+import { THINKING_OMITTED_TEXT } from "./cache.ts"
 import {
   buildLocalCompactMessages,
   buildReplacementHistory,
@@ -1061,15 +1062,18 @@ async function recoverCompactAuth401(
 }
 
 /**
- * Minimal legacy Message → CanonicalMessage without pulling the full
- * message-codec block matrix (images etc. become text placeholders).
- * Good enough for compact: the endpoint mostly needs text + tool pairs.
+ * Minimal legacy Message to CanonicalMessage for remote compaction.
+ * Keeps text, tool_use, tool_result, and image blocks; drops both thinking
+ * and redacted_thinking blocks so compaction never sends thinking (and never
+ * leaves a partial thinking gap). An all-thinking message becomes one
+ * THINKING_OMITTED_TEXT block; any other empty message becomes "(empty)".
  */
 function legacyMessageToMinimalCanonical(m: Message): CanonicalRequest["messages"][number] {
   if (typeof m.content === "string") {
-    return { role: m.role, content: [{ type: "text", text: m.content }] }
+    return { role: m.role, content: [{ type: "text", text: m.content || "(empty)" }] }
   }
   const content: CanonicalRequest["messages"][number]["content"] = []
+  let droppedThinking = false
   for (const b of m.content) {
     switch (b.type) {
       case "text":
@@ -1099,16 +1103,28 @@ function legacyMessageToMinimalCanonical(m: Message): CanonicalRequest["messages
         })
         break
       }
+      case "image":
+        content.push({
+          type: "image",
+          source:
+            b.source.type === "base64"
+              ? { kind: "base64", mediaType: b.source.media_type, data: b.source.data }
+              : b.source.type === "url"
+                ? { kind: "url", url: b.source.url }
+                : { kind: "file_id", fileId: b.source.file_id },
+        })
+        break
       case "thinking":
-        content.push({ type: "thinking", text: b.thinking, signature: b.signature })
+      case "redacted_thinking":
+        droppedThinking = true
         break
       default:
-        // image / document / redacted_thinking: skip for compact body
+        // document: skip for compact body
         break
     }
   }
   if (content.length === 0) {
-    content.push({ type: "text", text: "" })
+    content.push({ type: "text", text: droppedThinking ? THINKING_OMITTED_TEXT : "(empty)" })
   }
   return { role: m.role, content }
 }
