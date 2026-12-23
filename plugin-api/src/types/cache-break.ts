@@ -120,3 +120,76 @@ export interface CacheBreakPayload {
   /** Epoch ms of this response end. */
   at: number
 }
+
+/** The bus channel name of a cache-miss summary (one per session, not per turn). */
+export const CACHE_DID_SUMMARY = "cache.didSummary" as const
+
+/**
+ * The action group of a cache miss (todo 009). Frontends style by it, and the
+ * plugin chooses its log level and its notice by it.
+ *
+ * - `fixable`: the miss is ours and we can fix it (old history changed, a
+ *   marker did not reach the wire). After 3 misses with the same cause the
+ *   strategy changes, and the change is saved. Loud notice only here.
+ * - `expected`: ours but expected (model switch, compaction, new tools or
+ *   system prompt, the normal thinking removal). Info line only.
+ * - `external`: not ours (TTL expiry after idle, eviction, server fault).
+ *   Record it quietly.
+ * - `unknown`: the cause cannot be decided. Keep the full diagnostics, one
+ *   summary notice.
+ */
+export type CacheMissCategory = "fixable" | "expected" | "external" | "unknown"
+
+/** One miss that a summary counts, with the fields that found the bug. */
+export interface CacheSummaryMiss {
+  /** Turn number in the history. */
+  turn: number
+  /** The `CacheBreakCause` of this miss. */
+  cause: CacheBreakCause
+  /** The action group of this miss. */
+  category: CacheMissCategory
+  /** Tokens of the previous prefix not read (written again). */
+  lost: number
+  /** Estimated USD cost of the write at the model rate, when known. */
+  costUSD?: number
+  /** Changed part, for `prefix_changed`. */
+  changed?: CacheBreakChanged
+  /** Changed message index, when one exists. */
+  changedIndex?: number
+  /** The server's own reason. */
+  serverReason?: string
+  /** The server-reported miss size. */
+  serverMissedTokens?: number
+  /** Epoch ms of the response end. */
+  at: number
+}
+
+/** Payload of {@link CACHE_DID_SUMMARY}: the one summary of a session. */
+export interface CacheSummaryPayload {
+  /** Payload version. */
+  v: 1
+  /** Session id, or "" when the request had none. */
+  sessionId: string
+  /** Model id of the newest miss. */
+  model: string
+  /** Endpoint origin of the newest miss. */
+  origin: string
+  /** Number of misses in this summary. */
+  misses: number
+  /** Sum of `lost` over the misses. */
+  tokensLost: number
+  /** Sum of `costUSD` over the misses that had a rate. */
+  costUSD: number
+  /** The most frequent cause. */
+  topCause: CacheBreakCause | ""
+  /** The most frequent category. */
+  topCategory: CacheMissCategory
+  /** True when the summary has a `fixable` miss with a real cost. The only loud case. */
+  loud: boolean
+  /** Every miss counted, in order, with the fields that found the bug. */
+  items: readonly CacheSummaryMiss[]
+  /** One-line human text, without ANSI. */
+  message: string
+  /** Epoch ms of the newest miss in this summary. */
+  at: number
+}
