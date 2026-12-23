@@ -19,6 +19,10 @@ latest-unreleased:
     type: fix
     status: unreleased
     detail: "Todo 005. parseSse takes stopAfter and stopGraceMs: a chat stream stops reading a short grace (CHAT_REPLY_GRACE_MS 250 ms) after finish_reason, taking a trailing usage chunk or [DONE] if it comes, then cancels the wire from our side. Before, a provider that kept the socket open after the reply held the turn until the stream watchdog fired stream_idle, and the request was sent again (the provider can bill it twice). A stream cut before finish_reason still fails and is retried."
+  - id: "2026-12-23-thinking-history-keep-phase-2"
+    type: feat
+    status: unreleased
+    detail: "Phase 2 of thinking-cache stability. The default stays strip: keep requires the explicit Capabilities.thinkingHistoryKeep flag (with priorThinking keep-all and explicit cache markers); every other model stays on strip. ThinkingPolicyRecord persists mode, ladderStep, reason, reprobeAfterCompactions, compactionsSinceLatch, keepFromAssistantIndex and ladder retry state (ladderRetryCount, nextLadderRetryAt, ladderRetryDelayMs, ladderRetryLimitReached) across save, resume and fork; a strip-to-keep resume removes prior assistant thinking once at that boundary, and a session that ran in keep before gets a cleaned policy record in strip. Remote compaction sends no thinking or redacted_thinking blocks; a turn that has only thinking gets the text block \"(thinking omitted)\" (in keep and in strip). A rejected kept history steps down the bounded ladder keep -> strip -> strip_all with at most 2 resends per turn and req.thinking unchanged; StreamedResponse.thinkingStripped latches a provider-side strip; post-compaction re-probes back off exponentially (cap 64). After strip_all exhaustion, automatic ladder retries wait 30 s, 2 min, 10 min, then 30 min (limit 4) and start each retry from strip; the schedule and count are saved across a restart, one retrying status event with a 30 s heartbeat is emitted during each wait, a target switch or an abort ends the wait and gives the attempt back, and after the fourth retry the turn pauses waiting with the pause error text saying that automatic retries are exhausted. strip mode never starts the ladder."
   - id: "2026-12-23-cache-did-summary"
     type: feat
     status: unreleased
@@ -553,6 +557,21 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Added
 
+- 2026-12-23: **Thinking-history keep mode and bounded self-healing (Phase 2).**
+  Keep requires the explicit `Capabilities.thinkingHistoryKeep` flag (with
+  `priorThinking: "keep-all"` and explicit cache markers); every other model
+  stays on the default `strip`. `ThinkingPolicyRecord` persists the mode,
+  ladder step, failure reason, `keepFromAssistantIndex` and
+  `ladderRetryCount`/`nextLadderRetryAt`/`ladderRetryDelayMs`/`ladderRetryLimitReached`
+  across save, resume and fork, and a `strip -> keep` resume removes prior
+  assistant thinking once at that boundary. Remote compaction drops `thinking`
+  and `redacted_thinking` blocks. A rejected kept history steps down the
+  bounded ladder `keep -> strip -> strip_all` with at most 2 resends per turn
+  and leaves `req.thinking` unchanged. `StreamedResponse.thinkingStripped`
+  latches a provider-side strip; post-compaction re-probes back off
+  exponentially (cap 64); and `strip_all` exhaustion schedules automatic
+  retries (30s, 2m, 10m, 30m cap, limit 4) persisted across restart, each
+  starting from `strip`. `strip` mode never starts the ladder.
 - 2026-12-23: **Cache-miss summary contract (`cache.didSummary`).** Todo 009.
   `plugin-api/types/cache-break` (exported from `./plugin-api`) adds
   `CACHE_DID_SUMMARY`, the type `CacheMissCategory` (`fixable`, `expected`,
