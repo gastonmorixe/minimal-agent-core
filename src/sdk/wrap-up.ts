@@ -8,7 +8,9 @@
  * retry wait and the tool run. It closes each tool call that has no
  * result, then sends ONE
  * final request with the host note, short timeouts, and at most one retry
- * (only for a transient error, and only when time stays). It runs the tool
+ * (only for a transient error, only when time stays, and never after a
+ * watchdog cut of an attempt that was already in flight: the provider can
+ * still bill that prompt, see {@link wrapUpRetryWaitMs}). It runs the tool
  * calls of that answer, then the run ends with outcome `truncated`.
  *
  * Time budget: the final turn ends at the earlier of
@@ -258,12 +260,27 @@ async function* sendFinal(
 }
 
 /**
+ * The retry tags of a watchdog cut of an attempt that was in flight
+ * (`WatchdogAbortReason` in `llm/transport/watchdog.ts`).
+ *
+ * The watchdog starts with the attempt: the request body is already in the
+ * network client. A cut at the attempt limit or at the idle limit does not
+ * prove that the provider got no request. The provider can still complete
+ * that prompt and bill it, so the same prompt again can be billed two
+ * times (todo 007). The final turn never retries these. (The third cut,
+ * `stream_truncated`, has no class, so it never retries either.)
+ */
+const IN_FLIGHT_CUT_TAGS: ReadonlySet<string> = new Set(["attempt_too_long", "stream_idle"])
+
+/**
  * The wait before the retry of the final request, in ms, or `undefined`
- * for no retry. Only a transient error gets a retry. A quota wait or a
- * reset time never does: the wait is longer than the wrap-up budget. A
- * `Retry-After` gets a retry only when it fits: `retryAfterMs` is at most
- * `left - WRAP_UP_RETRY_MIN_MS`. With no `Retry-After`, the retry needs
- * {@link WRAP_UP_RETRY_MIN_MS} left and has no wait.
+ * for no retry. Only a transient error gets a retry. A watchdog cut of an
+ * attempt that was in flight never does ({@link IN_FLIGHT_CUT_TAGS}): the
+ * provider can still bill it. A quota wait or a reset time never does: the
+ * wait is longer than the wrap-up budget. A `Retry-After` gets a retry only
+ * when it fits: `retryAfterMs` is at most `left - WRAP_UP_RETRY_MIN_MS`.
+ * With no `Retry-After`, the retry needs {@link WRAP_UP_RETRY_MIN_MS} left
+ * and has no wait.
  *
  * @param failure - The classified error of the failed attempt.
  * @param left - Time left before the end of the final turn, in ms.
@@ -273,6 +290,7 @@ export function wrapUpRetryWaitMs(
   left: number,
 ): number | undefined {
   if (failure?.errorClass !== "transient" || failure.resetAt !== undefined) return undefined
+  if (IN_FLIGHT_CUT_TAGS.has(failure.cause)) return undefined
   const waitMs = failure.retryAfterMs ?? 0
   return waitMs <= left - WRAP_UP_RETRY_MIN_MS ? waitMs : undefined
 }

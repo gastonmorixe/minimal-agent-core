@@ -129,6 +129,17 @@ function hangUntil(signal: AbortSignal | undefined): Promise<never> {
 const transientError = (): Error =>
   Object.assign(new Error("overloaded"), { streamErrorType: "overloaded_error" })
 
+/** A watchdog abort of an attempt that was in flight (the body went out). */
+const inFlightAbort = (tag: "attempt_too_long" | "stream_idle"): Error =>
+  Object.assign(new Error(`stream ${tag}`), { streamErrorType: tag, stallPhase: "pre-stream" })
+
+/** A connect failure before any request byte reached the provider. */
+const preSendFailure = (): Error =>
+  Object.assign(new Error("HTTP/2 connect timeout"), {
+    streamErrorType: "network_error",
+    code: "ECONNREFUSED",
+  })
+
 describe("wrapUpTools / wrapUpContent", () => {
   it("keeps only the host tools, or all tools when none match", () => {
     expect(wrapUpTools(TOOLS, ["Report"])?.map((t) => t.name)).toEqual(["Report"])
@@ -241,6 +252,66 @@ describe("AgentCore.run wrap-up", () => {
     const result = await drain(agent.run("go", { signal: ac.signal }))
     expect(result.outcome).toBe("truncated")
     expect(sent.length).toBe(1 + WRAP_UP_MAX_ATTEMPTS)
+  })
+
+  it("todo-007: a hard attempt timeout after the request went out is NOT retried", async () => {
+    // The watchdog cut the final request at the attempt limit (18 s), after
+    // the full body went to the provider. The provider may still finish and
+    // bill that prompt: never send it again.
+    const sent: Sent[] = []
+    const ac = new AbortController()
+    const { agent } = core(
+      transport(sent, async (n, opts) => {
+        if (n === 1) {
+          setTimeout(() => ac.abort(REASON), 5)
+          return await hangUntil(opts.signal)
+        }
+        throw inFlightAbort("attempt_too_long")
+      }),
+      async () => ({ content: "ok", isError: false }),
+    )
+    const result = await drain(agent.run("go", { signal: ac.signal }))
+    expect(result.outcome).toBe("truncated")
+    // The first send and ONE final request: no second billed send.
+    expect(sent.length).toBe(2)
+  })
+
+  it("todo-007: a mid-stream idle cut of the final request is NOT retried", async () => {
+    const sent: Sent[] = []
+    const ac = new AbortController()
+    const { agent } = core(
+      transport(sent, async (n, opts) => {
+        if (n === 1) {
+          setTimeout(() => ac.abort(REASON), 5)
+          return await hangUntil(opts.signal)
+        }
+        throw inFlightAbort("stream_idle")
+      }),
+      async () => ({ content: "ok", isError: false }),
+    )
+    const result = await drain(agent.run("go", { signal: ac.signal }))
+    expect(result.outcome).toBe("truncated")
+    expect(sent.length).toBe(2)
+  })
+
+  it("todo-007: a safe pre-send failure still retries the final request", async () => {
+    const sent: Sent[] = []
+    const ac = new AbortController()
+    const { agent } = core(
+      transport(sent, async (n, opts) => {
+        if (n === 1) {
+          setTimeout(() => ac.abort(REASON), 5)
+          return await hangUntil(opts.signal)
+        }
+        if (n === 2) throw preSendFailure()
+        return reported
+      }),
+      async () => ({ content: "ok", isError: false }),
+    )
+    const result = await drain(agent.run("go", { signal: ac.signal }))
+    expect(result.outcome).toBe("truncated")
+    // The first send, the failed final request, and its ONE retry.
+    expect(sent.length).toBe(3)
   })
 
   it("the final turn does not retry a quota or Retry-After 429", async () => {
@@ -394,6 +465,11 @@ describe("AgentCore.run wrap-up: review cases", () => {
     }
     expect(wrapUpRetryWaitMs(quota, 40_000)).toBeUndefined()
     expect(wrapUpRetryWaitMs({ ...base, resetAt: 1 }, 40_000)).toBeUndefined()
+    // todo-007: a watchdog cut of an attempt that was in flight never retries.
+    expect(wrapUpRetryWaitMs({ ...base, cause: "attempt_too_long" }, 40_000)).toBeUndefined()
+    expect(wrapUpRetryWaitMs({ ...base, cause: "stream_idle" }, 40_000)).toBeUndefined()
+    // A connection-level failure before the body went out still retries.
+    expect(wrapUpRetryWaitMs({ ...base, cause: "network_error" }, 40_000)).toBe(0)
     expect(wrapUpRetryWaitMs(undefined, 40_000)).toBeUndefined()
   })
 

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T15:47:00-0500"
+updated-at: "2026-12-23T17:52:28-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-wrap-up-no-retry-after-cut"
+    type: fix
+    status: unreleased
+    detail: "Todo 007. The wrap-up final turn no longer retries a watchdog cut of an attempt that was in flight: wrapUpRetryWaitMs returns undefined for the tags attempt_too_long and stream_idle (IN_FLIGHT_CUT_TAGS in src/sdk/wrap-up.ts). Before, the 18 s attempt limit (WRAP_UP_ATTEMPT_TIMEOUT_MS) cut the final request, and the final turn sent the same prompt again at once, about 18 s apart. The provider may still complete and bill the first request, so the same prompt was billed two times. The watchdog starts with the attempt, when the request body is in the network client, so a cut does not prove that the provider got no request. (stream_truncated has no class and never retried.) A transient failure before any request byte went out (for example network_error) and a short Retry-After still retry, inside the 40 s deadline."
   - id: "2026-12-23-project-plugin-trust"
     type: security
     status: unreleased
@@ -483,6 +487,16 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
 
 ### Fixed
 
+- 2026-12-23: **The wrap-up final turn does not send a prompt twice after a
+  watchdog cut.** `wrapUpRetryWaitMs` now returns `undefined` for the retry
+  tags `attempt_too_long` and `stream_idle` (`IN_FLIGHT_CUT_TAGS` in
+  `src/sdk/wrap-up.ts`). The watchdog starts with the attempt, when the
+  request body is already in the network client, so a cut at the 18 s attempt
+  limit does not prove that the provider got no request: it can still
+  complete that prompt and bill it. Before, the final turn sent the same
+  prompt again at once, about 18 s apart (todo 007). A transient failure
+  before any request byte went out, for example `network_error`, and a short
+  `Retry-After` still retry, inside the 40 s deadline.
 - 2026-12-23: **A host can hold back project plugins until the user approves
   them.** New in `./host-kit/plugin-loader`: `gateProjectPlugins` removes each
   project root that is not approved, and `approveProjectPlugins` records an
