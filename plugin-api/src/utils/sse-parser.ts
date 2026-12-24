@@ -167,7 +167,8 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
   return stream.pipeThrough(decompressor)
 }
 
-/** Options for {@link parseSse}. */export interface ParseSseOptions<T = unknown> {
+/** Options for {@link parseSse}. */
+export interface ParseSseOptions<T = unknown> {
   /**
    * Value of the response `content-encoding` header.
    *
@@ -193,15 +194,25 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
    * A longer wait, after {@link stopGraceMs}, while no trailing chunk has
    * carried a usage count (`hasUsage`). A provider sends its usage chunk a
    * little after `finish_reason`; without it the turn cost shows as 0
-   * (todo 005 review B). Default 0: the bay ends at {@link stopGraceMs}.
+   * (todo 005 review B). Default 0: the wait ends at {@link stopGraceMs}.
    * `[DONE]` still ends the stream at once.
    */
   usageGraceMs?: number
   /**
    * True when a chunk carries a usage count (tokens). With it, the parser
-   * stops waiting for usage after the first such chunk.
+   * stops waiting for usage after the first such chunk. Only the chunk that
+   * completes the reply and later chunks count: a running count that came
+   * before it is not the final one.
    */
   hasUsage?: (chunk: T) => boolean
+  /**
+   * The abort signal of the request. After a complete reply, an abort of this
+   * signal is thrown again, and every other read error ends the stream
+   * normally. The error alone does not tell them apart: an abort can carry any
+   * reason, and it can also show as a clean end. Without the signal, only an
+   * error with the name `AbortError` is seen as an abort.
+   */
+  signal?: AbortSignal
   /**
    * Called once when a grace deadline ends the stream with the socket still
    * open (a reply that completed, then no more frames). The host writes it to
@@ -238,14 +249,29 @@ export function chatHasUsage(chunk: { usage?: unknown }): boolean {
 export const STOP_GRACE_LIMIT_MS = 10_000
 
 /**
+ * How long one read may take after the grace deadline. It is only for bytes
+ * that already arrived while the consumer was slow. It is not 0, because such
+ * bytes pass through several streams (the network tap, gunzip) first.
+ */
+const LATE_READ_WAIT_MS = 10
+
+/**
+ * The most reads after the grace deadline. A server that sends without end
+ * must not hold the turn.
+ */
+const MAX_LATE_READS = 64
+
+/**
  * Stop condition for {@link parseSse} on an OpenAI Chat Completions stream: the
- * chunk that carries `finish_reason` completes the reply (todo 005). Pass it
- * with `stopGraceMs: CHAT_REPLY_GRACE_MS`.
+ * chunk that carries `finish_reason` completes the reply (todo 005). Only the
+ * first choice counts, because the translator reads no other. Pass it with
+ * `stopGraceMs: CHAT_REPLY_GRACE_MS`.
  */
 export function chatReplyComplete(chunk: {
   choices?: ReadonlyArray<{ finish_reason?: string | null }>
 }): boolean {
-  return chunk.choices?.some((c) => c.finish_reason != null && c.finish_reason !== "") ?? false
+  const fr = chunk.choices?.[0]?.finish_reason
+  return fr != null && fr !== ""
 }
 
 /**
@@ -264,16 +290,47 @@ export function responsesReplyComplete(chunk: { type?: unknown }): boolean {
 }
 
 /**
+ * Stop condition for {@link parseSse} on an Anthropic Messages stream:
+ * `message_stop` is the last event, and the usage came before it in
+ * `message_delta`. Pass it with no grace (todo 005 review B).
+ */
+export function anthropicReplyComplete(chunk: { type?: unknown }): boolean {
+  return chunk.type === "message_stop"
+}
+
+/**
  * Stop condition for {@link parseSse} on a Gemini (antigravity) stream: the
  * frame whose candidate carries `finishReason` completes the reply (todo 005
- * review B). The translator maps it to a stop reason and emits `message_stop`
- * at the end of the loop.
+ * review B). `FINISH_REASON_UNSPECIFIED` is the default value of the enum, not
+ * an end. The translator maps the reason and emits `message_stop` at the end
+ * of the loop.
  */
 export function geminiReplyComplete(chunk: {
   response?: { candidates?: ReadonlyArray<{ finishReason?: string }> }
 }): boolean {
   const fr = chunk.response?.candidates?.[0]?.finishReason
-  return fr != null && fr !== ""
+  return fr != null && fr !== "" && fr !== "FINISH_REASON_UNSPECIFIED"
+}
+
+/**
+ * The usage flag of a Gemini (antigravity) frame: true when it carries
+ * `usageMetadata`.
+ */
+export function geminiHasUsage(chunk: { response?: { usageMetadata?: unknown } }): boolean {
+  return chunk.response?.usageMetadata != null
+}
+
+/**
+ * True when the request was aborted, for a read that ended after a complete
+ * reply. The signal decides when there is one. The post-stop close of the
+ * stream watchdog is not an abort: it closes the wire of a complete message.
+ */
+function isRequestAbort(signal: AbortSignal | undefined, err?: unknown): boolean {
+  if (signal) {
+    const reason = signal.reason as { kind?: unknown } | null | undefined
+    return signal.aborted && reason?.kind !== "post_stop_close"
+  }
+  return (err as { name?: unknown } | null | undefined)?.name === "AbortError"
 }
 
 /**
@@ -332,46 +389,56 @@ export async function* parseSse<T>(
   const stopGraceMs = Math.min(opts?.stopGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
   const usageGraceMs = Math.min(opts?.usageGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
   const hasUsage = opts?.hasUsage
-  // Set once the reply is complete: the time of the two deadlines, and
-  // whether a usage chunk arrived after it.
+  // Set once the reply is complete: the start of the two deadlines, and
+  // whether a usage chunk arrived at that chunk or after it.
   let completedAt = 0
   let usageSeen = false
+  let lateReads = 0
 
   /**
-   * The next read, or `undefined` when the final grace deadline passed.
-   * After the short grace, it keeps waiting for a usage chunk until
-   * `usageGraceMs` when none arrived and `hasUsage` is set.
+   * The next read, or `undefined` when the grace deadline passed. The deadline
+   * is `usageGraceMs` while no usage arrived (with `hasUsage`), else
+   * `stopGraceMs`. After it, only reads that are ready are taken: a slow
+   * consumer must not lose a usage chunk that is already here.
    */
   const readWithGrace = async (): Promise<{ done: boolean; value?: Uint8Array } | undefined> => {
     if (completedAt === 0) return reader.read()
     const waitingForUsage = usageGraceMs > stopGraceMs && hasUsage !== undefined && !usageSeen
-    while (true) {
-      const end = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs)
-      const left = end - Date.now()
-      if (left <= 0) return undefined
-      // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
-      const timer = AbortSignal.timeout(left)
-      const wait = new Promise<"grace">((resolve) => {
-        const stop = () => resolve("grace")
-        if (timer.aborted) return stop()
-        timer.addEventListener("abort", stop, { once: true })
-      })
-      const out = await Promise.race([reader.read(), wait])
-      if (out !== "grace") return out
-      if (!waitingForUsage) return undefined
-      // The short grace passed with no usage yet: the loop waits up to the
-      // usage grace for it.
-    }
+    const left = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs) - Date.now()
+    if (left <= 0 && ++lateReads > MAX_LATE_READS) return undefined
+    // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
+    const timer = AbortSignal.timeout(Math.max(left, LATE_READ_WAIT_MS))
+    const wait = new Promise<undefined>((resolve) => {
+      timer.addEventListener("abort", () => resolve(undefined), { once: true })
+    })
+    return Promise.race([reader.read(), wait])
   }
 
   try {
     while (true) {
-      const result = await readWithGrace()
+      let result: { done: boolean; value?: Uint8Array } | undefined
+      try {
+        result = await readWithGrace()
+      } catch (err) {
+        if (completedAt === 0 || isRequestAbort(opts?.signal, err)) throw err
+        // The reply is complete, so a lost socket is only its end. An error
+        // here would send (and bill) the request again.
+        break
+      }
+      // An abort can also show as a clean end or as silence.
+      if (completedAt > 0 && !result?.value && isRequestAbort(opts?.signal)) {
+        throw opts?.signal?.reason
+      }
       if (result === undefined) {
         // A grace deadline passed with the socket still open: stop here. eof
         // stays false, so the finally cancels the wire.
         try {
-          opts?.onGraceExpired?.({ waitedMs: Date.now() - completedAt, usageSeen })
+          const logged: unknown = opts?.onGraceExpired?.({
+            waitedMs: Date.now() - completedAt,
+            usageSeen,
+          })
+          // An async callback can reject later.
+          void Promise.resolve(logged).catch(() => {})
         } catch {
           // A log line cannot fail a turn.
         }
@@ -386,6 +453,7 @@ export async function* parseSse<T>(
       buffer += decoder.decode(value, { stream: true })
 
       if (buffer.length > MAX_BUFFER_LENGTH) {
+        if (completedAt > 0) break
         throw new Error(`stream_error: SSE line exceeded maximum length of ${MAX_BUFFER_LENGTH} bytes`)
       }
 
@@ -405,13 +473,13 @@ export async function* parseSse<T>(
           continue
         }
         yield chunk
-        if (hasUsage?.(chunk)) usageSeen = true
         // The reply completed: start the grace (a trailing usage chunk or
-        // [DONE]); the finally cancels the wire.
-        if (stopAfter?.(chunk) && completedAt === 0) {
+        // [DONE]). The finally cancels the wire.
+        if (completedAt === 0 && stopAfter?.(chunk)) {
           if (stopGraceMs <= 0) return
           completedAt = Date.now()
         }
+        if (completedAt > 0 && hasUsage?.(chunk)) usageSeen = true
       }
     }
   } finally {

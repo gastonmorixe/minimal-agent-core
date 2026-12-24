@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test"
 import { constants, createGzip } from "node:zlib"
 import {
+  anthropicReplyComplete,
   assertDecodableEncoding,
   CHAT_REPLY_GRACE_MS,
   chatHasUsage,
   chatReplyComplete,
+  geminiHasUsage,
   geminiReplyComplete,
   parseSse,
   responsesReplyComplete,
@@ -493,5 +495,192 @@ describe("parseSse stop predicates for the other surfaces (todo 005 review B)", 
       }),
     )
     expect(out).toHaveLength(1)
+  })
+})
+
+describe("parseSse after a complete reply (todo 005 review B)", () => {
+  interface Chunk {
+    choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>
+    usage?: { completion_tokens: number }
+  }
+  /** A wait in ms, a body frame (or `CLOSE`), or a read error. */
+  type Step = number | string | { error: unknown }
+
+  const frame = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`
+  const text = (content: string, usage?: Chunk["usage"]) =>
+    frame({ choices: [{ delta: { content }, finish_reason: null }], usage })
+  const FINISH = frame({ choices: [{ delta: {}, finish_reason: "stop" }] })
+  const usage = (n: number) => frame({ choices: [], usage: { completion_tokens: n } })
+  const CHAT = {
+    stopAfter: chatReplyComplete,
+    stopGraceMs: 60,
+    usageGraceMs: 500,
+    hasUsage: chatHasUsage,
+  }
+
+  /** Plays the steps by time, not by demand. A number is a wait in ms. */
+  function timed(steps: Step[]): ReadableStream<Uint8Array> {
+    let cancelled = false
+    return new ReadableStream<Uint8Array>({
+      start(c) {
+        void (async () => {
+          for (const step of steps) {
+            if (typeof step === "number") await Bun.sleep(step)
+            if (cancelled) return
+            if (step === "CLOSE") return c.close()
+            if (typeof step === "string") c.enqueue(enc(step))
+            else if (typeof step === "object") return c.error(step.error)
+          }
+        })()
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+  }
+
+  const reset = () => Object.assign(new Error("socket reset"), { code: "ECONNRESET" })
+
+  it("keeps the reply when the socket resets in the short grace or the usage grace", async () => {
+    for (const at of [20, 200]) {
+      const body = timed([text("hi"), FINISH, at, { error: reset() }])
+      expect(await collect(parseSse<Chunk>(body, CHAT)), `reset at ${at}`).toHaveLength(2)
+    }
+  })
+
+  it("throws a reset that comes before the end event", async () => {
+    const body = timed([text("hi"), 20, { error: reset() }])
+    await expect(collect(parseSse<Chunk>(body, CHAT))).rejects.toThrow("socket reset")
+  })
+
+  it("throws an abort in the grace, for each shape the read can give it", async () => {
+    const custom = new Error("user stop")
+    const shapes: Array<[string, unknown, Step]> = [
+      ["AbortError", undefined, { error: new DOMException("aborted", "AbortError") }],
+      ["custom reason", custom, { error: custom }],
+      ["clean end (HTTP/2)", custom, "CLOSE"],
+      ["silence", custom, 1000],
+    ]
+    for (const [name, reason, end] of shapes) {
+      const ac = new AbortController()
+      const body = timed([text("hi"), FINISH, 20, end])
+      setTimeout(() => ac.abort(reason), 10)
+      let thrown: unknown
+      try {
+        await collect(parseSse<Chunk>(body, { ...CHAT, signal: ac.signal }))
+      } catch (err) {
+        thrown = err
+      }
+      if (reason) expect(thrown, name).toBe(reason)
+      else expect((thrown as Error | undefined)?.name, name).toBe("AbortError")
+    }
+  })
+
+  it("with a signal that is not aborted, an AbortError is a lost socket", async () => {
+    const error = new DOMException("aborted by the peer", "AbortError")
+    const body = timed([text("hi"), FINISH, 20, { error }])
+    const signal = new AbortController().signal
+    expect(await collect(parseSse<Chunk>(body, { ...CHAT, signal }))).toHaveLength(2)
+  })
+
+  it("with no signal, an AbortError is an abort", async () => {
+    const error = new DOMException("aborted", "AbortError")
+    const body = timed([text("hi"), FINISH, 20, { error }])
+    await expect(collect(parseSse<Chunk>(body, CHAT))).rejects.toThrow("aborted")
+  })
+
+  it("keeps the reply when the watchdog closes the wire of a complete message", async () => {
+    const ac = new AbortController()
+    const error = Object.assign(new Error("closed"), {
+      name: "AbortError",
+      kind: "post_stop_close",
+    })
+    setTimeout(() => ac.abort(error), 10)
+    const body = timed([text("hi"), FINISH, 20, { error }])
+    expect(await collect(parseSse<Chunk>(body, { ...CHAT, signal: ac.signal }))).toHaveLength(2)
+  })
+
+  it("waits for the final usage when a running usage came before finish_reason", async () => {
+    const body = timed([text("hi", { completion_tokens: 1 }), FINISH, 200, usage(99)])
+    const out = await collect(parseSse<Chunk>(body, CHAT))
+    expect(out.at(-1)?.usage).toEqual({ completion_tokens: 99 })
+  })
+
+  it("does not wait for more usage when the finish chunk has it", async () => {
+    const finish = frame({
+      choices: [{ delta: {}, finish_reason: "stop" }],
+      usage: { completion_tokens: 5 },
+    })
+    const t = Date.now()
+    expect(await collect(parseSse<Chunk>(timed([text("hi"), finish]), CHAT))).toHaveLength(2)
+    expect(Date.now() - t).toBeLessThan(300)
+  })
+
+  it("gives a slow consumer the usage chunk that is already queued", async () => {
+    const body = timed([text("hi"), FINISH, 10, text(" late"), 10, usage(9)])
+    const out: Chunk[] = []
+    for await (const chunk of parseSse<Chunk>(body, CHAT)) {
+      out.push(chunk)
+      // Longer than the usage grace.
+      if (chunk.choices?.[0]?.delta?.content === " late") await Bun.sleep(700)
+    }
+    expect(out).toHaveLength(4)
+    expect(out.at(-1)?.usage).toEqual({ completion_tokens: 9 })
+  }, 5_000)
+
+  it("stops a server that sends without end after the reply", async () => {
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(enc(sent++ === 0 ? FINISH : text("x")))
+      },
+    })
+    const t = Date.now()
+    for await (const _ of parseSse<Chunk>(body, { ...CHAT, usageGraceMs: 100 })) {
+      if (Date.now() - t > 3000) throw new Error("the stream did not stop")
+    }
+    expect(Date.now() - t).toBeLessThan(1500)
+  }, 5_000)
+
+  it("swallows an onGraceExpired that throws or rejects", async () => {
+    const rejections: unknown[] = []
+    const onRejection = (e: unknown) => rejections.push(e)
+    process.on("unhandledRejection", onRejection)
+    try {
+      for (const onGraceExpired of [
+        () => Promise.reject(new Error("log failed")),
+        () => {
+          throw new Error("log failed")
+        },
+      ]) {
+        const opts = { ...CHAT, usageGraceMs: 0, onGraceExpired }
+        expect(await collect(parseSse<Chunk>(timed([FINISH]), opts))).toHaveLength(1)
+      }
+      await Bun.sleep(20)
+      expect(rejections).toEqual([])
+    } finally {
+      process.off("unhandledRejection", onRejection)
+    }
+  })
+
+  it("stops an Anthropic stream at message_stop with no grace, and yields it", async () => {
+    const body = timed([frame({ type: "message_delta" }), frame({ type: "message_stop" })])
+    const t = Date.now()
+    const out = await collect(
+      parseSse<{ type: string }>(body, { stopAfter: anthropicReplyComplete }),
+    )
+    expect(out.map((e) => e.type)).toEqual(["message_delta", "message_stop"])
+    expect(Date.now() - t).toBeLessThan(200)
+  })
+
+  it("reads the end from the first choice and from a real Gemini reason only", () => {
+    const second = { choices: [{ finish_reason: null }, { finish_reason: "stop" }] }
+    expect(chatReplyComplete(second)).toBe(false)
+    expect(chatReplyComplete({ choices: [] })).toBe(false)
+    const gemini = (finishReason: string) => ({ response: { candidates: [{ finishReason }] } })
+    expect(geminiReplyComplete(gemini("FINISH_REASON_UNSPECIFIED"))).toBe(false)
+    expect(geminiReplyComplete(gemini("MAX_TOKENS"))).toBe(true)
+    expect(geminiHasUsage({ response: { usageMetadata: {} } })).toBe(true)
+    expect(geminiHasUsage({ response: {} })).toBe(false)
   })
 })
