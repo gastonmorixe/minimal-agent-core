@@ -122,7 +122,7 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
-import { ladderRetryOrPause } from "./thinking-retry.ts"
+import { cancelLadderAutoRetry, ladderRetryOrPause } from "./thinking-retry.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
@@ -943,12 +943,13 @@ export class AgentCore {
         const targetChanged = systemVersion !== this.targetChange.version
         // D4: a runaway retry adds a turn note. No note text: no identical resend.
         const d = targetChanged ? undefined : decideAttemptError(this, errorState, error)
+        // The old target's ladder retry is not used, so it does not count.
+        if (targetChanged) cancelLadderAutoRetry(this.cacheSend)
         if (d?.kind === "stop") {
-          pausedOn = await ladderRetryOrPause(this.cacheSend, error, clock, signal, {
-            save: () => cachePolicy.syncThinkingPolicy(this.cacheSend, this),
-            emitStatus: (s) => this.emit({ type: "status", ...s }),
-            abort: () => this.stopAborted(),
-          })
+          const { cacheSend: state, targetChange: target } = this
+          const [recovery, abort] = [this.recoveryHost(), () => this.stopAborted()]
+          const host = { core: this, state, target, recovery, abort }
+          pausedOn = await ladderRetryOrPause(host, error, clock.now() - start, signal)
           if (pausedOn !== undefined) break rounds
         }
         // Each path from here sends again: a UI drops the text of this attempt.
@@ -959,6 +960,11 @@ export class AgentCore {
         if (d === undefined || d.kind === "stop") {
           attempt = 0
           resetAttemptErrors(errorState)
+          if (d) {
+            // A ladder wait warned (`api.retry`), so a good response reports the recovery.
+            retries++
+            lastCause = error.cause
+          }
           continue
         }
         lastCause = error.cause

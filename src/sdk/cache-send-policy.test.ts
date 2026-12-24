@@ -641,6 +641,7 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
               getModel: () => "keep-msg",
               getProviderId: () => "test-provider",
               sessionPersistence: persistence,
+              diagnostics: createDiagnostics({ emit: () => {} }),
             })
           },
         },

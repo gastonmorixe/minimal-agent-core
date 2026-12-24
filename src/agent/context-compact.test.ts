@@ -475,10 +475,8 @@ describe("runCompact no-thinking policy", () => {
     expect(allBlocks.some((b) => b.type === "thinking" || b.type === "redacted_thinking")).toBe(
       false,
     )
-    expect(seenReq!.messages[0].content).toEqual([
-      { type: "text", text: "inspect screenshot" },
-      { type: "image", source: { kind: "url", url: "https://example.test/a.png" } },
-    ])
+    // Images are skipped, as before the no-thinking rule.
+    expect(seenReq!.messages[0].content).toEqual([{ type: "text", text: "inspect screenshot" }])
     expect(seenReq!.messages[1].content).toEqual([
       { type: "text", text: "running tool" },
       { type: "tool_use", id: "t1", name: "Read", input: { path: "a.ts" } },
@@ -490,7 +488,7 @@ describe("runCompact no-thinking policy", () => {
     expect(seenReq!.messages[5].content).toEqual([{ type: "text", text: "final answer" }])
   })
 
-  it("remote compaction emits non-empty placeholder when a non-thinking message becomes empty", async () => {
+  it("remote compaction keeps empty text for a message with no thinking that has no content", async () => {
     const handle = registerTestProvider({
       id: "compact-empty-remote-prov",
       displayName: "Compact Empty Remote Prov",
@@ -526,9 +524,9 @@ describe("runCompact no-thinking policy", () => {
       mode: "remote",
     })
     expect(stats.kind).toBe("remote")
-    expect(seenReq!.messages[0].content).toEqual([{ type: "text", text: "(empty)" }])
-    expect(seenReq!.messages[1].content).toEqual([{ type: "text", text: "(empty)" }])
-    expect(seenReq!.messages[2].content).toEqual([{ type: "text", text: "(empty)" }])
+    expect(seenReq!.messages[0].content).toEqual([{ type: "text", text: "" }])
+    expect(seenReq!.messages[1].content).toEqual([{ type: "text", text: "" }])
+    expect(seenReq!.messages[2].content).toEqual([{ type: "text", text: "" }])
     expect(seenReq!.messages[3].content).toEqual([{ type: "text", text: "done" }])
   })
 

@@ -35,6 +35,7 @@ import {
   latchStripAfterProviderHeal,
   modelAllowsKeepThinking,
   noteCleanKeepResponse,
+  resetLadderRetryBudget,
   rollingCacheOptions,
   type ThinkingLadderStep,
 } from "./cache-send-policy.ts"
@@ -47,7 +48,7 @@ import {
   runTemperatureOption,
 } from "./run-temperature.ts"
 import { schemaEnforcementError } from "./schema-enforcement.ts"
-import { resetLadderRetryBudget, scheduleLadderAutoRetry } from "./thinking-retry.ts"
+import { clearLadderAutoRetry, scheduleLadderAutoRetry } from "./thinking-retry.ts"
 
 /** Per-turn request parts that every attempt of every round reuses. */
 export interface RoundRequest {
@@ -136,7 +137,8 @@ const MAX_THINKING_LADDER_ATTEMPTS = 3
  * When `"keep"` mode is active on a cleared model, a pre-output thinking
  * rejection steps down the bounded ladder (`keep`, `strip`, `strip_all`) on
  * the same turn (at most 2 resends) without altering the request's `thinking`
- * config. In `"strip"` mode, the ladder never runs.
+ * config. In `"strip"` mode, the ladder never runs. An abort ends the ladder:
+ * nothing more is sent, and no retry is scheduled.
  *
  * A `finally` saves the policy on every exit (response, error, throw or
  * abort); the send step is the only writer of `thinking_policy`.
@@ -166,6 +168,16 @@ async function* sendAttemptLoop(
   const canLadder =
     deps.cacheSend?.thinkingHistory === "keep" &&
     modelAllowsKeepThinking(deps.model, deps.providerId)
+  const signal = req.signal ?? req.sendOpts.signal
+  if (deps.cacheSend !== undefined && !canLadder) {
+    // Saved retry fields have no meaning without the ladder.
+    resetLadderRetryBudget(deps.cacheSend)
+  } else if (deps.cacheSend?.nextLadderRetryAt !== undefined) {
+    // A new turn found a scheduled retry: this send is that retry, with no
+    // wait. It starts from `strip`, and the used attempts still count.
+    clearLadderAutoRetry(deps.cacheSend)
+    await deps.onPolicyChange?.()
+  }
   let policy = effectiveThinkingPolicy(deps.cacheSend, deps.model, deps.providerId)
   let last: AttemptSend | undefined
   for (let attempt = 0; attempt < MAX_THINKING_LADDER_ATTEMPTS; attempt++) {
@@ -188,10 +200,13 @@ async function* sendAttemptLoop(
       }
       return res
     }
+    // The user stopped the turn: no other send, no ladder step, no schedule.
+    if (signal?.aborted) return res
     if (!res.yielded && canLadder) {
       const next = advanceThinkingLadder(deps.cacheSend, res.err, deps.diagnostics, deps.model)
       if (next !== undefined) {
         await deps.onPolicyChange?.()
+        if (signal?.aborted) return res
         policy = next
         continue
       }

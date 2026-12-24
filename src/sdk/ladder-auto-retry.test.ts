@@ -10,6 +10,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
+import { type LogEvent, Severity } from "../bus/diagnostic-bus.ts"
+import type { StatusFields, StatusPort } from "../bus/status-port.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
 import { defaultCapabilities } from "../llm/capabilities.ts"
 import type { ContentBlock } from "../llm/messages.ts"
@@ -19,28 +21,29 @@ import {
   classifyError,
   type RetryClock,
 } from "../llm/transport/retry-policy.ts"
-import type { StreamedResponse, TransportFn } from "../llm/transport/types.ts"
+import { STATUS_HEARTBEAT_MS } from "../llm/transport/status-heartbeat.ts"
+import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 
 import { AgentCore } from "./agent-core.ts"
 import {
   type CacheSendState,
   createCacheSendState,
   errorText,
+  resetLadderRetryBudget,
   syncThinkingPolicy,
 } from "./cache-send-policy.ts"
 import type { AgentEvent } from "./events.ts"
 import type { SessionPersistence, ThinkingPolicyState } from "./ports.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
+import type { RetryStatus } from "./run-recovery.ts"
 import { emptyRunTemperature } from "./run-temperature.ts"
 import { type SendAttemptDeps, sendAttemptInto } from "./send-attempt.ts"
+import { TargetChange } from "./target-change.ts"
 import {
   cancelLadderAutoRetry,
   LADDER_RETRY_LIMIT,
-  type LadderWaitStatus,
   ladderPauseError,
   ladderRetryOrPause,
-  ladderWaitMsOf,
-  resetLadderRetryBudget,
   scheduleLadderAutoRetry,
 } from "./thinking-retry.ts"
 
@@ -50,6 +53,7 @@ const UNAUTHORIZED_401_BODY =
   '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'
 const AUTH: AuthResult = { type: "api-key", token: "test-token" }
 const MODEL = "keep-msg"
+const OTHER_MODEL = "keep-msg-2"
 const PROVIDER = "test-provider"
 const START_MS = 1_000_000_000_000
 const HOUR_MS = 3_600_000
@@ -124,8 +128,10 @@ class FakeClock implements RetryClock {
 class FakeCore {
   readonly clock = new FakeClock()
   readonly saved: ThinkingPolicyState[] = []
-  readonly statuses: LadderWaitStatus[] = []
+  readonly statuses: RetryStatus[] = []
   readonly log: string[] = []
+  readonly diagnostics = diagnostics
+  private readonly target = new TargetChange({ persist: () => {}, listenerFailed: () => {} })
   readonly sessionPersistence: SessionPersistence = {
     appendUser: () => "u",
     appendAssistant: () => {},
@@ -163,11 +169,11 @@ class FakeCore {
   }
 
   retryOrPause(error: ClassifiedError, signal?: AbortSignal): Promise<ClassifiedError | undefined> {
-    return ladderRetryOrPause(this.state, error, this.clock, signal, {
-      save: this.save,
-      emitStatus: (status) => this.statuses.push(status),
-      abort: this.stopAborted,
-    })
+    const { state, target, clock } = this
+    const emitStatus = (status: RetryStatus): void => void this.statuses.push(status)
+    const recovery = { emitStatus, policy: { clock }, diagnostics }
+    const host = { core: this, state, target, recovery, abort: this.stopAborted }
+    return ladderRetryOrPause(host, error, 0, signal)
   }
 }
 
@@ -201,7 +207,10 @@ async function drain<T>(gen: AsyncGenerator<string, T>): Promise<T> {
   }
 }
 
-beforeEach(() => registerModel(keepAllEntry(MODEL)))
+beforeEach(() => {
+  registerModel(keepAllEntry(MODEL))
+  registerModel(keepAllEntry(OTHER_MODEL))
+})
 afterEach(() => clearModelRegistry())
 
 describe("abort during a ladder wait", () => {
@@ -299,30 +308,12 @@ describe("wait time", () => {
       core.schedule()
       core.clock.time += jumpMs
 
-      expect(ladderWaitMsOf(core.state, core.clock)).toBe(30_000)
       expect(await core.retryOrPause(thinkingError())).toBeUndefined()
       expect(core.clock.sleeps).toEqual([30_000])
     }
   })
 
-  it("uses the time left after a resume, clamped to 0 and the delay", () => {
-    const before = exhaustedCore({ ladderRetryCount: 1 })
-    before.schedule()
-    // The saved record has no in-process wait, so this is a real resume.
-    const resumed = exhaustedCore(before.lastSaved())
-    expect(resumed.state.ladderWaitMs).toBeUndefined()
-    expect(resumed.state.ladderRetryDelayMs).toBe(120_000)
-
-    const waitAt = (time: number): number => {
-      resumed.clock.time = time
-      return ladderWaitMsOf(resumed.state, resumed.clock)
-    }
-    expect(waitAt(START_MS + 50_000)).toBe(70_000)
-    expect(waitAt(START_MS + HOUR_MS)).toBe(0)
-    expect(waitAt(START_MS - 3 * DAY_MS)).toBe(120_000)
-  })
-
-  it("emits one retrying status for each wait, and none for a wait of 0", async () => {
+  it("emits one retrying status that is not a heartbeat for each wait", async () => {
     const core = exhaustedCore()
     core.schedule()
     await core.retryOrPause(thinkingError())
@@ -332,16 +323,10 @@ describe("wait time", () => {
 
     core.schedule()
     await core.retryOrPause(thinkingError())
-    expect(core.statuses.map((s) => s.nextDelayMs)).toEqual([30_000, 120_000])
-
-    const due = exhaustedCore({
-      ladderRetryCount: 1,
-      ladderRetryDelayMs: 30_000,
-      nextLadderRetryAt: START_MS - 1,
-    })
-    expect(await due.retryOrPause(thinkingError())).toBeUndefined()
-    expect(due.statuses).toEqual([])
-    expect(due.clock.sleeps).toEqual([])
+    const starts = core.statuses.filter((s) => !s.heartbeat)
+    expect(starts.map((s) => s.nextDelayMs)).toEqual([30_000, 120_000])
+    const beats = core.statuses.filter((s) => s.heartbeat)
+    expect(beats.map((s) => s.nextDelayMs)).toEqual([90_000, 60_000, 30_000])
   })
 
   it("throws a sleep failure when the signal is not aborted", async () => {
@@ -372,14 +357,36 @@ describe("retry budget reset", () => {
       expect(core.state[field]).toBeUndefined()
       expect(core.lastSaved()[field]).toBeUndefined()
     }
-    expect(core.state.ladderWaitMs).toBeUndefined()
   })
 })
 
+/** Options of {@link agentCore}. */
+interface AgentCoreSetup {
+  initialThinkingPolicy?: ThinkingPolicyState
+  thinkingHistory?: "keep" | "strip"
+  statusPort?: StatusPort
+  /** Replaces the policy save that records in `saved`. */
+  savePolicy?: (policy: ThinkingPolicyState) => void
+}
+
+const thinkingBlock = (label: string): ContentBlock => ({
+  type: "thinking",
+  thinking: label,
+  signature: `sig-${label}`,
+})
+
 /** One AgentCore with a thinking history, a fake clock and a scripted transport. */
-function agentCore(sendFn: TransportFn, initialThinkingPolicy?: ThinkingPolicyState) {
+function agentCore(sendFn: TransportFn, setup: AgentCoreSetup = {}) {
   const clock = new FakeClock()
   const events: AgentEvent[] = []
+  /** Clock time of each event, in the order of `events`. */
+  const times: number[] = []
+  const saved: ThinkingPolicyState[] = []
+  const warnings: LogEvent[] = []
+  const sent: SendOptions[] = []
+  /** Clock time of each request. */
+  const sentAt: number[] = []
+  const savePolicy = setup.savePolicy ?? ((policy) => void saved.push(policy))
   const core = new AgentCore({
     auth: AUTH,
     model: MODEL,
@@ -388,26 +395,86 @@ function agentCore(sendFn: TransportFn, initialThinkingPolicy?: ThinkingPolicySt
     maxTokens: 4096,
     toolRegistry: { list: () => [] },
     toolExecutor: { execute: async () => ({ content: "", isError: false }) },
-    thinkingHistory: "keep",
-    ...(initialThinkingPolicy ? { initialThinkingPolicy } : {}),
+    thinkingHistory: setup.thinkingHistory ?? "keep",
+    ...(setup.initialThinkingPolicy ? { initialThinkingPolicy: setup.initialThinkingPolicy } : {}),
+    ...(setup.statusPort ? { statusPort: setup.statusPort } : {}),
+    sessionPersistence: {
+      appendUser: () => "u",
+      appendAssistant: () => {},
+      appendToolResult: () => {},
+      appendNote: () => {},
+      appendRewind: () => {},
+      appendThinkingPolicy: savePolicy,
+    },
     initialMessages: [
       { role: "user", content: "go" },
-      {
-        role: "assistant",
-        content: [
-          { type: "thinking", thinking: "reason", signature: "sig" },
-          { type: "text", text: "r1" },
-        ],
-      },
+      { role: "assistant", content: [thinkingBlock("old"), { type: "text", text: "r1" }] },
+      { role: "user", content: "go on" },
+      { role: "assistant", content: [thinkingBlock("new"), { type: "text", text: "r2" }] },
     ],
     retry: { clock },
-    diagnostics,
-    sendFn,
-    eventSink: { emit: (event) => void events.push(event) },
+    diagnostics: createDiagnostics({
+      emit: (e) => {
+        if (e.severity === Severity.Warning) warnings.push(e)
+      },
+    }),
+    sendFn: (opts) => {
+      sent.push(opts)
+      sentAt.push(clock.time)
+      return sendFn(opts)
+    },
+    eventSink: {
+      emit: (event) => {
+        events.push(event)
+        times.push(clock.time)
+      },
+    },
   })
   const retrying = () => events.filter((e) => e.type === "status" && e.phase === "retrying")
-  return { core, clock, events, retrying }
+  /** The delay of each wait: the `retrying` events that are not heartbeats. */
+  const waits = () =>
+    events.flatMap((e) =>
+      e.type === "status" && e.phase === "retrying" && !e.heartbeat ? [e.nextDelayMs] : [],
+    )
+  return { core, clock, events, times, saved, warnings, sent, sentAt, retrying, waits }
 }
+
+/** The labels of the thinking blocks in one request. */
+function sentThinking(opts: SendOptions | undefined): string[] {
+  return (opts?.messages ?? []).flatMap((m) =>
+    typeof m.content === "string"
+      ? []
+      : m.content.flatMap((b) => (b.type === "thinking" ? [b.thinking] : [])),
+  )
+}
+
+/** A transport that rejects the thinking of the first `failures` requests, then answers. */
+function rejectTimes(failures: number): TransportFn {
+  let sends = 0
+  return async function* () {
+    if (++sends <= failures) throw apiError(400, BAD_SIGNATURE_400_BODY)
+    yield "done"
+    return DONE
+  }
+}
+
+/** A saved policy at the end of the ladder, with optional retry fields. */
+const savedStripAll = (retry: Partial<ThinkingPolicyState> = {}): ThinkingPolicyState => ({
+  mode: "strip",
+  ladderStep: "strip_all",
+  reason: "invalid thinking signature",
+  reprobeAfterCompactions: 1,
+  compactionsSinceLatch: 0,
+  ...retry,
+})
+
+/** The policy that a process left when it ended in a ladder wait. */
+const savedInWait = (count: number, delayMs: number): ThinkingPolicyState =>
+  savedStripAll({
+    ladderRetryCount: count,
+    ladderRetryDelayMs: delayMs,
+    nextLadderRetryAt: START_MS + delayMs,
+  })
 
 const DONE: StreamedResponse = {
   blocks: [{ type: "text", text: "done" }],
@@ -446,35 +513,23 @@ describe("AgentCore attempt loop", () => {
     expect(events.some((e) => e.type === "retry-boundary")).toBe(false)
   })
 
-  it("emits a retry-boundary when the rejected attempt had streamed text", async () => {
+  it("emits a retry-boundary when the target changes in an attempt that had streamed text", async () => {
     let sends = 0
-    // A send that streamed text never schedules a retry. A resume can hold one.
-    const { core, clock, events, retrying } = agentCore(
-      async function* () {
-        sends++
-        if (sends === 1) {
-          yield "partial"
-          throw apiError(400, BAD_SIGNATURE_400_BODY)
-        }
-        yield "done"
-        return DONE
-      },
-      {
-        mode: "strip",
-        ladderStep: "strip_all",
-        reason: "invalid thinking signature",
-        ladderRetryCount: 1,
-        ladderRetryDelayMs: 30_000,
-        nextLadderRetryAt: START_MS + 30_000,
-      },
-    )
+    const h = agentCore(async function* () {
+      if (++sends === 1) {
+        yield "partial"
+        h.core.setModel(OTHER_MODEL)
+        throw apiError(400, BAD_SIGNATURE_400_BODY)
+      }
+      yield "done"
+      return DONE
+    })
 
-    const result = await drain(core.run("next", { emitDeltas: true }))
+    const result = await drain(h.core.run("next", { emitDeltas: true }))
 
     expect(sends).toBe(2)
-    expect(clock.sleeps).toEqual([30_000])
-    expect(retrying()).toHaveLength(1)
-    const text = events.filter((e) => e.type === "text_delta" || e.type === "retry-boundary")
+    expect(h.clock.sleeps).toEqual([])
+    const text = h.events.filter((e) => e.type === "text_delta" || e.type === "retry-boundary")
     expect(text).toEqual([
       { type: "text_delta", id: "1:text", text: "partial" },
       { type: "retry-boundary", id: "1:text", attempt: 2 },
@@ -482,6 +537,282 @@ describe("AgentCore attempt loop", () => {
     ])
     expect(result.outcome).toBe("completed")
   })
+})
+
+describe("AgentCore ladder wait: liveness", () => {
+  it("is never silent for longer than the heartbeat interval in a 30 min wait", async () => {
+    const h = agentCore(rejectTimes(1), {
+      initialThinkingPolicy: savedStripAll({ ladderRetryCount: 3 }),
+    })
+
+    const result = await drain(h.core.run("next"))
+
+    expect(result.outcome).toBe("completed")
+    expect(h.sentAt).toEqual([START_MS, START_MS + 1_800_000])
+    const gaps = h.times.map((time, i) => time - (h.times[i - 1] ?? START_MS))
+    expect(Math.max(...gaps)).toBe(STATUS_HEARTBEAT_MS)
+    // One event starts the wait. Each other one is a heartbeat with the time left.
+    expect(h.waits()).toEqual([1_800_000])
+    const beats = h.retrying().slice(1)
+    expect(beats).toHaveLength(1_800_000 / STATUS_HEARTBEAT_MS - 1)
+    expect(beats[0]).toEqual({
+      type: "status",
+      phase: "retrying",
+      attempt: 4,
+      nextDelayMs: 1_770_000,
+      cause: "thinking_ladder_retry",
+      heartbeat: true,
+    })
+    expect(beats.at(-1)).toMatchObject({ nextDelayMs: 30_000, heartbeat: true })
+  })
+
+  it("opens one status-port row for the wait, updates it, and clears it", async () => {
+    const rows: { opened: StatusFields; updates: StatusFields[]; cleared: number }[] = []
+    const statusPort: StatusPort = {
+      open: (opened) => {
+        const row = { opened, updates: [] as StatusFields[], cleared: 0 }
+        rows.push(row)
+        return {
+          update: (fields) => void row.updates.push(fields),
+          updateActivity: () => {},
+          clear: () => void row.cleared++,
+        }
+      },
+    }
+    const h = agentCore(rejectTimes(1), {
+      initialThinkingPolicy: savedStripAll({ ladderRetryCount: 1 }),
+      statusPort,
+    })
+
+    await drain(h.core.run("next"))
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.opened).toMatchObject({
+      phase: "retrying",
+      nextDelayMs: 120_000,
+      cause: "thinking_ladder_retry",
+    })
+    expect(rows[0]?.updates.map((u) => u.nextDelayMs)).toEqual([90_000, 60_000, 30_000])
+    expect(rows[0]?.cleared).toBe(1)
+  })
+})
+
+describe("AgentCore ladder wait: target change", () => {
+  const switches: [string, (core: AgentCore) => void][] = [
+    ["setModel", (core) => core.setModel(OTHER_MODEL)],
+    ["switchTarget", (core) => void core.switchTarget({ model: OTHER_MODEL })],
+  ]
+  for (const [name, change] of switches) {
+    it(`${name} ends the wait, gives the attempt back, and sends at once`, async () => {
+      const h = agentCore(rejectTimes(3))
+      h.clock.onSleep = async (signal) => {
+        h.clock.time += 5_000
+        change(h.core)
+        // A real clock rejects when the signal of the wait aborts.
+        if (signal?.aborted) throw abortError()
+      }
+
+      const result = await drain(h.core.run("next"))
+
+      expect(result.outcome).toBe("completed")
+      expect(h.clock.sleeps).toEqual([30_000])
+      expect(h.sent.map((o) => o.model)).toEqual([MODEL, MODEL, MODEL, OTHER_MODEL])
+      expect(h.sentAt[3]).toBe(START_MS + 5_000)
+      const scheduled = h.saved.findIndex((p) => p.nextLadderRetryAt !== undefined)
+      expect(h.saved[scheduled]?.ladderRetryCount).toBe(1)
+      expect(h.saved[scheduled + 1]).toEqual({
+        ...savedStripAll({ keepFromAssistantIndex: 1 }),
+        ladderStep: "strip",
+        ladderRetryCount: 0,
+        ladderRetryLimitReached: false,
+      })
+    })
+  }
+
+  it("gives the attempt back when the target changed during the last rejected send", async () => {
+    let sends = 0
+    const h = agentCore(async function* () {
+      sends++
+      if (sends === 3) h.core.setModel(OTHER_MODEL)
+      if (sends <= 3) throw apiError(400, BAD_SIGNATURE_400_BODY)
+      yield "done"
+      return DONE
+    })
+
+    const result = await drain(h.core.run("next"))
+
+    expect(result.outcome).toBe("completed")
+    expect(sends).toBe(4)
+    expect(h.clock.sleeps).toEqual([])
+    expect(h.saved.at(-1)?.ladderRetryCount).toBeUndefined()
+    expect(h.saved.at(-1)?.nextLadderRetryAt).toBeUndefined()
+  })
+})
+
+describe("AgentCore resume with saved retry fields", () => {
+  const limit = savedStripAll({
+    reason: "invalid thinking signature; automatic retries exhausted",
+    ladderRetryCount: LADDER_RETRY_LIMIT,
+    ladderRetryLimitReached: true,
+  })
+  for (const initialThinkingPolicy of [savedInWait(4, 1_800_000), limit]) {
+    it(`strip mode pauses after 1 send and clears the fields (limit: ${initialThinkingPolicy === limit})`, async () => {
+      const h = agentCore(rejectTimes(9), { thinkingHistory: "strip", initialThinkingPolicy })
+
+      const result = await drain(h.core.run("next"))
+
+      expect(result.outcome).toBe("waiting")
+      expect(errorText(result.error)).not.toContain(EXHAUSTED_TEXT)
+      expect(h.sent).toHaveLength(1)
+      expect(h.clock.sleeps).toEqual([])
+      expect(h.retrying()).toEqual([])
+      expect(h.saved).toEqual([savedStripAll()])
+    })
+  }
+
+  it("keep mode on a model that does not allow keep acts as strip mode", async () => {
+    const entry = keepAllEntry(OTHER_MODEL)
+    registerModel({ ...entry, capabilities: { ...entry.capabilities, thinkingHistoryKeep: false } })
+    const h = agentCore(rejectTimes(9), { initialThinkingPolicy: savedInWait(2, 120_000) })
+    h.core.setModel(OTHER_MODEL)
+
+    const result = await drain(h.core.run("next"))
+
+    expect(result.outcome).toBe("waiting")
+    expect(h.sent).toHaveLength(1)
+    expect(h.clock.sleeps).toEqual([])
+    for (const field of RETRY_FIELDS) expect(h.saved.at(-1)?.[field]).toBeUndefined()
+  })
+
+  it("keep mode does the scheduled retry now, from strip, and continues the budget", async () => {
+    const h = agentCore(rejectTimes(99), { initialThinkingPolicy: savedInWait(2, 120_000) })
+
+    const result = await drain(h.core.run("next"))
+
+    // The scheduled retry has no wait. It sends `strip`, then `strip_all`.
+    expect(h.sentAt.slice(0, 2)).toEqual([START_MS, START_MS])
+    expect(sentThinking(h.sent[0])).toEqual(["new"])
+    expect(sentThinking(h.sent[1])).toEqual([])
+    expect(h.saved[0]).toMatchObject({ ladderStep: "strip", ladderRetryCount: 2 })
+    expect(h.saved[0]?.nextLadderRetryAt).toBeUndefined()
+    // Retries 3 and 4 are left. Then the turn pauses.
+    expect(h.waits()).toEqual([600_000, 1_800_000])
+    expect(h.sent).toHaveLength(6)
+    expect(result.outcome).toBe("waiting")
+    expect(errorText(result.error)).toContain(EXHAUSTED_TEXT)
+    expect(h.saved.at(-1)).toMatchObject({
+      ladderStep: "strip_all",
+      ladderRetryCount: LADDER_RETRY_LIMIT,
+      ladderRetryLimitReached: true,
+    })
+  })
+
+  it("keep mode writes no record when a clean resume changes nothing", async () => {
+    const records: ThinkingPolicyState[] = [
+      { mode: "keep", ladderStep: "keep" },
+      { mode: "keep", ladderStep: "keep", keepFromAssistantIndex: 1 },
+      { mode: "keep", ladderStep: "keep", reprobeAfterCompactions: 2 },
+    ]
+    for (const initialThinkingPolicy of records) {
+      const h = agentCore(rejectTimes(0), { initialThinkingPolicy })
+      await drain(h.core.run("next"))
+      expect(h.saved).toEqual([])
+    }
+  })
+
+  it("keep mode saves a boundary that this resume computed", async () => {
+    const h = agentCore(rejectTimes(0), { initialThinkingPolicy: savedStripAll() })
+    await drain(h.core.run("next"))
+    expect(h.saved).toEqual([savedStripAll({ keepFromAssistantIndex: 1 })])
+  })
+
+  it("removes the exhausted suffix from the saved reason after a success", async () => {
+    const h = agentCore(rejectTimes(0), { initialThinkingPolicy: limit })
+    await drain(h.core.run("next"))
+    expect(h.saved.at(-1)).toEqual(savedStripAll({ keepFromAssistantIndex: 1 }))
+  })
+})
+
+describe("AgentCore policy save that throws", () => {
+  const enospc = (): Error =>
+    Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+  const saveWarnings = (warnings: LogEvent[]): LogEvent[] =>
+    warnings.filter((w) => w.source === "cache.thinking-policy-save")
+
+  it("keeps the good response, warns one time, and saves at the next exit", async () => {
+    let full = true
+    const written: ThinkingPolicyState[] = []
+    const h = agentCore(rejectTimes(1), {
+      savePolicy: (policy) => {
+        if (full) throw enospc()
+        written.push(policy)
+      },
+    })
+
+    const result = await drain(h.core.run("next"))
+
+    expect(result.outcome).toBe("completed")
+    expect(result.text).toBe("done")
+    expect(saveWarnings(h.warnings)).toHaveLength(1)
+    expect(saveWarnings(h.warnings)[0]?.message).toContain("ENOSPC")
+
+    full = false
+    await drain(h.core.run("again"))
+    expect(written).toHaveLength(1)
+    expect(written[0]).toMatchObject({ mode: "strip", ladderStep: "strip" })
+    expect(saveWarnings(h.warnings)).toHaveLength(1)
+  })
+
+  it("does not hide the provider error", async () => {
+    const h = agentCore(rejectTimes(99), {
+      savePolicy: () => {
+        throw enospc()
+      },
+    })
+    const result = await drain(h.core.run("next"))
+    expect(result.outcome).toBe("waiting")
+    expect(errorText(result.error)).toContain("Invalid `signature` in `thinking` block")
+    expect(saveWarnings(h.warnings)).toHaveLength(1)
+  })
+
+  it("does not hide an abort in the wait", async () => {
+    const ac = new AbortController()
+    const h = agentCore(rejectTimes(99), {
+      savePolicy: () => {
+        throw enospc()
+      },
+    })
+    h.clock.onSleep = async () => {
+      ac.abort()
+      throw abortError()
+    }
+    const run = drain(h.core.run("next", { signal: ac.signal }))
+    await expect(run).rejects.toMatchObject({ name: "AbortError" })
+    expect(h.sent).toHaveLength(3)
+  })
+})
+
+describe("AgentCore abort during a rejected send", () => {
+  for (const initialThinkingPolicy of [undefined, savedStripAll()]) {
+    const step = initialThinkingPolicy?.ladderStep ?? "keep"
+    it(`sends nothing more and saves no retry (step ${step})`, async () => {
+      const ac = new AbortController()
+      const h = agentCore(
+        async function* () {
+          ac.abort()
+          throw apiError(400, BAD_SIGNATURE_400_BODY)
+        },
+        initialThinkingPolicy ? { initialThinkingPolicy } : {},
+      )
+
+      const run = drain(h.core.run("next", { signal: ac.signal }))
+
+      await expect(run).rejects.toMatchObject({ name: "AbortError" })
+      expect(h.sent).toHaveLength(1)
+      expect(h.clock.sleeps).toEqual([])
+      expect(h.saved.some((p) => p.ladderRetryCount !== undefined)).toBe(false)
+    })
+  }
 })
 
 describe("sendAttemptInto", () => {

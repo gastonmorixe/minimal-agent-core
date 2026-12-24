@@ -187,8 +187,12 @@ describe("automatic ladder retry after strip_all exhaustion (A24 MUST-FIX 1)", (
     // Cycle 1: keep -> strip -> strip_all (3 sends). Each of the 4 automatic
     // retries starts at strip: strip -> strip_all (2 sends each). Total 11.
     expect(calls).toBe(11)
-    expect(sleeps).toEqual([30_000, 120_000, 600_000, 1_800_000])
-    expect(notices.length).toBe(4)
+    // Each wait sleeps in heartbeat steps of 30 s, for its full delay.
+    expect(notices.map((n) => n.structuredData?.delayMs)).toEqual([
+      30_000, 120_000, 600_000, 1_800_000,
+    ])
+    expect(new Set(sleeps)).toEqual(new Set([30_000]))
+    expect(sleeps.length).toBe((30_000 + 120_000 + 600_000 + 1_800_000) / 30_000)
     expect(result.outcome).toBe("waiting")
     const loaded = loadSession("sid-exhaust", dir)
     const policies = loaded.records.filter((r) => r.kind === "thinking_policy")
@@ -276,7 +280,8 @@ describe("automatic ladder retry after strip_all exhaustion (A24 MUST-FIX 1)", (
     const { persistThinkingPolicyIfNeeded } = await import("./cache-send-policy.ts")
     state.ladderStep = "strip_all"
     state.lastFailureReason = "invalid thinking signature"
-    persistThinkingPolicyIfNeeded(state, "keep-msg", "test-provider", persistence)
+    const quiet = createDiagnostics({ emit: () => {} })
+    persistThinkingPolicyIfNeeded(state, "keep-msg", "test-provider", persistence, quiet)
     const firstSchedule = { ...saved[saved.length - 1] }
     expect(firstSchedule.ladderRetryCount).toBeGreaterThanOrEqual(1)
 

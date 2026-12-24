@@ -687,6 +687,10 @@ describe("SDK port boundaries scanner", () => {
     // agent-core.ts for max-lines/810) type-imports Diagnostics
     // (diagnostics/hub). No forbidden boundary is crossed (the `violations`
     // assertion stays empty).
-    expect(typeOnlySdkImportCount(result)).toBe(176)
+    // +2 (thinking-ladder wait): sdk/thinking-retry.ts type-imports
+    // `RecoveryHost`/`RetryStatus` (./run-recovery) and `TargetChange`
+    // (./target-change) to reuse the normal retry wait. No forbidden boundary
+    // is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(178)
   })
 })

@@ -44,11 +44,13 @@ import {
   MAX_REPROBE_AFTER_COMPACTIONS,
   noteCleanKeepResponse,
   onCompactionSucceeded,
+  syncThinkingPolicy,
 } from "./cache-send-policy.ts"
 import type { SessionPersistence, ThinkingPolicyState } from "./ports.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
 import { emptyRunTemperature } from "./run-temperature.ts"
 import { type SendAttemptDeps, sendAttemptInto } from "./send-attempt.ts"
+import { scheduleLadderAutoRetry } from "./thinking-retry.ts"
 
 // Verbatim HTTP 400 bodies captured 2026-12-23T21:05:08Z on claude-opus-5-6.
 const BAD_SIGNATURE_400_BODY =
@@ -209,7 +211,7 @@ describe("bounded self-healing thinking ladder on one turn", () => {
     registerModel(keepAllEntry("keep-msg"))
     const seen: SendOptions[] = []
     const events: LogEvent[] = []
-    const persistedSteps: string[] = []
+    const saved: ThinkingPolicyState[] = []
     const errors = [
       apiError(400, BAD_SIGNATURE_400_BODY),
       apiError(400, MISSING_SIGNATURE_400_BODY),
@@ -220,30 +222,54 @@ describe("bounded self-healing thinking ladder on one turn", () => {
       throw errors[seen.length - 1]
     }
     const state = createCacheSendState({ thinkingHistory: "keep" })
+    const host = {
+      getModel: () => "keep-msg",
+      getProviderId: () => "test-provider",
+      diagnostics: createDiagnostics({ emit: () => {} }),
+      sessionPersistence: {
+        appendUser: () => "u",
+        appendAssistant: () => {},
+        appendToolResult: () => {},
+        appendNote: () => {},
+        appendRewind: () => {},
+        appendThinkingPolicy: (p: ThinkingPolicyState) => void saved.push(p),
+      },
+    }
     const result = await drain(
       sendAttemptInto(
-        makeDeps({
-          cacheSend: state,
-          sendFn,
-          events,
-          onPolicyChange: () => {
-            persistedSteps.push(state.ladderStep)
-          },
-        }),
+        {
+          ...makeDeps({
+            cacheSend: state,
+            sendFn,
+            events,
+            onPolicyChange: () => syncThinkingPolicy(state, host),
+          }),
+          now: () => 1_000_000,
+        },
         { sendOpts: {} },
         1,
       ),
     )
 
     // Exhausted all 3 ladder steps: 1 initial send + exactly 2 resends = 3 sends total.
-    // One policy save per attempt exit (the unconditional finally): the first two
-    // steps are also saved before the next send, so the duplicate of a save writes nothing.
     expect(result.kind).toBe("error")
     expect(seen.length).toBe(3)
-    expect(persistedSteps[0]).toBe("strip")
-    expect(persistedSteps[1]).toBe("strip_all")
-    expect(persistedSteps.slice(2).every((s) => s === "strip_all")).toBe(true)
-    expect(new Set(persistedSteps)).toEqual(new Set(["strip", "strip_all"]))
+    // One record for each ladder step, then one for the scheduled retry. The
+    // save at the exit finds no change and writes nothing.
+    const latch = { mode: "strip", reprobeAfterCompactions: 1, compactionsSinceLatch: 0 } as const
+    expect(saved).toEqual([
+      { ...latch, ladderStep: "strip", reason: "invalid thinking signature" },
+      { ...latch, ladderStep: "strip_all", reason: "missing thinking signature" },
+      {
+        ...latch,
+        ladderStep: "strip_all",
+        reason: "missing thinking signature",
+        ladderRetryCount: 1,
+        nextLadderRetryAt: 1_030_000,
+        ladderRetryDelayMs: 30_000,
+        ladderRetryLimitReached: false,
+      },
+    ])
     expect(state.nextLadderRetryAt).toBeDefined()
     expect(state.ladderRetryCount).toBe(1)
     expect(state.ladderRetryDelayMs).toBe(30_000)
@@ -461,6 +487,38 @@ describe("post-compaction re-probe and exponential backoff", () => {
     state.reprobeInFlight = true
     advanceThinkingLadder(state, apiError(400, BAD_SIGNATURE_400_BODY), diag, "keep-msg")
     expect(state.reprobeAfterCompactions).toBe(MAX_REPROBE_AFTER_COMPACTIONS)
+  })
+
+  it("a re-probe resets a spent retry budget in memory, so memory and the record agree", () => {
+    const diag = createDiagnostics({ emit: () => {} })
+    const saved: ThinkingPolicyState[] = []
+    const persistence: SessionPersistence = {
+      appendUser: () => "u",
+      appendAssistant: () => {},
+      appendToolResult: () => {},
+      appendNote: () => {},
+      appendRewind: () => {},
+      appendThinkingPolicy: (p) => saved.push(p),
+    }
+    const state = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: {
+        mode: "strip",
+        ladderStep: "strip_all",
+        reason: "invalid thinking signature; automatic retries exhausted",
+        ladderRetryCount: 4,
+        ladderRetryLimitReached: true,
+      },
+    })
+
+    onCompactionSucceeded(state, persistence, diag, "keep-msg")
+
+    expect(saved).toEqual([{ mode: "keep", ladderStep: "keep" }])
+    expect(state.ladderRetryCount).toBeUndefined()
+    expect(state.ladderRetryLimitReached).toBeUndefined()
+    // The next failure episode starts at the first delay.
+    expect(scheduleLadderAutoRetry(state, "keep-msg", diag, 0)).toBe(true)
+    expect(state.ladderRetryDelayMs).toBe(30_000)
   })
 
   it("AgentCore.compact triggers re-probe and emits cache.thinking-reprobe notice", async () => {

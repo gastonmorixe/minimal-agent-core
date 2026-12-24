@@ -1062,15 +1062,16 @@ async function recoverCompactAuth401(
 }
 
 /**
- * Minimal legacy Message to CanonicalMessage for remote compaction.
- * Keeps text, tool_use, tool_result, and image blocks; drops both thinking
- * and redacted_thinking blocks so compaction never sends thinking (and never
- * leaves a partial thinking gap). An all-thinking message becomes one
- * THINKING_OMITTED_TEXT block; any other empty message becomes "(empty)".
+ * Minimal legacy Message → CanonicalMessage without pulling the full
+ * message-codec block matrix (images and documents are skipped).
+ * Good enough for compact: the endpoint mostly needs text + tool pairs.
+ * It never sends thinking: `thinking` and `redacted_thinking` blocks are
+ * dropped, and a message that had only thinking becomes one
+ * THINKING_OMITTED_TEXT block.
  */
 function legacyMessageToMinimalCanonical(m: Message): CanonicalRequest["messages"][number] {
   if (typeof m.content === "string") {
-    return { role: m.role, content: [{ type: "text", text: m.content || "(empty)" }] }
+    return { role: m.role, content: [{ type: "text", text: m.content }] }
   }
   const content: CanonicalRequest["messages"][number]["content"] = []
   let droppedThinking = false
@@ -1103,28 +1104,17 @@ function legacyMessageToMinimalCanonical(m: Message): CanonicalRequest["messages
         })
         break
       }
-      case "image":
-        content.push({
-          type: "image",
-          source:
-            b.source.type === "base64"
-              ? { kind: "base64", mediaType: b.source.media_type, data: b.source.data }
-              : b.source.type === "url"
-                ? { kind: "url", url: b.source.url }
-                : { kind: "file_id", fileId: b.source.file_id },
-        })
-        break
       case "thinking":
       case "redacted_thinking":
         droppedThinking = true
         break
       default:
-        // document: skip for compact body
+        // image / document: skip for compact body
         break
     }
   }
   if (content.length === 0) {
-    content.push({ type: "text", text: droppedThinking ? THINKING_OMITTED_TEXT : "(empty)" })
+    content.push({ type: "text", text: droppedThinking ? THINKING_OMITTED_TEXT : "" })
   }
   return { role: m.role, content }
 }

@@ -5,19 +5,28 @@
  * descent from `strip`. After the last retry the state carries an actionable
  * `reason` and `ladderRetryLimitReached`, and the turn pauses as `waiting`.
  *
+ * Only the turn that scheduled a retry waits for it. A new turn (also after a
+ * resume) that finds a scheduled retry does it at once: a user who types must
+ * not wait. The send step clears the schedule and starts from `strip`.
+ *
  * Kept out of `agent-core.ts` and `cache-send-policy.ts` for the line budget.
  *
  * @module sdk/thinking-retry
  */
 
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import type { ClassifiedError, RetryClock } from "../llm/transport/retry-policy.ts"
+import { waitBeforeRetry } from "../llm/transport/retry.ts"
+import type { ClassifiedError } from "../llm/transport/retry-policy.ts"
 
 import {
   type CacheSendState,
   isThinkingHistoryRejection,
+  LADDER_EXHAUSTED_NOTE,
   markThinkingPolicyDirty,
+  syncThinkingPolicy,
 } from "./cache-send-policy.ts"
+import type { RecoveryHost, RetryStatus } from "./run-recovery.ts"
+import type { TargetChange } from "./target-change.ts"
 
 /** Delays in ms of the automatic ladder retries, in order. */
 export const LADDER_RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000] as const
@@ -27,9 +36,6 @@ export const LADDER_RETRY_LIMIT = 4
 
 /** Cause code of the `retrying` status event of a ladder wait. */
 export const LADDER_RETRY_CAUSE = "thinking_ladder_retry"
-
-/** Suffix added to the failure reason once the budget is spent. */
-const EXHAUSTED_NOTE = "; automatic retries exhausted"
 
 /** Suffix added to the pause error text once the retry budget is spent. */
 const EXHAUSTED_PAUSE_NOTE = "; automatic retries are exhausted"
@@ -53,11 +59,12 @@ export function scheduleLadderAutoRetry(
   const count = state.ladderRetryCount ?? 0
   if (count >= LADDER_RETRY_LIMIT) {
     const reason = state.lastFailureReason ?? ""
-    if (!reason.includes(EXHAUSTED_NOTE)) state.lastFailureReason = `${reason}${EXHAUSTED_NOTE}`
+    if (!reason.includes(LADDER_EXHAUSTED_NOTE)) {
+      state.lastFailureReason = `${reason}${LADDER_EXHAUSTED_NOTE}`
+    }
     state.ladderRetryLimitReached = true
     state.nextLadderRetryAt = undefined
     state.ladderRetryDelayMs = undefined
-    state.ladderWaitMs = undefined
     markThinkingPolicyDirty(state)
     return false
   }
@@ -65,8 +72,6 @@ export function scheduleLadderAutoRetry(
   state.ladderRetryCount = count + 1
   state.ladderRetryDelayMs = delay
   state.nextLadderRetryAt = nowMs + delay
-  // Scheduled in this process: the wait is the full delay, not a wall-clock delta.
-  state.ladderWaitMs = delay
   state.ladderRetryLimitReached = false
   markThinkingPolicyDirty(state)
   diagnostics.notice(
@@ -92,63 +97,21 @@ export function scheduleLadderAutoRetry(
 export function clearLadderAutoRetry(state: CacheSendState): void {
   state.nextLadderRetryAt = undefined
   state.ladderRetryDelayMs = undefined
-  state.ladderWaitMs = undefined
   if (state.ladderStep !== "keep") state.ladderStep = "strip"
   markThinkingPolicyDirty(state)
 }
 
 /**
- * Cancel the scheduled retry after an abort: clear it and give back the
- * attempt it had counted, so the abort does not burn a retry.
+ * Cancel the scheduled retry after an abort or a target change: clear it and
+ * give back the attempt it had counted, so no retry is lost. With no
+ * scheduled retry it does nothing.
  *
  * @param state - The cache-send state of the session.
  */
 export function cancelLadderAutoRetry(state: CacheSendState): void {
+  if (state.nextLadderRetryAt === undefined) return
   state.ladderRetryCount = Math.max(0, (state.ladderRetryCount ?? 0) - 1)
   clearLadderAutoRetry(state)
-}
-
-/**
- * The wait in ms of the scheduled retry. A retry scheduled in this process
- * waits the full `ladderRetryDelayMs`. One restored by a resume waits the
- * time left on the wall clock, clamped to `[0, ladderRetryDelayMs]`, so a
- * clock jump neither waits for days nor skips the delay.
- *
- * @param state - The cache-send state of the session.
- * @param clock - The retry clock.
- * @returns The wait in ms.
- */
-export function ladderWaitMsOf(state: CacheSendState, clock: RetryClock): number {
-  if (state.ladderWaitMs !== undefined) return Math.max(0, state.ladderWaitMs)
-  const delay = Math.max(0, state.ladderRetryDelayMs ?? 0)
-  if (state.nextLadderRetryAt === undefined) return delay
-  return Math.min(Math.max(state.nextLadderRetryAt - clock.now(), 0), delay)
-}
-
-/**
- * Wait for the delay of one scheduled ladder retry. Only an aborted signal
- * counts as an abort; any other sleep failure is thrown.
- *
- * @param clock - The retry clock (injected in tests, system clock otherwise).
- * @param delayMs - The delay to wait in ms.
- * @param signal - Optional abort signal that cancels the wait.
- * @returns True when the wait completed; false when the signal aborted first.
- */
-export async function waitForLadderRetry(
-  clock: RetryClock,
-  delayMs: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return false
-  const ms = Math.max(0, delayMs)
-  if (ms === 0) return true
-  try {
-    await clock.sleep(ms, signal)
-  } catch (err) {
-    if (signal?.aborted) return false
-    throw err
-  }
-  return !signal?.aborted
 }
 
 /**
@@ -173,93 +136,81 @@ export function ladderPauseError(
   return { ...error, error: noted }
 }
 
-/** Hooks {@link ladderRetryOrPause} calls on the host core (private members stay private). */
-export interface LadderRetryHooks {
-  /** Persist the policy now (the core's `syncThinkingPolicy`). */
-  save(): void | Promise<void>
-  /** Emit the host status event of the wait. */
-  emitStatus(status: LadderWaitStatus): void
+/** What {@link ladderRetryOrPause} needs from the host core. */
+export interface LadderRetryHost {
+  /** The core, to persist the policy. */
+  readonly core: Parameters<typeof syncThinkingPolicy>[1]
+  /** The cache-send state of the session. */
+  readonly state: CacheSendState
+  /** The status event, retry policy (clock, status port) and diagnostics of the core. */
+  readonly recovery: Pick<RecoveryHost, "emitStatus" | "policy" | "diagnostics">
+  /** Starts a wait that a target change also ends. */
+  readonly target: Pick<TargetChange, "wait">
   /** Stop the turn as aborted. Always throws. */
   abort(): never
 }
 
-/** The fields of the `status` event of a ladder wait (the core adds `type`). */
-export interface LadderWaitStatus {
-  phase: "retrying"
-  attempt: number
-  nextDelayMs: number
-  cause: string
-}
-
 /**
- * Wait for the next scheduled ladder retry, clear it, and restart from `strip`.
+ * Wait for the scheduled ladder retry, clear it, and restart from `strip`.
  * Called from the attempt loop when a stop decision would pause the turn. It
  * acts only when the error is a thinking-history rejection with a scheduled
- * retry; any other error pauses at once. On an abort during the wait it
- * cancels the schedule (the attempted retry is not burned), saves the policy,
- * and only then calls `abort`, which throws.
+ * retry; any other error pauses at once.
  *
- * @param state - The cache-send state of the session.
+ * The wait is a normal retry wait (`waitBeforeRetry`): one `status` event at
+ * the start, a heartbeat with the time left every 30 s, and a status-port row.
+ * An abort or a target change ends it, cancels the schedule and gives the
+ * attempt back. After an abort it saves and calls `abort`, which throws. After
+ * a target change the caller sends at once with the new target.
+ *
+ * @param host - The state and the hooks of the host core.
  * @param error - The classified error that would pause the turn.
- * @param clock - The retry clock.
+ * @param elapsedMs - Time since the first attempt of the round, in ms.
  * @param signal - The turn signal.
- * @param hooks - Save, status-emit and abort hooks of the host core.
- * @returns `undefined` to resend from `strip`; the pause error to pause on.
+ * @returns `undefined` to send again; the pause error to pause on.
  */
 export async function ladderRetryOrPause(
-  state: CacheSendState,
+  host: LadderRetryHost,
   error: ClassifiedError,
-  clock: RetryClock,
+  elapsedMs: number,
   signal: AbortSignal | undefined,
-  hooks: LadderRetryHooks,
 ): Promise<ClassifiedError | undefined> {
+  const { state, recovery } = host
   if (!isThinkingHistoryRejection(error.error) || state.nextLadderRetryAt === undefined) {
     // A spent budget set on the last attempt is saved here, before the pause.
     const pause = ladderPauseError(error, state)
-    await hooks.save()
+    syncThinkingPolicy(state, host.core)
     return pause
   }
-  const waitMs = ladderWaitMsOf(state, clock)
-  if (waitMs > 0) {
-    hooks.emitStatus({
-      phase: "retrying",
-      attempt: state.ladderRetryCount ?? 0,
-      nextDelayMs: waitMs,
-      cause: LADDER_RETRY_CAUSE,
+  const status: RetryStatus = {
+    phase: "retrying",
+    attempt: state.ladderRetryCount ?? 0,
+    nextDelayMs: state.ladderRetryDelayMs ?? 0,
+    cause: LADDER_RETRY_CAUSE,
+  }
+  const wait = host.target.wait(signal)
+  try {
+    recovery.emitStatus(status)
+    await waitBeforeRetry({
+      onHeartbeat: (beat) =>
+        recovery.emitStatus({ ...status, nextDelayMs: beat.nextDelayMs ?? 0, heartbeat: true }),
+      error: { ...error, cause: LADDER_RETRY_CAUSE },
+      nextAttempt: status.attempt,
+      delayMs: status.nextDelayMs,
+      curve: "slow",
+      elapsedMs,
+      signal: wait.signal,
+      policy: recovery.policy,
+      diagnostics: recovery.diagnostics,
     })
+  } catch (err) {
+    // Only an abort or a target change ends the wait early. Any other failure is a bug.
+    if (!wait.signal.aborted) throw err
+  } finally {
+    wait.done()
   }
-  if (!(await waitForLadderRetry(clock, waitMs, signal))) {
-    cancelLadderAutoRetry(state)
-    await hooks.save()
-    hooks.abort()
-  }
-  clearLadderAutoRetry(state)
-  await hooks.save()
+  if (wait.signal.aborted) cancelLadderAutoRetry(state)
+  else clearLadderAutoRetry(state)
+  syncThinkingPolicy(state, host.core)
+  if (signal?.aborted) host.abort()
   return undefined
-}
-
-/**
- * Reset the automatic ladder retry budget after a successful response, so a
- * later failure episode starts again from the first delay. Clears the
- * scheduled retry time too, so a stale retry never fires on a later error.
- *
- * @param state - The cache-send state of the session.
- */
-export function resetLadderRetryBudget(state: CacheSendState | undefined): void {
-  if (!state) return
-  if (
-    state.ladderRetryCount === undefined &&
-    state.ladderRetryLimitReached === undefined &&
-    state.ladderRetryDelayMs === undefined &&
-    state.nextLadderRetryAt === undefined &&
-    state.ladderWaitMs === undefined
-  ) {
-    return
-  }
-  state.ladderRetryCount = undefined
-  state.ladderRetryLimitReached = undefined
-  state.ladderRetryDelayMs = undefined
-  state.nextLadderRetryAt = undefined
-  state.ladderWaitMs = undefined
-  markThinkingPolicyDirty(state)
 }
