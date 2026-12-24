@@ -117,4 +117,10 @@ export class SessionStorePersistence implements SessionPersistence {
   ): void {
     this.store.appendThinkingPolicy(policy)
   }
+
+  appendUserRollback(
+    reason: Parameters<NonNullable<SessionPersistence["appendUserRollback"]>>[0],
+  ): void {
+    this.store.appendUserRollback(reason)
+  }
 }

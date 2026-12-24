@@ -1,0 +1,322 @@
+/**
+ * Tests for durable `user_rollback` records, lazy one-shot supersede on next
+ * submit, and RAM/disk rollback parity.
+ */
+
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { describe, expect, it } from "bun:test"
+
+import type { AuthResult } from "../auth/auth.ts"
+import type { ContentBlock, Message, SendOptions, StreamedResponse } from "../client/types.ts"
+import { createRuntime } from "../runtime/runtime.ts"
+import type { TurnResult } from "../sdk/agent-core.ts"
+import { buildTestCore } from "../test-utils/test-core.ts"
+
+import {
+  foldRecordsForModel,
+  lastTurnRoundCheckpoint,
+  loadSession,
+  loadSessionFromText,
+} from "./session-restore.ts"
+import { type SessionRecord, SessionStore } from "./session-store.ts"
+
+const AUTH: AuthResult = { type: "api-key", token: "test" }
+const TS = "2026-12-24T12:00:00.000Z"
+
+const BASE_OPEN_OPTS = {
+  model: "test-model",
+  cwd: "/tmp/x",
+  systemHash: "h",
+  toolsHash: "h",
+  agentVersion: "test",
+}
+
+function make400Error(): Error {
+  return Object.assign(new Error("400 bad request"), {
+    errorClass: "permanent" as const,
+    status: 400,
+  })
+}
+
+async function drainRun(gen: AsyncGenerator<string, TurnResult, undefined>): Promise<TurnResult> {
+  while (true) {
+    const step = await gen.next()
+    if (step.done) return step.value
+  }
+}
+
+function textBlocksOf(msg: Message | undefined): string[] {
+  if (!msg) return []
+  if (typeof msg.content === "string") return [msg.content]
+  return msg.content
+    .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
+    .map((b) => b.text)
+}
+
+function makeFailing400SendFn(recorded?: Message[][]) {
+  return async function* (opts: SendOptions): AsyncGenerator<string, StreamedResponse, undefined> {
+    if (recorded) recorded.push(structuredClone(opts.messages))
+    throw make400Error()
+  }
+}
+
+function makeOkSendFn(reply = "ok") {
+  return async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+    yield reply
+    return {
+      blocks: [{ type: "text", text: reply }],
+      text: reply,
+      stopReason: "end_turn",
+    } as StreamedResponse
+  }
+}
+
+describe("user_rollback and draft supersede", () => {
+  it("1. resume with pendingDraft after tool_result -> submit B -> 400 -> rollback -> resume has single B and keeps tool_result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-1-"))
+    const sid = "ur-case-1"
+
+    // Seed disk: user("go"), assistant(tool_use: u1), tool_result(u1), unsent user("B").
+    const store1 = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store1.appendUser([{ type: "text", text: "go" }])
+    store1.appendAssistant(
+      [{ type: "tool_use", id: "u1", name: "Bash", input: { command: "ls" } }],
+      "tool_use",
+    )
+    store1.appendToolResult({
+      type: "tool_result",
+      tool_use_id: "u1",
+      content: "files",
+      is_error: false,
+    })
+    store1.appendUser([{ type: "text", text: "B" }])
+
+    // Resume 1: pendingDraft === "B", tool_result preserved.
+    const loaded1 = loadSession(sid, dir)
+    expect(loaded1.pendingDraft).toBe("B")
+
+    const store2 = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir, existsOk: true })
+    const agent = await buildTestCore({
+      auth: AUTH,
+      sendFn: makeFailing400SendFn(),
+      store: store2,
+      initialMessages: loaded1.messages,
+    })
+    agent.notePendingDraftExtracted()
+
+    // Submit restored draft "B", hit 400, rollback RAM.
+    const res = await drainRun(agent.run("B"))
+    expect(res.outcome).toBe("waiting")
+    expect(agent.rollbackPendingTurn()).toBe(true)
+
+    // Resume 2: pendingDraft must be "B" (1x, NOT "B\n\nB") and tool_result preserved.
+    const loaded2 = loadSession(sid, dir)
+    expect(loaded2.pendingDraft).toBe("B")
+    const lastMsg = loaded2.messages.at(-1)
+    expect(lastMsg?.role).toBe("user")
+    const lastBlocks = Array.isArray(lastMsg?.content) ? lastMsg.content : []
+    expect(lastBlocks.some((b) => b.type === "tool_result")).toBe(true)
+  })
+
+  it("2. resume with pendingDraft -> notePendingDraftExtracted -> exit without submitting preserves pendingDraft", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-2-"))
+    const sid = "ur-case-2"
+
+    const store1 = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store1.appendUser([{ type: "text", text: "go" }])
+    store1.appendAssistant([{ type: "text", text: "hi" }], "end_turn")
+    store1.appendUser([{ type: "text", text: "B" }])
+
+    // Resume via runtime (which calls notePendingDraftExtracted when pendingDraft !== null)
+    // and close without submitting.
+    const runtime = createRuntime()
+    const session = runtime.resumeSession(sid, {
+      auth: AUTH,
+      model: "test-model",
+      systemPrompt: "",
+      maxTokens: 4096,
+      sendFn: makeOkSendFn(),
+      persist: { dir, cwd: "/tmp/x" },
+    })
+    session.close()
+    runtime.close()
+
+    // Resume again: "B" is still preserved and no user_rollback was written.
+    const loaded = loadSession(sid, dir)
+    expect(loaded.pendingDraft).toBe("B")
+    expect(loaded.records.some((r) => r.kind === "user_rollback")).toBe(false)
+  })
+
+  it("3. resume with pendingDraft B -> submit B2 -> assistant ok -> resume has only B2 + ok", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-3-"))
+    const sid = "ur-case-3"
+
+    const store1 = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store1.appendUser([{ type: "text", text: "B" }])
+
+    const loaded1 = loadSession(sid, dir)
+    expect(loaded1.pendingDraft).toBe("B")
+    expect(loaded1.messages).toHaveLength(0)
+
+    const store2 = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir, existsOk: true })
+    const agent = await buildTestCore({
+      auth: AUTH,
+      sendFn: makeOkSendFn("ok"),
+      store: store2,
+      initialMessages: loaded1.messages,
+    })
+    agent.notePendingDraftExtracted()
+
+    const res = await drainRun(agent.run("B2"))
+    expect(res.outcome).toBe("completed")
+
+    const loaded2 = loadSession(sid, dir)
+    expect(loaded2.pendingDraft).toBeNull()
+    expect(loaded2.messages.map((m) => m.role)).toEqual(["user", "assistant"])
+    expect(textBlocksOf(loaded2.messages[0])).toEqual(["B2"])
+    expect(textBlocksOf(loaded2.messages[1])).toEqual(["ok"])
+  })
+
+  it("4. live 400 loop after tool_result: submit hi -> 400 -> rollback, submit play -> 400 -> rollback", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4-"))
+    const sid = "ur-case-4"
+
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store.appendUser([{ type: "text", text: "go" }])
+    store.appendAssistant(
+      [{ type: "tool_use", id: "u1", name: "Bash", input: { command: "pwd" } }],
+      "tool_use",
+    )
+    store.appendToolResult({
+      type: "tool_result",
+      tool_use_id: "u1",
+      content: "/x",
+      is_error: false,
+    })
+
+    const loaded0 = loadSession(sid, dir)
+    const sentSnapshots: Message[][] = []
+    const agent = await buildTestCore({
+      auth: AUTH,
+      sendFn: makeFailing400SendFn(sentSnapshots),
+      store,
+      initialMessages: loaded0.messages,
+    })
+
+    // First failed submit: "hi" -> 400 -> rollback.
+    const r1 = await drainRun(agent.run("hi"))
+    expect(r1.outcome).toBe("waiting")
+    expect(agent.rollbackPendingTurn()).toBe(true)
+
+    // Second failed submit: "play" -> 400 -> rollback.
+    const r2 = await drainRun(agent.run("play"))
+    expect(r2.outcome).toBe("waiting")
+    expect(agent.rollbackPendingTurn()).toBe(true)
+
+    // RAM on second send must NOT carry "hi" alongside "play".
+    expect(sentSnapshots).toHaveLength(2)
+    const secondLastUser = sentSnapshots[1].at(-1)
+    expect(textBlocksOf(secondLastUser)).toEqual(["play"])
+
+    // Resume from disk extracts ONLY "play" (not "hi\n\nplay") and preserves tool_result.
+    const loaded = loadSession(sid, dir)
+    expect(loaded.pendingDraft).toBe("play")
+    const tail = loaded.messages.at(-1)
+    expect(tail?.role).toBe("user")
+    const tailBlocks = Array.isArray(tail?.content) ? tail.content : []
+    expect(tailBlocks.some((b) => b.type === "tool_result")).toBe(true)
+  })
+
+  it("5. mid-tool crash (user go, orphan assistant tool_use) + user_rollback + user new + assistant ok", () => {
+    const records: SessionRecord[] = [
+      { kind: "user", ts: TS, content: [{ type: "text", text: "go" }], id: "u1" },
+      {
+        kind: "assistant",
+        ts: TS,
+        content: [{ type: "tool_use", id: "tu1", name: "Bash", input: {} }],
+        stopReason: "tool_use",
+      },
+      { kind: "user_rollback", ts: TS, reason: "draft_replaced" },
+      { kind: "user", ts: TS, content: [{ type: "text", text: "new" }], id: "u2" },
+      {
+        kind: "assistant",
+        ts: TS,
+        content: [{ type: "text", text: "ok" }],
+        stopReason: "end_turn",
+      },
+    ]
+    const raw = `${records.map((r) => JSON.stringify(r)).join("\n")}\n`
+    const loaded = loadSessionFromText(raw)
+    expect(loaded.pendingDraft).toBeNull()
+    expect(loaded.messages.map((m) => m.role)).toEqual(["user", "assistant"])
+    expect(textBlocksOf(loaded.messages[0])).toEqual(["new"])
+    expect(textBlocksOf(loaded.messages[1])).toEqual(["ok"])
+  })
+
+  it("6. durable compact checkpoint + user hi + user_rollback preserves checkpoint and drops hi", () => {
+    const records: SessionRecord[] = [
+      { kind: "user", ts: TS, content: "old", id: "u0" },
+      {
+        kind: "assistant",
+        ts: TS,
+        content: [{ type: "text", text: "old-r" }],
+        stopReason: "end_turn",
+      },
+      {
+        kind: "compact",
+        ts: TS,
+        reason: "manual",
+        compactKind: "local",
+        messagesBefore: 2,
+        messagesAfter: 1,
+        replacementMessages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "checkpoint summary", sideband: { kind: "compaction" } },
+            ],
+          },
+        ],
+        meta: { kind: "local", retained: 0, at: TS },
+      },
+      { kind: "user", ts: TS, content: [{ type: "text", text: "hi" }], id: "u1" },
+      { kind: "user_rollback", ts: TS, reason: "turn_error" },
+    ]
+
+    const folded = foldRecordsForModel(records)
+    expect(folded).toHaveLength(1)
+    expect(folded[0].role).toBe("user")
+    expect(textBlocksOf(folded[0])).toEqual(["checkpoint summary"])
+
+    const raw = `${records.map((r) => JSON.stringify(r)).join("\n")}\n`
+    const loaded = loadSessionFromText(raw)
+    expect(loaded.pendingDraft).toBeNull()
+    expect(loaded.messages).toHaveLength(1)
+    expect(textBlocksOf(loaded.messages[0])).toEqual(["checkpoint summary"])
+  })
+
+  it("lastTurnRoundCheckpoint returns null when user_rollback appears after last user record", () => {
+    const records: SessionRecord[] = [
+      { kind: "user", ts: TS, content: "go", id: "u1" },
+      { kind: "round_checkpoint", ts: TS, round: 2, maxTokensStreak: 0, interruptedStreak: 0 },
+      { kind: "user_rollback", ts: TS, reason: "turn_aborted" },
+    ]
+    expect(lastTurnRoundCheckpoint(records)).toBeNull()
+  })
+
+  it("SessionStore.appendUserRollback and fork preserve user_rollback without marking conversation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-fork-"))
+    const src = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "ur-src", dir })
+    src.appendUserRollback("turn_error")
+
+    const forked = SessionStore.fork({ ...BASE_OPEN_OPTS, srcSid: "ur-src", dstSid: "ur-dst", dir })
+    const loaded = loadSession("ur-dst", dir)
+    expect(loaded.records.some((r) => r.kind === "user_rollback")).toBe(true)
+    // Pure metadata only: cleanupIfUnused still considers both sessions unused.
+    expect(forked.cleanupIfUnused()).toBe(true)
+    expect(src.cleanupIfUnused()).toBe(true)
+  })
+})

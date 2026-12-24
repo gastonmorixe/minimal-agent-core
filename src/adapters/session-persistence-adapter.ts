@@ -126,4 +126,11 @@ export class SessionPersistenceAdapter implements SessionPersistence {
   ): void {
     this.store.appendThinkingPolicy(policy)
   }
+
+  /** Append a durable `user_rollback` marker. */
+  appendUserRollback(
+    reason: Parameters<NonNullable<SessionPersistence["appendUserRollback"]>>[0],
+  ): void {
+    this.store.appendUserRollback(reason)
+  }
 }

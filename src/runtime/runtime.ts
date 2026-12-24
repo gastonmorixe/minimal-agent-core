@@ -192,7 +192,7 @@ export function createRuntime(options: CreateRuntimeOptions = {}): Runtime {
       })
       const checkpoint = lastTurnRoundCheckpoint(loaded.records) ?? undefined
       const thinkingPolicy = lastThinkingPolicy(loaded.records)
-      return open(
+      const session = open(
         id,
         {
           ...sessionOptions,
@@ -208,6 +208,8 @@ export function createRuntime(options: CreateRuntimeOptions = {}): Runtime {
         },
         scope,
       )
+      if (loaded.pendingDraft !== null) session.agentCore().notePendingDraftExtracted()
+      return session
     },
 
     close(): void {

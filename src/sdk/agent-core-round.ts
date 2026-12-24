@@ -15,7 +15,6 @@ import { stripRepairKeywords } from "../tools/arg-repair.ts"
 
 import {
   buildInitialUserContent,
-  type InitialUserContentDeps,
   itemEvents,
   type NextRoundContentDeps,
   nextRoundContent,
@@ -31,13 +30,13 @@ import type {
   SessionPersistence,
   ToolAdvertisementFilter,
   ToolRegistry,
+  UserRollbackReason,
 } from "./ports.ts"
 import type { RoundRequest } from "./send-attempt.ts"
 import {
   insertSessionTake,
   type SessionContextQueue,
   type SessionContextSideband,
-  type SessionContextTake,
 } from "./session-context.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
@@ -85,13 +84,7 @@ export function recordModelResponse(
 }
 
 /** What {@link appendInitialUserTurn} needs from the core. */
-export interface InitialUserTurnDeps extends InitialUserContentDeps {
-  readonly diagnostics: Diagnostics
-  readonly turnContentProviders: TurnContentProviders
-  readonly messages: Message[]
-  readonly persistence: SessionPersistence | null
-  readonly emit: (event: AgentEvent) => void
-}
+export type InitialUserTurnDeps = RoundUserContentDeps
 
 /**
  * Build the first user message of a new turn, append it to history, persist
@@ -105,11 +98,12 @@ export async function appendInitialUserTurn(
     userText: string
     orphanRepair: ToolResultBlock[]
     turnMarker: "aborted" | "resumed" | null
-    session: SessionContextTake
     turnContext: readonly HookContextEntry[] | undefined
+    rollbackPendingUser?: UserRollbackReason | null
   },
-): Promise<void> {
+): Promise<boolean> {
   const { userText, orphanRepair, turnMarker } = opts
+  const session = deps.sessionContext.take(deps.sideband, deps.messages)
   const initialUserContent = await buildInitialUserContent(
     {
       modeProvider: deps.modeProvider,
@@ -120,7 +114,7 @@ export async function appendInitialUserTurn(
       ...(deps.sideband ? { sideband: deps.sideband } : {}),
       ...(deps.model ? { model: deps.model } : {}),
     },
-    opts,
+    { ...opts, session },
   )
 
   const tp = deps.turnContentProviders
@@ -134,17 +128,25 @@ export async function appendInitialUserTurn(
     orphanRepair.length > 0
       ? initialUserContent.filter((b) => b.type !== "tool_result")
       : initialUserContent
-  if (deps.persistence) {
-    if (userRecordContent.length > 0) deps.persistence.appendUser(userRecordContent)
+  let rolledBack = false
+  if (deps.sessionPersistence) {
+    if (userRecordContent.length > 0) {
+      if (opts.rollbackPendingUser) {
+        deps.sessionPersistence.appendUserRollback?.(opts.rollbackPendingUser)
+        rolledBack = true
+      }
+      deps.sessionPersistence.appendUser(userRecordContent)
+    }
     commitContributors(deps.promptContributors)
   }
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
+  return rolledBack
 }
 
 /** What {@link buildRoundUserContent} needs from the core. */
 export interface RoundUserContentDeps extends NextRoundContentDeps {
   /** Where the one `user` record of the round is saved (S2 4.1). */
-  readonly sessionPersistence?: { appendUser(content: ContentBlock[]): string } | null
+  readonly sessionPersistence?: Pick<SessionPersistence, "appendUser" | "appendUserRollback"> | null
   readonly sideband: NonNullable<NextRoundContentDeps["sideband"]> & SessionContextSideband
   readonly diagnostics: Diagnostics
   readonly sessionContext: SessionContextQueue

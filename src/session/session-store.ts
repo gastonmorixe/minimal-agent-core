@@ -56,8 +56,15 @@ import {
   toIndexSummaryRecord,
 } from "./session-summary.ts"
 import { buildThinkingPolicyRecord, type ThinkingPolicyRecord } from "./thinking-policy-record.ts"
+import {
+  buildUserRollbackRecord,
+  type UserRollbackReason,
+  type UserRollbackRecord,
+} from "./user-rollback-record.ts"
 
+export * from "./short-hash.ts"
 export * from "./thinking-policy-record.ts"
+export * from "./user-rollback-record.ts"
 
 /**
  * The largest session file that `appendDetach` reads to write its index
@@ -390,6 +397,7 @@ export type SessionRecord =
   | TargetSwitchRecord
   | ControlActionRecord
   | ThinkingPolicyRecord
+  | UserRollbackRecord
   | AttachRecord
   | DetachRecord
 
@@ -1079,9 +1087,11 @@ export class SessionStore {
           lines.push(JSON.stringify(r))
           // Any preserved conversation record counts as conversation. A forked
           // session that carries history must NOT be eligible for
-          // cleanup-on-exit, whereas metadata-only `thinking_policy` records
-          // stay consistent with `appendThinkingPolicy`.
-          if (r.kind !== "thinking_policy") store.hasConversation = true
+          // cleanup-on-exit, whereas metadata-only `thinking_policy` and
+          // `user_rollback` records stay consistent with their appenders.
+          if (r.kind !== "thinking_policy" && r.kind !== "user_rollback") {
+            store.hasConversation = true
+          }
       }
     }
     // `wx` ensures we never silently overwrite a dst that appeared
@@ -1443,6 +1453,15 @@ export class SessionStore {
   }
 
   /**
+   * Append a `user_rollback` record superseding trailing unsent or failed user
+   * content. Pure metadata: it does not mark the session as having real
+   * conversation.
+   */
+  appendUserRollback(reason: UserRollbackReason, now: Date = new Date()): void {
+    this.write(buildUserRollbackRecord(reason, now))
+  }
+
+  /**
    * Remove the on-disk artifacts for this session iff it never carried any
    * real conversation (user/assistant/tool_result/note/rewind). The
    * intended caller is the process-exit handler in the host entry point: an
@@ -1538,23 +1557,4 @@ export class SessionStore {
   private write(rec: SessionRecord): void {
     appendFileSync(this.path, `${JSON.stringify(rec)}\n`)
   }
-}
-
-// ---------------------------------------------------------------------------
-// Hashing helpers (used by index.ts to compute systemHash/toolsHash)
-// ---------------------------------------------------------------------------
-
-/**
- * Stable short hash for arbitrary input. Not cryptographic — just enough
- * to detect drift between session-save-time and resume-time. FNV-1a 32-bit
- * rendered as 8 hex chars; collisions are fine because we only use it to
- * say "warn the user that something changed".
- */
-export function shortHash(input: string): string {
-  let h = 0x811c9dc5
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
-  return (h >>> 0).toString(16).padStart(8, "0")
 }

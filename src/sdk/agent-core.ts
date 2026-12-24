@@ -97,6 +97,7 @@ import type {
   ToolAdvertisementFilter,
   ToolExecutor,
   ToolRegistry,
+  UserRollbackReason,
 } from "./ports.ts"
 import { createPreflightAsk, type PreflightAsk } from "./preflight-ask.ts"
 import { type RoundCheckpoint, TURN_START } from "./round-checkpoint.ts"
@@ -210,6 +211,8 @@ export class AgentCore {
   private readonly turnContentProviders: NonNullable<AgentCoreConfig["turnContentProviders"]>
   /** One-shot runtime marker for the next attachments-only continuation turn. */
   private pendingTurnMarker: "aborted" | "resumed" | null = null
+  /** One-shot durable rollback marker emitted right before the next persisted user turn. */
+  private pendingUserRollback: UserRollbackReason | null = null
   /** The run signal, the round request and the round, for a wrap-up (`wrap-up.ts`). */
   private wrapUp: WrapUpState = {}
   /** The idle beat of the active run (OP-14): a `status` beat after 30 s with no event. */
@@ -539,8 +542,23 @@ export class AgentCore {
     this.sinkGuard.call(() => sink.emit(event))
   }
 
+  /** Roll back trailing unsent user content in memory and arm a durable rollback marker. */
   rollbackPendingTurn(): boolean {
-    return this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
+    const changed = this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
+    if (changed) {
+      this.pendingUserRollback ??=
+        this.pendingTurnMarker === "aborted" ? "turn_aborted" : "turn_error"
+    }
+    return changed
+  }
+
+  /**
+   * Arm a one-shot `draft_replaced` rollback marker because resume extracted a
+   * pending draft from disk into the editor. Emitted only when the next user
+   * turn is actually submitted and persisted.
+   */
+  notePendingDraftExtracted(): void {
+    this.pendingUserRollback = "draft_replaced"
   }
 
   notePreviousTurnAborted(): void {
@@ -829,26 +847,16 @@ export class AgentCore {
     if (!resuming) {
       // Runtime markers follow orphan-repair results because tool_result
       // blocks must be immediately after their matching tool_use.
-      const orphanRepair = this.repairOrphanedToolUse()
       const turnMarker = this.pendingTurnMarker
       this.pendingTurnMarker = null
-      const session = this.sessionContext.take(this.sideband, this.messages)
-      await appendInitialUserTurn(
-        {
-          modeProvider: this.modeProvider,
-          promptContributors: this.promptContributors,
-          mediaResolver: this.mediaResolver,
-          model: this.model,
-          diagnostics: this.diagnostics,
-          text: this.syntheticText,
-          sideband: this.sideband,
-          turnContentProviders: this.turnContentProviders,
-          messages: this.messages,
-          persistence: this.sessionPersistence,
-          emit: (event) => this.emit(event),
-        },
-        { userText, orphanRepair, turnMarker, session, turnContext: additionalContext },
-      )
+      const rolled = await appendInitialUserTurn(this.roundUserContentDeps(), {
+        userText,
+        orphanRepair: this.repairOrphanedToolUse(),
+        turnMarker,
+        turnContext: additionalContext,
+        rollbackPendingUser: this.pendingUserRollback,
+      })
+      if (rolled) this.pendingUserRollback = null
     }
 
     // Built for the live target. A target change builds it again (see the attempt loop).

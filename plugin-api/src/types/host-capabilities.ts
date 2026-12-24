@@ -478,6 +478,7 @@ export type SessionStoreRecord =
       readonly ladderRetryDelayMs?: number
       readonly ladderRetryLimitReached?: boolean
     }
+  | { kind: "user_rollback"; ts: string; reason: "turn_error" | "turn_aborted" | "draft_replaced" }
   | {
       kind: "attach"
       ts: string

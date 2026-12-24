@@ -42,7 +42,14 @@ export function rollbackPendingTurn(messages: Message[]): boolean {
     const last = messages[messages.length - 1]
     const hasToolResult =
       Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")
-    if (hasToolResult) break
+    if (hasToolResult && Array.isArray(last.content)) {
+      const kept = last.content.filter((b) => b.type === "tool_result")
+      if (kept.length < last.content.length) {
+        last.content = kept
+        removed = true
+      }
+      break
+    }
     messages.pop()
     removed = true
   }

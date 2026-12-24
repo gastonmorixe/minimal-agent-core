@@ -27,7 +27,7 @@ describe("rollbackPendingTurn", () => {
     expect(messages[0].role).toBe("assistant")
   })
 
-  it("refuses to discard a user message carrying tool_result blocks", () => {
+  it("refuses to discard a user message carrying only tool_result blocks", () => {
     const messages: Message[] = [
       {
         role: "assistant",
@@ -40,6 +40,27 @@ describe("rollbackPendingTurn", () => {
     ]
     expect(rollbackPendingTurn(messages)).toBe(false)
     expect(messages.length).toBe(2)
+  })
+
+  it("strips trailing non-tool_result blocks from a user message carrying tool_result and text", () => {
+    const messages: Message[] = [
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "call-1", name: "Bash", input: { command: "ls" } }],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "call-1", content: "ok", is_error: false },
+          { type: "text", text: "pending follow-up" },
+        ],
+      },
+    ]
+    expect(rollbackPendingTurn(messages)).toBe(true)
+    expect(messages.length).toBe(2)
+    expect(messages[1].content).toEqual([
+      { type: "tool_result", tool_use_id: "call-1", content: "ok", is_error: false },
+    ])
   })
 
   it("returns false (and no-ops) when history ends on an assistant turn", () => {

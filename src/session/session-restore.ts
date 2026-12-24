@@ -474,6 +474,32 @@ function foldRecordsInternal(
         }
         break
       }
+      case "user_rollback": {
+        const tail = messages[messages.length - 1]
+        if (
+          tail?.role === "assistant" &&
+          Array.isArray(tail.content) &&
+          tail.content.some((b) => b.type === "tool_use")
+        ) {
+          messages.pop()
+        }
+        while (messages.length > 0) {
+          const last = messages[messages.length - 1]
+          if (last.role !== "user") break
+          if (checkpointMessages.has(last) || isCompactionCheckpointMessage(last, NO_SIDEBAND)) {
+            break
+          }
+          if (Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")) {
+            last.content = last.content.filter((b) => b.type === "tool_result")
+            break
+          }
+          messages.pop()
+        }
+        for (const [id, i] of userIdToIndex) {
+          if (i >= messages.length) userIdToIndex.delete(id)
+        }
+        break
+      }
     }
   }
   return { messages, compactBoundaries }
@@ -984,6 +1010,7 @@ export function lastTurnRoundCheckpoint(
   let latest: Extract<SessionRecord, { kind: "round_checkpoint" }> | null = null
   for (let i = lastUserAt + 1; i < records.length; i++) {
     const r = records[i]
+    if (r.kind === "user_rollback") return null
     if (r.kind === "round_checkpoint") latest = r
   }
   if (!latest || latest.round <= 0) return null

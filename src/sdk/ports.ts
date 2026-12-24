@@ -258,6 +258,9 @@ export { NOOP_TOOL_ENV } from "./tool-env.ts"
 // Session persistence
 // ---------------------------------------------------------------------------
 
+/** Why a trailing unsent or failed user turn was rolled back. */
+export type UserRollbackReason = "turn_error" | "turn_aborted" | "draft_replaced"
+
 /** Fallback ladder step of a session's thinking-history policy. */
 export type ThinkingLadderStep = "keep" | "strip" | "strip_all"
 
@@ -366,6 +369,11 @@ export interface SessionPersistence {
    * step so a resumed or forked session retains the latched policy.
    */
   appendThinkingPolicy?(policy: ThinkingPolicyState & { ts?: string }): void
+  /**
+   * Append a durable `user_rollback` marker (optional on older adapters).
+   * Pure metadata: supersedes trailing unsent or failed user content on fold.
+   */
+  appendUserRollback?(reason: UserRollbackReason): void
 }
 
 // ---------------------------------------------------------------------------
