@@ -166,7 +166,7 @@ function abortedToolResult(
   }
   return {
     kind: "tool_result",
-    content: text.resolve("tool_result.canceled", { site: "module" }),
+    content: text.resolve("tool_result.canceled", { site: "module" }) || "canceled",
     is_error: true,
   }
 }

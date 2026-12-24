@@ -49,6 +49,7 @@ import {
 import { CoreError } from "../errors/core-error.ts"
 import { LifecycleDeniedError } from "../errors/lifecycle.ts"
 import type { CanonicalRequest } from "../llm/canonical-request.ts"
+import { errorResultText } from "../llm/error-result-text.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 import { findModel, findModelForProvider, resolveProvider } from "../llm/model-registry.ts"
 import type { CompactResult, ProviderAdapter, ProviderAuth, RunContext } from "../llm/provider.ts"
@@ -1099,7 +1100,7 @@ function legacyMessageToMinimalCanonical(m: Message): CanonicalRequest["messages
         content.push({
           type: "tool_result",
           toolUseId: b.tool_use_id,
-          content: [{ type: "text", text }],
+          content: [{ type: "text", text: errorResultText(text, b.is_error) }],
           ...(b.is_error !== undefined ? { isError: b.is_error } : {}),
         })
         break

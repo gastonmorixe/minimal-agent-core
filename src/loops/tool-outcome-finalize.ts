@@ -11,14 +11,15 @@
  * annotation (D8 rules 1 and 2, T2). A span covers the annotation `text`
  * only, not its `join`. So `text.slice(start, end) === annotation.text`.
  *
- * Pure functions. No I/O, no clock, no config, no diagnostics. Media is not
- * read: D6 puts the media blocks after this text. The caller builds the
+ * Pure functions. No I/O, no clock, no config, no diagnostics. The join does
+ * not read media: D6 puts the media blocks after this text. The caller builds the
  * media branch. Before M7, finalize reads no codec (D6).
  *
  * @module loops/tool-outcome-finalize
  */
 
 import type { ToolAnnotation, ToolOutcome } from "../../plugin-api/src/types/tool-outcome.ts"
+import { EMPTY_ERROR_RESULT_TEXT } from "../llm/error-result-text.ts"
 
 /** Position of one annotation in the finalized text (SPEC D8 rule 2). */
 export interface ToolOutcomeSpan {
@@ -72,4 +73,15 @@ export function finalizeOutcome(outcome: JoinableOutcome): FinalizedOutcome {
     )
   }
   return { text: out, bodyEnd, spans }
+}
+
+/**
+ * Give a blank error outcome the fallback text. An outcome with text, with
+ * annotation text, or with media does not change.
+ */
+export function errorWhenEmpty<O extends JoinableOutcome & { media?: readonly unknown[] }>(
+  outcome: O,
+): O {
+  if (outcome.media?.length || joinOutcome(outcome).trim() !== "") return outcome
+  return { ...outcome, body: { text: EMPTY_ERROR_RESULT_TEXT }, annotations: [] }
 }

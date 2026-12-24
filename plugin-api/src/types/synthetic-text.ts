@@ -63,7 +63,7 @@
  * with no reason.
  * `tool_result.policy_hook_failed`: `hook`, `detail` (the error message),
  * `label?` (the failing listener label; absent when the emit itself threw).
- * `tool_result.canceled`: `site` (today `subprocess`), a plugin tool call
+ * `tool_result.canceled`: `site` (`subprocess` or `module`), a plugin tool call
  * aborted before or while it ran.
  * `tool_result.no_executor`: `name`, `site`: `dispatcher` (the `Mode`
  * tool reached the built-in dispatcher) or `session` (the session has no

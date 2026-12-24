@@ -201,6 +201,27 @@ describe("PluginLoader Layer 3 lifecycle (timeoutMs, abort race, dispose, recove
     await loader.dispose()
   })
 
+  it("gives text when the caller aborts a handler that does not settle", async () => {
+    writePackage(HOME, "hangabort", toolManifest("hangabort", "hang_abort_tool", "./h.ts"), {
+      "h.ts": "export default async function () { await new Promise(() => {}) }",
+    })
+    // No text provider here (bare core): the resolver gives "".
+    const loader = await PluginLoader.load({
+      userDir: HOME,
+      roots: { project: [join(ROOT, "nope-project")] },
+      coreToolNames: CORE_TOOLS,
+    })
+    const ctrl = new AbortController()
+    ctrl.abort()
+    const res = await loader.dispatch(
+      { type: "tool", name: "hang_abort_tool", input: {}, tool_use_id: "ha1" },
+      process.cwd(),
+      ctrl.signal,
+    )
+    expect(res).toEqual({ kind: "tool_result", content: "canceled", is_error: true })
+    await loader.dispose()
+  })
+
   it("bounds an uncooperative recover() by timeoutMs and caller AbortSignal", async () => {
     const manifest = toolManifest("hangrec", "hang_recover_tool", "./h.ts")
     const tool = manifest.headless.tools[0]

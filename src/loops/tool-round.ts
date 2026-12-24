@@ -96,7 +96,7 @@ import {
   rawOutputAnnotation,
   replaceBodyClearAnnotations,
 } from "./tool-outcome-annotations.ts"
-import { finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
+import { errorWhenEmpty, finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
 import { liftBuiltIn, liftClamped, liftText } from "./tool-outcome-lift.ts"
 import type { TextRenderer, ToolResultChainEntry } from "./tool-result-chain.ts"
 import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-glue.ts"
@@ -1272,6 +1272,8 @@ export async function executeToolRound(
     o = appendAnnotations(o, modeActiveAnnotation(stampFacts.text, stampFacts.id, stampFacts.since))
   }
   const stampStage = await chainPhase("stamp")
+  // An error result always has text: an empty one makes the session unusable.
+  if (isError === true) o = errorWhenEmpty(o)
   // The one place that makes the model text (SPEC D6).
   const content = finalizeOutcome(o).text
   const mediaBlocks = o.media

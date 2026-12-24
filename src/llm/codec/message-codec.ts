@@ -18,6 +18,7 @@ import type {
   ImageSource,
   ToolResultContentBlock,
 } from "../canonical-messages.ts"
+import { EMPTY_ERROR_RESULT_TEXT } from "../error-result-text.ts"
 import type {
   BlockCacheControl,
   ContentBlock,
@@ -313,10 +314,16 @@ function blockToCanonical(block: ContentBlock): CanonicalBlock {
         block.cache_control,
       )
     case "tool_result": {
+      const content = toolResultContentToCanonical(block.content)
+      // Each request passes here, also one from an old saved record.
+      const blank = content.every((c) => c.type === "text" && c.text.trim() === "")
       const out: CanonicalBlock = {
         type: "tool_result",
         toolUseId: block.tool_use_id,
-        content: toolResultContentToCanonical(block.content),
+        content:
+          block.is_error === true && blank
+            ? [{ type: "text", text: EMPTY_ERROR_RESULT_TEXT }]
+            : content,
       }
       if (block.is_error !== undefined) out.isError = block.is_error
       if (block.sideband) out.sideband = { kind: block.sideband.kind }

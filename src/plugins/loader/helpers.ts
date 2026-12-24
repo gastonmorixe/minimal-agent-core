@@ -407,7 +407,7 @@ export async function invokeSubprocess(
     isTool
       ? {
           kind: "tool_result",
-          content: text?.resolve("tool_result.canceled", { site: "subprocess" }) ?? "",
+          content: text?.resolve("tool_result.canceled", { site: "subprocess" }) || "canceled",
           is_error: true,
         }
       : // Inline handlers render their output; an aborted one renders nothing.
