@@ -60,6 +60,109 @@ describe("anthropic request media: image sources", () => {
       { type: "image", source: { type: "file", file_id: "file_01B" } },
     ])
   })
+
+  it("hoists an image out of an error tool_result and keeps its text", () => {
+    const out = encode({
+      type: "tool_result",
+      toolUseId: "t1",
+      isError: true,
+      content: [
+        { type: "text", text: "batch failed" },
+        { type: "image", source: { kind: "file_id", fileId: "file_01D" } },
+      ],
+    }) as unknown as Array<Record<string, unknown>>
+    expect(out).toHaveLength(2)
+    expect(out[0]?.is_error).toBe(true)
+    expect(typeof out[0]?.content).toBe("string")
+    expect(String(out[0]?.content)).toContain("batch failed")
+    expect(String(out[0]?.content)).toContain("attached after the tool results")
+    expect(out[1]).toEqual({
+      type: "image",
+      source: { type: "file", file_id: "file_01D" },
+    })
+  })
+
+  it("encodes an error tool_result with only an image as a text marker plus the image", () => {
+    const out = encode({
+      type: "tool_result",
+      toolUseId: "t1",
+      isError: true,
+      content: [{ type: "image", source: { kind: "file_id", fileId: "file_01E" } }],
+    }) as unknown as Array<Record<string, unknown>>
+    expect(out).toHaveLength(2)
+    expect(out[0]?.is_error).toBe(true)
+    expect(typeof out[0]?.content).toBe("string")
+    expect(String(out[0]?.content).length).toBeGreaterThan(0)
+    expect(String(out[0]?.content)).toContain("attached after the tool results")
+    expect(out[1]).toEqual({
+      type: "image",
+      source: { type: "file", file_id: "file_01E" },
+    })
+  })
+
+  it("puts hoisted media after every tool_result of the same message", () => {
+    const req: CanonicalRequest = {
+      modelId: "claude-test",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              toolUseId: "t1",
+              isError: true,
+              content: [
+                { type: "text", text: "first failed" },
+                { type: "image", source: { kind: "url", url: "https://x/a.png" } },
+              ],
+            },
+            {
+              type: "tool_result",
+              toolUseId: "t2",
+              content: [{ type: "text", text: "second ok" }],
+            },
+          ],
+        },
+      ],
+    }
+    const out = buildAnthropicRequestBody(req, model).messages[0]?.content as unknown as Array<
+      Record<string, unknown>
+    >
+    expect(out).toHaveLength(3)
+    expect(out[0]?.type).toBe("tool_result")
+    expect(out[0]?.tool_use_id).toBe("t1")
+    expect(out[1]).toEqual({
+      type: "tool_result",
+      tool_use_id: "t2",
+      content: "second ok",
+    })
+    expect(out[2]).toEqual({
+      type: "image",
+      source: { type: "url", url: "https://x/a.png" },
+    })
+  })
+
+  it("keeps the cache hint on a hoisted image", () => {
+    const out = encode({
+      type: "tool_result",
+      toolUseId: "t1",
+      isError: true,
+      content: [
+        { type: "text", text: "batch failed" },
+        {
+          type: "image",
+          source: { kind: "url", url: "https://x/b.png" },
+          cache: { kind: "ephemeral" },
+        },
+      ],
+    }) as unknown as Array<Record<string, unknown>>
+    expect(out).toHaveLength(2)
+    expect(out[1]).toEqual({
+      type: "image",
+      source: { type: "url", url: "https://x/b.png" },
+      cache_control: { type: "ephemeral" },
+    })
+  })
 })
 
 describe("anthropic request media: document blocks", () => {

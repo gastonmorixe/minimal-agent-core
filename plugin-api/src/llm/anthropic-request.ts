@@ -287,11 +287,13 @@ function toAnthropicMessage(msg: CanonicalMessage, modelId: string): AnthropicMe
     return { role: "system", content: text }
   }
 
-  // assistant / user messages with array content
+  // assistant / user messages with array content. Media inside an error
+  // tool_result is hoisted after every block of the message.
+  const hoisted: AnthropicContentBlock[] = []
   const blocks = msg.content
-    .map((b) => toAnthropicContentBlock(b, modelId))
+    .map((b) => toAnthropicContentBlock(b, modelId, hoisted))
     .filter(Boolean) as AnthropicContentBlock[]
-  return { role: msg.role === "tool" ? "user" : msg.role, content: blocks }
+  return { role: msg.role === "tool" ? "user" : msg.role, content: [...blocks, ...hoisted] }
 }
 
 function stringifySystemContent(content: CanonicalBlock[]): string {
@@ -315,6 +317,7 @@ function stringifySystemContent(content: CanonicalBlock[]): string {
 function toAnthropicContentBlock(
   block: CanonicalBlock,
   modelId: string,
+  hoisted?: AnthropicContentBlock[],
 ): AnthropicContentBlock | null {
   switch (block.type) {
     case "text": {
@@ -347,17 +350,44 @@ function toAnthropicContentBlock(
       return out
     }
     case "tool_result": {
-      const innerBlocks = block.content
+      const hoistStart = hoisted?.length ?? 0
+      let innerBlocks = block.content
         .map((b) => toAnthropicContentBlock(b, modelId))
         .filter(Boolean) as AnthropicContentBlock[]
+      if (block.isError) {
+        // An error tool result takes text only. Media is hoisted after every
+        // block of the message. Any other block type becomes a text placeholder.
+        innerBlocks = innerBlocks.map((b) => {
+          if (b.type === "text") return b
+          if (b.type === "image" || b.type === "document") {
+            hoisted?.push(b)
+            const n = hoisted?.length ?? 0
+            return {
+              type: "text",
+              text: `${b.type} ${n} is attached after the tool results`,
+            } as AnthropicContentBlock
+          }
+          const placeholder: AnthropicContentBlock = {
+            type: "text",
+            text: `${b.type} omitted: an error tool result takes text only`,
+          }
+          if (b.cache_control) placeholder.cache_control = b.cache_control
+          return placeholder
+        })
+      }
+      const allText = innerBlocks.every((b) => b.type === "text")
+      const hoistedHere = (hoisted?.length ?? 0) > hoistStart
+      const asString =
+        innerBlocks.length === 1 && innerBlocks[0]?.type === "text"
+          ? innerBlocks[0].text
+          : allText && hoistedHere
+            ? innerBlocks.map((b) => (b as { text: string }).text).join("\n")
+            : undefined
       const out: AnthropicContentBlock = {
         type: "tool_result",
         tool_use_id: block.toolUseId,
         is_error: block.isError,
-        content:
-          innerBlocks.length === 1 && innerBlocks[0]?.type === "text"
-            ? innerBlocks[0].text
-            : innerBlocks,
+        content: asString ?? innerBlocks,
       }
       if (block.cache) out.cache_control = toAnthropicCacheControl(block.cache)
       return out
