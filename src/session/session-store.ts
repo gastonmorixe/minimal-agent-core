@@ -58,7 +58,7 @@ import {
 import { buildThinkingPolicyRecord, type ThinkingPolicyRecord } from "./thinking-policy-record.ts"
 import {
   buildUserRollbackRecord,
-  type UserRollbackReason,
+  type UserRollback,
   type UserRollbackRecord,
 } from "./user-rollback-record.ts"
 
@@ -1457,8 +1457,8 @@ export class SessionStore {
    * content. Pure metadata: it does not mark the session as having real
    * conversation.
    */
-  appendUserRollback(reason: UserRollbackReason, now: Date = new Date()): void {
-    this.write(buildUserRollbackRecord(reason, now))
+  appendUserRollback(rollback: UserRollback, now: Date = new Date()): void {
+    this.write(buildUserRollbackRecord(rollback, now))
   }
 
   /**

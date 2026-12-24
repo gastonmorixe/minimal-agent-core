@@ -11,9 +11,11 @@ import { describe, expect, it } from "bun:test"
 
 import type { AuthResult } from "../auth/auth.ts"
 import type { ContentBlock, Message, SendOptions, StreamedResponse } from "../client/types.ts"
+import { ToolArgsRunawayError } from "../llm/codec/tool-arg-guard.ts"
 import { createRuntime } from "../runtime/runtime.ts"
 import { SessionStorePersistence } from "../runtime/session-persistence-store.ts"
 import { AgentCore, type TurnResult } from "../sdk/agent-core.ts"
+import { WRAP_UP_REASON } from "../sdk/wrap-up.ts"
 import { buildTestCore } from "../test-utils/test-core.ts"
 
 import {
@@ -21,6 +23,7 @@ import {
   lastTurnRoundCheckpoint,
   loadSession,
   loadSessionFromText,
+  repairMessages,
 } from "./session-restore.ts"
 import { type SessionRecord, SessionStore } from "./session-store.ts"
 
@@ -282,6 +285,75 @@ describe("user_rollback and draft supersede", () => {
     expect(loadSession(sid, dir).pendingDraft).toBe("queued\n\nplay")
   })
 
+  for (const queued of [null, "queued"]) {
+    it(`4c. a runaway note goes away with its failed prompt (queued text: ${queued})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ma-ur-4c-"))
+      const sid = "ur-case-4c"
+      const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+      if (queued !== null) {
+        store.appendUser([{ type: "text", text: "go" }])
+        store.appendAssistant([{ type: "tool_use", id: "u1", name: "X", input: {} }], "tool_use")
+        store.appendToolResult({ type: "tool_result", tool_use_id: "u1", content: "ok" })
+        store.appendUser([{ type: "text", text: queued }])
+      }
+      const before = loadSession(sid, dir).records
+      let sends = 0
+      const agent = await buildTestCore({
+        auth: AUTH,
+        store,
+        initialMessages: repairMessages(foldRecordsForModel(before)),
+        syntheticTextProviders: [{ kinds: ["runtime.tool_args_runaway"], text: () => "NOTE" }],
+        retry: { clock: { now: () => 0, sleep: async () => {} }, random: () => 0 },
+        sendFn: async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+          sends++
+          if (sends > 1) throw make400Error()
+          throw new ToolArgsRunawayError({
+            tool: "Task",
+            field: "id",
+            bytes: 4096,
+            codePoints: ["U+200B"],
+            rule: "repeat",
+          })
+        },
+      })
+      // The failed turn writes two user records: the prompt and the note.
+      await drainRun(agent.run("failed"))
+      const written = loadSession(sid, dir).records.slice(before.length)
+      expect(written.filter((r) => r.kind === "user")).toHaveLength(2)
+
+      agent.rollbackPendingTurn()
+      await drainRun(agent.run("retry"))
+      const want = queued === null ? ["retry"] : [queued, "retry"]
+      expect(textBlocksOf(agent.history().at(-1))).toEqual(want)
+      expect(loadSession(sid, dir).pendingDraft).toBe(want.join("\n\n"))
+    })
+  }
+
+  it("4d. a wrap-up note goes away with its failed prompt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4d-"))
+    const sid = "ur-case-4d"
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    const stop = new AbortController()
+    let sends = 0
+    const agent = await buildTestCore({
+      auth: AUTH,
+      store,
+      sendFn: async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+        sends++
+        if (sends === 1) stop.abort({ ...WRAP_UP_REASON, text: "wrap up now" })
+        throw make400Error()
+      },
+    })
+    await drainRun(agent.run("failed", { signal: stop.signal })).catch(() => null)
+    const users = loadSession(sid, dir).records.filter((r) => r.kind === "user")
+    expect(users).toHaveLength(2)
+
+    agent.rollbackPendingTurn()
+    await drainRun(agent.run("retry"))
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["retry"])
+    expect(loadSession(sid, dir).pendingDraft).toBe("retry")
+  })
+
   it("5. mid-tool crash (user go, orphan assistant tool_use) + user_rollback + user new + assistant ok", () => {
     const records: SessionRecord[] = [
       { kind: "user", ts: TS, content: [{ type: "text", text: "go" }], id: "u1" },
@@ -335,7 +407,7 @@ describe("user_rollback and draft supersede", () => {
         meta: { kind: "local", retained: 0, at: TS },
       },
       { kind: "user", ts: TS, content: [{ type: "text", text: "hi" }], id: "u1" },
-      { kind: "user_rollback", ts: TS, reason: "turn_error" },
+      { kind: "user_rollback", ts: TS, reason: "turn_error", ids: ["u1"] },
     ]
 
     const folded = foldRecordsForModel(records)
@@ -365,7 +437,7 @@ describe("user_rollback and draft supersede", () => {
           messagesAfter: 1,
           replacementMessages: [{ role, content: tail }],
         },
-        { kind: "user_rollback", ts: TS, reason: "turn_error" },
+        { kind: "user_rollback", ts: TS, reason: "turn_error", ids: ["u0"] },
         { kind: "user", ts: TS, content: [{ type: "text", text: "new" }], id: "u1" },
       ]
       return foldRecordsForModel(records)
@@ -391,7 +463,7 @@ describe("user_rollback and draft supersede", () => {
   it("SessionStore.appendUserRollback and fork preserve user_rollback without marking conversation", () => {
     const dir = mkdtempSync(join(tmpdir(), "ma-ur-fork-"))
     const src = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "ur-src", dir })
-    src.appendUserRollback("turn_error")
+    src.appendUserRollback({ reason: "turn_error" })
 
     const forked = SessionStore.fork({ ...BASE_OPEN_OPTS, srcSid: "ur-src", dstSid: "ur-dst", dir })
     const loaded = loadSession("ur-dst", dir)

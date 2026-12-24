@@ -66,6 +66,7 @@ import type { LifecyclePort } from "./lifecycle.ts"
 import type { AttemptSend, RoundRequest } from "./send-attempt.ts"
 import type { TurnOutcome } from "./stop-policy.ts"
 import { persistSyntheticToolResult, runToolCalls, type ToolCallHost } from "./tool-calls.ts"
+import type { TurnInput } from "./turn-input.ts"
 
 export {
   isWrapUpAbort,
@@ -178,6 +179,8 @@ export interface WrapUpHost {
   readonly sideband?: Pick<SidebandApi, "render">
   readonly diagnostics: Diagnostics
   readonly lifecycle: LifecyclePort
+  /** The input of the turn. The note is part of it, so a rollback removes it. */
+  readonly turnInput?: TurnInput
   /**
    * Wall clock in epoch ms (for {@link WrapUpReason.deadlineAt}). Default:
    * the clock of `tools` (the core retry clock, default `Date.now`).
@@ -215,7 +218,8 @@ function appendNote(host: WrapUpHost, wrap: WrapUpReason): void {
   if (last?.role === "user" && Array.isArray(last.content))
     last.content = [...last.content, ...note]
   else messages.push({ role: "user", content: note })
-  persistence?.appendUser(note)
+  const id = persistence?.appendUser(note)
+  host.turnInput?.add(note, id)
 }
 
 /**

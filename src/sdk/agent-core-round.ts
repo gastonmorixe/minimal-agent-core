@@ -30,7 +30,6 @@ import type {
   SessionPersistence,
   ToolAdvertisementFilter,
   ToolRegistry,
-  UserRollbackReason,
 } from "./ports.ts"
 import type { RoundRequest } from "./send-attempt.ts"
 import {
@@ -38,6 +37,7 @@ import {
   type SessionContextQueue,
   type SessionContextSideband,
 } from "./session-context.ts"
+import type { TurnInput } from "./turn-input.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
 type RoundTools = NonNullable<RoundRequest["tools"]>
@@ -90,7 +90,7 @@ export type InitialUserTurnDeps = RoundUserContentDeps
  * Build the first user message of a new turn, append it to history, persist
  * it, and emit `user_message`. Runtime markers follow orphan-repair results
  * because tool_result blocks must be immediately after their matching
- * tool_use. Returns the added blocks, and whether a `user_rollback` was written.
+ * tool_use.
  */
 export async function appendInitialUserTurn(
   deps: InitialUserTurnDeps,
@@ -99,9 +99,9 @@ export async function appendInitialUserTurn(
     orphanRepair: ToolResultBlock[]
     turnMarker: "aborted" | "resumed" | null
     turnContext: readonly HookContextEntry[] | undefined
-    rollbackPendingUser?: UserRollbackReason | null
+    turnInput: TurnInput
   },
-): Promise<{ added: ContentBlock[]; rolledBack: boolean }> {
+): Promise<void> {
   const { userText, orphanRepair, turnMarker } = opts
   const session = deps.sessionContext.take(deps.sideband, deps.messages)
   const initialUserContent = await buildInitialUserContent(
@@ -128,19 +128,9 @@ export async function appendInitialUserTurn(
     orphanRepair.length > 0
       ? initialUserContent.filter((b) => b.type !== "tool_result")
       : initialUserContent
-  let rolledBack = false
-  if (deps.sessionPersistence) {
-    if (userRecordContent.length > 0) {
-      if (opts.rollbackPendingUser && deps.sessionPersistence.appendUserRollback) {
-        deps.sessionPersistence.appendUserRollback(opts.rollbackPendingUser)
-        rolledBack = true
-      }
-      deps.sessionPersistence.appendUser(userRecordContent)
-    }
-    commitContributors(deps.promptContributors)
-  }
+  opts.turnInput.start(initialUserContent, userRecordContent, deps.sessionPersistence)
+  if (deps.sessionPersistence) commitContributors(deps.promptContributors)
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
-  return { added: initialUserContent, rolledBack }
 }
 
 /** What {@link buildRoundUserContent} needs from the core. */

@@ -479,9 +479,10 @@ function foldRecordsInternal(
         break
       }
       case "user_rollback": {
-        // A resume took all trailing text into the draft. A failed turn wrote
-        // one `user` record, so only that record goes.
+        // A draft took all trailing user text. A failed turn names its records.
+        // A compact clears the ids, so nothing below it goes.
         const all = rec.reason === "draft_replaced"
+        const own = new Set(rec.ids?.map((id) => userIdToIndex.get(id)))
         const tail = messages[messages.length - 1]
         if (
           all &&
@@ -494,13 +495,12 @@ function foldRecordsInternal(
         }
         while (messages.length > compactFloor) {
           const last = messages[messages.length - 1]
-          if (last.role !== "user") break
+          if (last.role !== "user" || !(all || own.has(messages.length - 1))) break
           if (Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")) {
-            if (all) last.content = last.content.filter((b) => b.type === "tool_result")
+            last.content = last.content.filter((b) => b.type === "tool_result")
             break
           }
           messages.pop()
-          if (!all) break
         }
         for (const [id, i] of userIdToIndex) {
           if (i >= messages.length) userIdToIndex.delete(id)

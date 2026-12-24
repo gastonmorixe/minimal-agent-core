@@ -5,9 +5,9 @@
  * @module session/user-rollback-record
  */
 
-import type { UserRollbackReason } from "../sdk/ports.ts"
+import type { UserRollback, UserRollbackReason } from "../sdk/ports.ts"
 
-export type { UserRollbackReason }
+export type { UserRollback, UserRollbackReason }
 
 /**
  * Durable rollback marker for trailing unsent or failed user content.
@@ -17,12 +17,15 @@ export interface UserRollbackRecord {
   kind: "user_rollback"
   ts: string
   reason: UserRollbackReason
+  /** See {@link UserRollback.ids}. */
+  ids?: string[]
 }
 
 /** Build a {@link UserRollbackRecord} for append-only JSONL persistence. */
 export function buildUserRollbackRecord(
-  reason: UserRollbackReason,
+  rollback: UserRollback,
   now: Date = new Date(),
 ): UserRollbackRecord {
-  return { kind: "user_rollback", ts: now.toISOString(), reason }
+  const { reason, ids } = rollback
+  return { kind: "user_rollback", ts: now.toISOString(), reason, ...(ids ? { ids } : {}) }
 }

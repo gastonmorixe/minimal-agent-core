@@ -24,6 +24,7 @@ import type { LifecyclePort } from "./lifecycle.ts"
 import type { SessionPersistence } from "./ports.ts"
 import { decideNext, type StopDecision, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { persistSyntheticToolResult } from "./tool-calls.ts"
+import type { TurnInput } from "./turn-input.ts"
 
 /** The reason and the error code of a repeat-breaker stop (row 12). */
 export const REPEATED_TOOL_ERROR = "repeated_tool_error"
@@ -80,7 +81,7 @@ function appendRunawayNote(host: HistoryHost, note: ContentBlock): void {
   } else {
     messages.push({ role: "user", content: [note] })
   }
-  host.sessionPersistence?.appendUser([note])
+  host.turnInput.add([note], host.sessionPersistence?.appendUser([note]))
 }
 
 /** The history side of the core that the run start and the runaway note use. */
@@ -91,6 +92,8 @@ export interface HistoryHost {
   readonly messages: Message[]
   /** The session. Each new block is also a record of it. */
   readonly sessionPersistence: SessionPersistence | null
+  /** The input of the turn. A note is part of it, so a rollback removes it. */
+  readonly turnInput: TurnInput
 }
 
 /**

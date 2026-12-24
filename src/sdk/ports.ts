@@ -261,6 +261,16 @@ export { NOOP_TOOL_ENV } from "./tool-env.ts"
 /** Why a trailing unsent or failed user turn was rolled back. */
 export type UserRollbackReason = "turn_error" | "turn_aborted" | "draft_replaced"
 
+/** What a `user_rollback` record removes when the session file is restored. */
+export interface UserRollback {
+  reason: UserRollbackReason
+  /**
+   * The ids of the `user` records that the failed turn wrote. Omitted for
+   * `draft_replaced`: the draft took all trailing user text.
+   */
+  ids?: string[]
+}
+
 /** Fallback ladder step of a session's thinking-history policy. */
 export type ThinkingLadderStep = "keep" | "strip" | "strip_all"
 
@@ -373,7 +383,7 @@ export interface SessionPersistence {
    * Append a durable `user_rollback` marker (optional on older adapters).
    * Pure metadata: supersedes trailing unsent or failed user content on fold.
    */
-  appendUserRollback?(reason: UserRollbackReason): void
+  appendUserRollback?(rollback: UserRollback): void
 }
 
 // ---------------------------------------------------------------------------

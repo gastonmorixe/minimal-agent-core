@@ -15,10 +15,7 @@
  */
 
 import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
-import {
-  repairOrphanedToolUse as repairOrphanedToolUseImpl,
-  rollbackPendingTurn as rollbackPendingTurnImpl,
-} from "../agent/history-repair.ts"
+import { repairOrphanedToolUse as repairOrphanedToolUseImpl } from "../agent/history-repair.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
@@ -97,7 +94,6 @@ import type {
   ToolAdvertisementFilter,
   ToolExecutor,
   ToolRegistry,
-  UserRollbackReason,
 } from "./ports.ts"
 import { createPreflightAsk, type PreflightAsk } from "./preflight-ask.ts"
 import { type RoundCheckpoint, TURN_START } from "./round-checkpoint.ts"
@@ -127,6 +123,7 @@ import {
 import { cancelLadderAutoRetry, LADDER_RETRY_CAUSE, ladderRetryOrPause } from "./thinking-retry.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
+import { TurnInput } from "./turn-input.ts"
 import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
 import { resolveMaxStopHookHalts, STOP_END, TurnStopGate } from "./turn-stop-hook.ts"
 import type { WrapUpState } from "./wrap-up.ts"
@@ -211,10 +208,8 @@ export class AgentCore {
   private readonly turnContentProviders: NonNullable<AgentCoreConfig["turnContentProviders"]>
   /** One-shot runtime marker for the next attachments-only continuation turn. */
   private pendingTurnMarker: "aborted" | "resumed" | null = null
-  /** One-shot durable rollback marker emitted right before the next persisted user turn. */
-  private pendingUserRollback: UserRollbackReason | null = null
-  /** The blocks that the last new turn added, so a rollback removes only them. */
-  private turnBlocks: ContentBlock[] = []
+  /** What the last new turn added, so a rollback removes only that. */
+  readonly turnInput = new TurnInput()
   /** The run signal, the round request and the round, for a wrap-up (`wrap-up.ts`). */
   private wrapUp: WrapUpState = {}
   /** The idle beat of the active run (OP-14): a `status` beat after 30 s with no event. */
@@ -544,22 +539,15 @@ export class AgentCore {
     this.sinkGuard.call(() => sink.emit(event))
   }
 
-  /** Roll back trailing unsent user content in memory and arm a durable rollback marker. */
+  /** Remove a failed turn from history. The session file follows at the next prompt. */
   rollbackPendingTurn(): boolean {
-    const undone = rollbackPendingTurnImpl(this.messages, this.turnBlocks)
-    const changed = this.liveSnapshot.clearIfChanged(undone)
-    const reason = this.pendingTurnMarker === "aborted" ? "turn_aborted" : "turn_error"
-    if (changed) this.pendingUserRollback ??= reason
-    return changed
+    const aborted = this.pendingTurnMarker === "aborted"
+    return this.liveSnapshot.clearIfChanged(this.turnInput.undo(this.messages, aborted))
   }
 
-  /**
-   * Arm a one-shot `draft_replaced` rollback marker because resume extracted a
-   * pending draft from disk into the editor. Emitted only when the next user
-   * turn is actually submitted and persisted.
-   */
+  /** A resume put the unsent text of the session file into the editor. The next prompt replaces it. */
   notePendingDraftExtracted(): void {
-    this.pendingUserRollback = "draft_replaced"
+    this.turnInput.draftTaken()
   }
 
   notePreviousTurnAborted(): void {
@@ -607,7 +595,7 @@ export class AgentCore {
     insertSessionTake(content, this.sessionContext.take(this.sideband, this.messages))
     if (content.length === 0) return
     this.messages.push({ role: "user", content })
-    this.sessionPersistence?.appendUser(content)
+    this.turnInput.add(content, this.sessionPersistence?.appendUser(content))
   }
 
   /** What the tool-call step (S19) needs from this core. */
@@ -755,7 +743,7 @@ export class AgentCore {
       // A wrap-up request (not a user abort): one final short turn.
       const { req } = this.wrapUp
       if (isWrapUpAbort(opts?.signal) && req) {
-        const { syntheticText: text, diagnostics, lifecycle, sideband } = this
+        const { syntheticText: text, diagnostics, lifecycle, sideband, turnInput } = this
         const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) =>
           this.emit(e),
         )
@@ -764,7 +752,8 @@ export class AgentCore {
         // The retry clock also sleeps a short Retry-After of the final request.
         const clock = this.retryPolicy.clock ?? SYSTEM_CLOCK
         const sleep = (ms: number, s?: AbortSignal): Promise<void> => clock.sleep(ms, s)
-        const host = { record, tools, send, text, sideband, diagnostics, lifecycle, sleep }
+        const own = { text, sideband, diagnostics, lifecycle, turnInput }
+        const host = { record, tools, send, sleep, ...own }
         // It always emits `run_finished` truncated, also when it throws.
         return yield* runWrapUpTurn(host, { ...this.wrapUp, req }, err)
       }
@@ -850,15 +839,13 @@ export class AgentCore {
       // blocks must be immediately after their matching tool_use.
       const turnMarker = this.pendingTurnMarker
       this.pendingTurnMarker = null
-      const turn = await appendInitialUserTurn(this.roundUserContentDeps(), {
+      await appendInitialUserTurn(this.roundUserContentDeps(), {
         userText,
         orphanRepair: this.repairOrphanedToolUse(),
         turnMarker,
         turnContext: additionalContext,
-        rollbackPendingUser: this.pendingUserRollback,
+        turnInput: this.turnInput,
       })
-      this.turnBlocks = turn.added
-      if (turn.rolledBack) this.pendingUserRollback = null
     }
 
     // Built for the live target. A target change builds it again (see the attempt loop).

@@ -691,6 +691,10 @@ describe("SDK port boundaries scanner", () => {
     // `RecoveryHost`/`RetryStatus` (./run-recovery) and `TargetChange`
     // (./target-change) to reuse the normal retry wait. No forbidden boundary
     // is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(178)
+    // +5 (user_rollback): sdk/turn-input.ts type-imports `ContentBlock`/`Message`
+    // and `SessionPersistence`/`UserRollback` (./ports). agent-core-round.ts,
+    // agent-core-runaway.ts and wrap-up.ts type-import `TurnInput`. No
+    // forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(183)
   })
 })
