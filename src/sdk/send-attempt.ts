@@ -93,6 +93,8 @@ export interface SendAttemptDeps {
   cacheSend?: CacheSendState
   /** Called immediately after a fallback latch so the host persists before retry or abort. */
   onPolicyChange?: () => MaybePromise<void>
+  /** True when the live target changed after this send step began. Absent: never. */
+  targetChanged?: () => boolean
   /** Current epoch ms (the retry clock); defaults to `Date.now`. */
   now?: () => number
   auth: AuthResult
@@ -137,8 +139,9 @@ const MAX_THINKING_LADDER_ATTEMPTS = 3
  * When `"keep"` mode is active on a cleared model, a pre-output thinking
  * rejection steps down the bounded ladder (`keep`, `strip`, `strip_all`) on
  * the same turn (at most 2 resends) without altering the request's `thinking`
- * config. In `"strip"` mode, the ladder never runs. An abort ends the ladder:
- * nothing more is sent, and no retry is scheduled.
+ * config. In `"strip"` mode, the ladder never runs. An abort or a target
+ * change ends the ladder: nothing more is sent to this target, and no retry is
+ * scheduled. After a target change the caller sends to the new target.
  *
  * A `finally` saves the policy on every exit (response, error, throw or
  * abort); the send step is the only writer of `thinking_policy`.
@@ -202,16 +205,23 @@ async function* sendAttemptLoop(
     }
     // The user stopped the turn: no other send, no ladder step, no schedule.
     if (signal?.aborted) return res
+    const state = deps.cacheSend
+    // The error is for the old target: no other send to it, no ladder step, no
+    // schedule. The new target does not start at the last step of the old one.
+    if (deps.targetChanged?.()) {
+      const spent = !res.yielded && canLadder && policy === "strip_all"
+      if (state && spent && isThinkingHistoryRejection(res.err)) clearLadderAutoRetry(state)
+      return res
+    }
     if (!res.yielded && canLadder) {
       const next = advanceThinkingLadder(deps.cacheSend, res.err, deps.diagnostics, deps.model)
       if (next !== undefined) {
         await deps.onPolicyChange?.()
-        if (signal?.aborted) return res
+        if (signal?.aborted || deps.targetChanged?.()) return res
         policy = next
         continue
       }
     }
-    const state = deps.cacheSend
     if (
       !res.yielded &&
       state !== undefined &&

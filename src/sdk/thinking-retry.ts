@@ -183,7 +183,8 @@ export async function ladderRetryOrPause(
   }
   const status: RetryStatus = {
     phase: "retrying",
-    attempt: state.ladderRetryCount ?? 0,
+    // The attempt that starts after the wait: 2 for the first retry (`RetryWait`).
+    attempt: (state.ladderRetryCount ?? 0) + 1,
     nextDelayMs: state.ladderRetryDelayMs ?? 0,
     cause: LADDER_RETRY_CAUSE,
   }

@@ -41,6 +41,7 @@ import { type SendAttemptDeps, sendAttemptInto } from "./send-attempt.ts"
 import { TargetChange } from "./target-change.ts"
 import {
   cancelLadderAutoRetry,
+  LADDER_RETRY_DELAYS_MS,
   LADDER_RETRY_LIMIT,
   ladderPauseError,
   ladderRetryOrPause,
@@ -318,7 +319,7 @@ describe("wait time", () => {
     core.schedule()
     await core.retryOrPause(thinkingError())
     expect(core.statuses).toEqual([
-      { phase: "retrying", attempt: 1, nextDelayMs: 30_000, cause: "thinking_ladder_retry" },
+      { phase: "retrying", attempt: 2, nextDelayMs: 30_000, cause: "thinking_ladder_retry" },
     ])
 
     core.schedule()
@@ -383,6 +384,7 @@ function agentCore(sendFn: TransportFn, setup: AgentCoreSetup = {}) {
   const times: number[] = []
   const saved: ThinkingPolicyState[] = []
   const warnings: LogEvent[] = []
+  const notices: LogEvent[] = []
   const sent: SendOptions[] = []
   /** Clock time of each request. */
   const sentAt: number[] = []
@@ -416,6 +418,7 @@ function agentCore(sendFn: TransportFn, setup: AgentCoreSetup = {}) {
     diagnostics: createDiagnostics({
       emit: (e) => {
         if (e.severity === Severity.Warning) warnings.push(e)
+        if (e.severity === Severity.Notice) notices.push(e)
       },
     }),
     sendFn: (opts) => {
@@ -436,7 +439,7 @@ function agentCore(sendFn: TransportFn, setup: AgentCoreSetup = {}) {
     events.flatMap((e) =>
       e.type === "status" && e.phase === "retrying" && !e.heartbeat ? [e.nextDelayMs] : [],
     )
-  return { core, clock, events, times, saved, warnings, sent, sentAt, retrying, waits }
+  return { core, clock, events, times, saved, warnings, notices, sent, sentAt, retrying, waits }
 }
 
 /** The labels of the thinking blocks in one request. */
@@ -485,7 +488,7 @@ const DONE: StreamedResponse = {
 describe("AgentCore attempt loop", () => {
   it("waits one time after an exhausted ladder, sends again, and completes the turn", async () => {
     let sends = 0
-    const { core, clock, events, retrying } = agentCore(async function* () {
+    const { core, clock, events, warnings, notices, retrying } = agentCore(async function* () {
       sends++
       if (sends <= 3) throw apiError(400, BAD_SIGNATURE_400_BODY)
       yield "done"
@@ -501,10 +504,17 @@ describe("AgentCore attempt loop", () => {
       {
         type: "status",
         phase: "retrying",
-        attempt: 1,
+        attempt: 2,
         nextDelayMs: 30_000,
         cause: "thinking_ladder_retry",
       },
+    ])
+    // The wait starts attempt 2, and the recovery notice names the ladder retry.
+    const wait = warnings.find((w) => w.source === "api.retry")
+    expect(wait?.structuredData).toMatchObject({ attempt: 2, "delay-ms": 30_000 })
+    const recovered = notices.filter((n) => n.source === "api.retry-success")
+    expect(recovered.map((n) => n.structuredData)).toMatchObject([
+      { retries: 1, "last-error": "thinking_ladder_retry" },
     ])
     expect(result.outcome).toBe("completed")
     expect(result.text).toBe("done")
@@ -558,7 +568,7 @@ describe("AgentCore ladder wait: liveness", () => {
     expect(beats[0]).toEqual({
       type: "status",
       phase: "retrying",
-      attempt: 4,
+      attempt: 5,
       nextDelayMs: 1_770_000,
       cause: "thinking_ladder_retry",
       heartbeat: true,
@@ -629,23 +639,57 @@ describe("AgentCore ladder wait: target change", () => {
     })
   }
 
-  it("gives the attempt back when the target changed during the last rejected send", async () => {
-    let sends = 0
-    const h = agentCore(async function* () {
-      sends++
-      if (sends === 3) h.core.setModel(OTHER_MODEL)
-      if (sends <= 3) throw apiError(400, BAD_SIGNATURE_400_BODY)
-      yield "done"
-      return DONE
+  /** The delay of each schedule that was saved, in order. */
+  const schedules = (saved: ThinkingPolicyState[]) =>
+    saved.flatMap((p) => (p.nextLadderRetryAt === undefined ? [] : [p.ladderRetryDelayMs]))
+
+  for (const changeAt of [1, 2, 3]) {
+    it(`a change during rejected send ${changeAt} stops the ladder of the old target`, async () => {
+      const h = agentCore(async function* () {
+        if (h.sent.length === changeAt) h.core.setModel(OTHER_MODEL)
+        throw apiError(400, BAD_SIGNATURE_400_BODY)
+      })
+
+      const result = await drain(h.core.run("next"))
+
+      expect(result.outcome).toBe("waiting")
+      const models = h.sent.map((o) => o.model)
+      expect(models.filter((m) => m === MODEL)).toHaveLength(changeAt)
+      expect(models.slice(changeAt).every((m) => m === OTHER_MODEL)).toBe(true)
+      expect(h.sentAt[changeAt]).toBe(START_MS)
+      // Only the new target schedules, and it has the full budget.
+      expect(schedules(h.saved)).toEqual([...LADDER_RETRY_DELAYS_MS])
+      expect(h.waits()).toEqual([...LADDER_RETRY_DELAYS_MS])
+      // First descent of the new target: from the current step, at most from `strip`.
+      const firstWait = h.sentAt.filter((at) => at === START_MS).length
+      expect(firstWait - changeAt).toBe(changeAt === 1 ? 3 : 2)
+    })
+  }
+
+  it("a change while a ladder step is saved stops the ladder of the old target", async () => {
+    const h = agentCore(rejectTimes(1), { savePolicy: () => h.core.setModel(OTHER_MODEL) })
+    await drain(h.core.run("next"))
+    expect(h.sent.map((o) => o.model)).toEqual([MODEL, OTHER_MODEL])
+  })
+
+  it("gives the attempt back when the target changes while the schedule is saved", async () => {
+    const saved: ThinkingPolicyState[] = []
+    const h = agentCore(rejectTimes(99), {
+      savePolicy: (policy) => {
+        saved.push(policy)
+        if (schedules(saved).length === 1 && h.core.getModel() === MODEL) {
+          h.core.setModel(OTHER_MODEL)
+        }
+      },
     })
 
     const result = await drain(h.core.run("next"))
 
-    expect(result.outcome).toBe("completed")
-    expect(sends).toBe(4)
-    expect(h.clock.sleeps).toEqual([])
-    expect(h.saved.at(-1)?.ladderRetryCount).toBeUndefined()
-    expect(h.saved.at(-1)?.nextLadderRetryAt).toBeUndefined()
+    expect(result.outcome).toBe("waiting")
+    expect(h.sent.slice(0, 4).map((o) => o.model)).toEqual([MODEL, MODEL, MODEL, OTHER_MODEL])
+    // The old target's schedule had no wait and does not count: all four waits are left.
+    expect(schedules(saved)).toEqual([30_000, ...LADDER_RETRY_DELAYS_MS])
+    expect(h.waits()).toEqual([30_000, 120_000, 600_000, 1_800_000])
   })
 })
 
@@ -813,6 +857,27 @@ describe("AgentCore abort during a rejected send", () => {
       expect(h.saved.some((p) => p.ladderRetryCount !== undefined)).toBe(false)
     })
   }
+})
+
+describe("AgentCore abort during the policy save", () => {
+  it("sends nothing more and schedules no retry", async () => {
+    const ac = new AbortController()
+    const saved: ThinkingPolicyState[] = []
+    const h = agentCore(rejectTimes(99), {
+      savePolicy: (policy) => {
+        saved.push(policy)
+        ac.abort()
+      },
+    })
+
+    const run = drain(h.core.run("next", { signal: ac.signal }))
+
+    await expect(run).rejects.toMatchObject({ name: "AbortError" })
+    expect(h.sent).toHaveLength(1)
+    expect(saved.map((p) => p.ladderStep)).toEqual(["strip"])
+    expect(saved[0]?.nextLadderRetryAt).toBeUndefined()
+    expect(h.clock.sleeps).toEqual([])
+  })
 })
 
 describe("sendAttemptInto", () => {

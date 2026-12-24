@@ -680,7 +680,7 @@ describe("SDK port boundaries scanner", () => {
     // that edge is no longer type-only. No forbidden boundary is crossed
     // (llm/transport is already an allowed SDK edge).
     // +2 (thinking-policy resume): cache-send-policy.ts now value-imports
-    // stripStaleThinking from agent/cache (-1 type-only) and type-imports
+    // THINKING_OMITTED_TEXT from agent/cache (-1 type-only) and type-imports
     // Message (llm/messages) and ThinkingPolicyState/SessionPersistence (./ports)
     // (+2 type-only). agent-core.ts has the same edges. No forbidden boundary.
     // +1 (thinking-ladder auto-retry): sdk/thinking-retry.ts (kept out of

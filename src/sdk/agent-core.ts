@@ -122,7 +122,7 @@ import {
   targetSwitchNotice,
   targetsEqual,
 } from "./target-switch.ts"
-import { cancelLadderAutoRetry, ladderRetryOrPause } from "./thinking-retry.ts"
+import { cancelLadderAutoRetry, LADDER_RETRY_CAUSE, ladderRetryOrPause } from "./thinking-retry.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 import { raiseAborted, turnCompletedEvent } from "./turn-event.ts"
 import { type AgentRunOptions, settleTurn, TurnFacts } from "./turn-settle.ts"
@@ -647,6 +647,7 @@ export class AgentCore {
     req: RoundRequest,
     round: number,
   ): AsyncGenerator<string, AttemptSend, undefined> {
+    const { version } = this.targetChange
     return yield* sendAttemptInto(
       {
         runOutputSchema: this.runOutputSchema,
@@ -669,6 +670,7 @@ export class AgentCore {
         cacheTtl: this.cacheTtl,
         cacheSend: this.cacheSend,
         onPolicyChange: () => cachePolicy.syncThinkingPolicy(this.cacheSend, this),
+        targetChanged: () => this.targetChange.version !== version,
         now: () => (this.retryPolicy.clock ?? SYSTEM_CLOCK).now(),
         auth: this.auth,
         sendFn: this.sendFn,
@@ -963,7 +965,7 @@ export class AgentCore {
           if (d) {
             // A ladder wait warned (`api.retry`), so a good response reports the recovery.
             retries++
-            lastCause = error.cause
+            lastCause = LADDER_RETRY_CAUSE
           }
           continue
         }
