@@ -249,6 +249,89 @@ function providerFrameCode(frame: ProviderFrameFields): unknown {
 }
 
 /**
+ * Can the stored prefix of the proxy be the cause of a failed turn?
+ * - `likely`: the provider rejected the request.
+ * - `maybe`: a fault with no clear cause.
+ * - `memory`: the engine has no memory for the prompt.
+ * - `none`: a limit, a busy session, a timeout, an unreachable provider, the
+ *   account, or a request that the proxy itself refused.
+ */
+export type PrefixBlame = "none" | "memory" | "maybe" | "likely"
+
+const REJECTED: ReadonlySet<number> = new Set([400, 413, 422])
+/** 521, 523, 525 and 530 are from Cloudflare: it got no answer from the provider. */
+const NOT_THE_PREFIX: ReadonlySet<number> = new Set([
+  401, 402, 404, 408, 409, 429, 503, 504, 521, 522, 523, 524, 525, 529, 530,
+])
+/** Codes for a rejected request, besides `invalid_request*` and a context overflow. */
+const REJECTED_CODES: ReadonlySet<string> = new Set(["invalid_prompt", "bad_request"])
+const NOT_THE_PREFIX_CODES: ReadonlySet<string> = new Set([
+  // The proxy sent nothing to the provider, or got no answer in time.
+  "bad_upstream",
+  "upstream_unreachable",
+  "upstream_timeout",
+  "timeout",
+  "overloaded",
+  "overloaded_error",
+  "service_unavailable",
+])
+/** The codes of a 400 or 422 that the proxy itself sends. The provider got nothing. */
+const PROXY_REFUSED_CODES: ReadonlySet<string> = new Set([
+  "bad_envelope",
+  "bad_headers",
+  "bad_upstream",
+  "media_missing",
+])
+
+/**
+ * Read the cause of a failed turn from the HTTP status, or from the codes of an
+ * SSE `error` frame.
+ *
+ * Proxies up to 0.2.3 send only `upstream_error` for a provider error event, a
+ * reset and a cut reply. They look the same here, so they are `maybe`: a bad
+ * prefix must reach the full resend after a small number of turns.
+ *
+ * @param status - The HTTP status. Undefined for an SSE `error` frame: then the
+ *   first code that is an HTTP error status counts.
+ * @param codes - The error code of the body, or the code fields of the frame.
+ * @param fromProvider - False when the reply is not from the provider (see
+ *   {@link isMarkedUpstreamError}). A 413 (`max_body_mb`) and the refusal codes
+ *   of the proxy say nothing about the prefix. Any other 400 or 422 with no
+ *   mark is from an unknown sender, so it is `maybe`.
+ */
+export function prefixBlame(
+  status: number | undefined,
+  codes: readonly unknown[],
+  fromProvider = true,
+): PrefixBlame {
+  const words = codes.filter((code) => code != null).map((code) => String(code).toLowerCase())
+  if (words.some((w) => NOT_THE_PREFIX_CODES.has(w) || OVERLOAD_WORD_STATUS.has(w))) return "none"
+  // Before the status: some providers send a quota or a rate limit as a 400.
+  const classes = words.map((word) => classifyUpstreamError({ upstreamCode: word }))
+  if (classes.some(({ category: c }) => c === "rate_limit" || c === "billing" || c === "auth")) {
+    return "none"
+  }
+  const n = status ?? words.map(httpErrorStatus).find((s) => s !== undefined) ?? 0
+  if (REJECTED.has(n)) {
+    if (fromProvider) return "likely"
+    return n === 413 || words.some((w) => PROXY_REFUSED_CODES.has(w)) ? "none" : "maybe"
+  }
+  if (n === 507) return "memory"
+  if (NOT_THE_PREFIX.has(n)) return "none"
+  // Core gives `compact` for a context overflow.
+  const rejected =
+    classes.some((c) => c.recovery === "compact") ||
+    words.some((w) => w.startsWith("invalid_request") || REJECTED_CODES.has(w))
+  return rejected ? "likely" : "maybe"
+}
+
+/** The error of an SSE `error` frame. Only this error has the field `prefixBlame`. */
+export type DeltaFrameError = ProviderError & {
+  /** Can the stored prefix be the cause? Read from all code fields of the frame. */
+  readonly prefixBlame: PrefixBlame
+}
+
+/**
  * Build a classified {@link ProviderError} for a mid-stream SSE `error` frame.
  *
  * Known rate-limit or non-transient upstream codes keep their core class.
@@ -260,7 +343,7 @@ function providerFrameCode(frame: ProviderFrameFields): unknown {
 export function deltaFrameError(
   error: unknown,
   providerId: string = DEFAULT_PROVIDER_ID,
-): ProviderError {
+): DeltaFrameError {
   const fields = (typeof error === "object" && error !== null ? error : { message: error }) as {
     code?: unknown
     type?: unknown
@@ -272,9 +355,11 @@ export function deltaFrameError(
   )
   const detail = typeof fields.message === "string" ? fields.message : JSON.stringify(error)
 
-  const err = new ProviderError(`Delta proxy stream error ${code}: ${detail}`, providerId, {
-    code,
-  })
+  const codes = [fields.provider_code, fields.provider_type, fields.type, fields.code]
+  const err = Object.assign(
+    new ProviderError(`Delta proxy stream error ${code}: ${detail}`, providerId, { code }),
+    { prefixBlame: prefixBlame(undefined, codes) },
+  )
   const known = relayed
     ? providerFrameClass(fields)
     : knownUpstreamClass([fields.code, fields.type])

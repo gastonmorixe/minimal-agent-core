@@ -11,11 +11,28 @@ import { createHash } from "node:crypto"
 
 import type { OpenAIChatRequestBody } from "../openai-chat.ts"
 
+import type { PrefixBlame } from "./errors.ts"
+
 /** Maximum number of per-session states kept in memory (LRU eviction). */
 export const MAX_DELTA_SESSIONS = 256
 
 /** Backoff delay in ms before retrying an inline `409 turn_in_flight`. */
 export const TURN_IN_FLIGHT_RETRY_MS = 150
+
+/**
+ * Failures with no commit between them that a bad stored message can cause (a
+ * 500 or an unknown stream error). After them, the next turn is a full resend.
+ * The same number of failures of the full resend brings the prefix back.
+ */
+const MAX_SUSPECT_FAILURES = 2
+
+/**
+ * The same limit for a 507 (the engine has no memory for the prompt). A full
+ * resend is smaller, because it has no old reasoning, but it costs a new
+ * prefill. The value 3 is a judgement, not a measurement.
+ * `Number.POSITIVE_INFINITY` always keeps the prefix.
+ */
+const MAX_MEMORY_FAILURES = 3
 
 const MAX_CHECKPOINTS_PER_SESSION = 32
 
@@ -90,10 +107,23 @@ export interface DeltaSessionState {
   /** Target scope that produced the current prefix. A change forces a full resend. */
   scopeKey?: string
   /**
-   * True after a stream error, an abort, a missing `delta.done`, or a reply that
-   * the proxy did not store: force a full resend next turn.
+   * True when the last turn did not commit. It does not select the prefix: the
+   * next turn continues from the last committed one, if the state has one.
    */
   dirty: boolean
+  /**
+   * True while each turn is a full resend, because the prefix can be the cause
+   * of a failure. The prefix stays here: only it leads to the reasoning that
+   * the proxy holds, and some providers reject a history without it.
+   */
+  tryFull?: boolean
+  /**
+   * Failures with an unknown cause since the last commit or change of
+   * `tryFull`. While `tryFull` is set, also those with the cause `none`.
+   */
+  suspectFailures?: number
+  /** 507 answers to a request with a prefix, since the last commit or change of `tryFull`. */
+  memoryFailures?: number
   /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
   checkpoints: Map<number, string>
   /** `cache_durable` of the last `delta.done`. Undefined for an older proxy. */
@@ -123,6 +153,21 @@ export interface CommitDeltaTurnOptions {
   expectedAssistantText?: string
   /** Streamed assistant tool calls observed during the stream. */
   expectedToolCalls?: StreamedToolCall[]
+}
+
+/** What {@link markDeltaDirty} must know about the failed turn. */
+export interface FailedDeltaTurn {
+  /** Prefix length of the failed request. */
+  matchedPrefixLen?: number
+  /** Media of the failed request. The proxy possibly did not store them. */
+  uploadedMedia?: ReadonlyMap<string, string>
+  /**
+   * Can the stored prefix be the cause? Absent when the request did not fail: a
+   * user stop, or a complete reply with no `delta.done`.
+   */
+  blame?: PrefixBlame
+  /** The server is not a delta proxy, so it stores no prefix. */
+  notProxy?: boolean
 }
 
 const sessions = new Map<string, DeltaSessionState>()
@@ -168,6 +213,7 @@ export function resetDeltaSession(state: DeltaSessionState): void {
   state.expectedToolCalls = undefined
   state.sentMedia.clear()
   state.checkpoints.clear()
+  state.tryFull = false
   state.dirty = true
 }
 
@@ -179,6 +225,20 @@ export function clearDeltaSessions(): void {
 /** Get the client state of a session, if any. */
 export function getDeltaSession(sessionId: string): DeltaSessionState | undefined {
   return sessions.get(sessionId)
+}
+
+/**
+ * Get or create the state of a session for one target (see `deltaScopeKey`).
+ * A prefix of another target is wiped: the proxy has no such history there, and
+ * it can hold the reasoning of another model.
+ */
+export function openDeltaSession(sessionId: string, scopeKey: string): DeltaSessionState {
+  const existing = sessions.get(sessionId)
+  const state = existing ?? createEmptyDeltaSessionState()
+  if (existing && existing.scopeKey !== scopeKey) resetDeltaSession(existing)
+  state.scopeKey = scopeKey
+  setDeltaSession(sessionId, state)
+  return state
 }
 
 /** Canonical JSON: sorted object keys, skipping `undefined`, no whitespace. Mirrors the proxy. */
@@ -386,7 +446,7 @@ function matchPrefix(
   messages: readonly unknown[],
   state: DeltaSessionState | undefined,
 ): { prefixLen: number; prefixHash: string } {
-  if (!state || state.dirty || state.serverPrefixLen <= 0) {
+  if (!state || state.tryFull || state.serverPrefixLen <= 0) {
     return { prefixLen: 0, prefixHash: "" }
   }
   const sentLen = state.sentFingerprints.length
@@ -460,12 +520,7 @@ export function commitDeltaTurn(
 ): void {
   const prev = sessions.get(sessionId)
   if (!done) {
-    if (prev) {
-      prev.dirty = true
-      prev.inFlight = false
-      prev.replyComplete = false
-      prev.pendingCommit = undefined
-    }
+    markDeltaDirty(sessionId, opts)
     return
   }
   if (done.prefix_len <= 0 || done.prefix_hash === "") {
@@ -514,12 +569,54 @@ export function commitDeltaTurn(
   })
 }
 
-/** Mark a session dirty and clear its in-flight flags so the next turn resends full history. */
-export function markDeltaDirty(sessionId: string): void {
+/**
+ * End a turn that did not commit, and clear its in-flight flags.
+ *
+ * The committed prefix stays, because the proxy stores nothing for a failed
+ * turn. If the proxy did commit and only `delta.done` was lost, an earlier
+ * prefix is still correct: the proxy cuts its history there. If the proxy has
+ * another history, it answers 409, and the caller sends all messages.
+ *
+ * When the prefix can be the cause, the next turns are full resends
+ * (`tryFull`): the provider can reject a message that only the proxy holds (for
+ * example its reasoning), and then each repeat fails in the same way. When the
+ * full resend is rejected too, the prefix comes back: the provider can require
+ * that reasoning. It also comes back after two full resends that fail for any
+ * other cause, because a full resend can be too large or too slow. Only a 507
+ * and a user stop do not bring it back. A failed turn sends no extra request
+ * for this.
+ *
+ * The prefix goes for good when the server is not a delta proxy.
+ */
+export function markDeltaDirty(sessionId: string, turn: FailedDeltaTurn = {}): void {
   const s = sessions.get(sessionId)
   if (!s) return
   s.dirty = true
   s.inFlight = false
   s.replyComplete = false
   s.pendingCommit = undefined
+  // Also an earlier upload of the same bytes: an older proxy can now have
+  // another media type for them.
+  for (const sha of turn.uploadedMedia?.keys() ?? []) s.sentMedia.delete(sha)
+  if (turn.notProxy) return resetDeltaSession(s)
+  // Without a prefix in the request, the failure says nothing about it, unless
+  // the prefix was left out on purpose.
+  if (!turn.matchedPrefixLen && !s.tryFull) return
+  // `none` never drops the prefix, but it counts against a full resend.
+  if (turn.blame === "maybe" || (s.tryFull && turn.blame === "none")) {
+    s.suspectFailures = (s.suspectFailures ?? 0) + 1
+  }
+  // The prompt is larger with the prefix, so a 507 never brings it back.
+  if (turn.blame === "memory" && !s.tryFull) s.memoryFailures = (s.memoryFailures ?? 0) + 1
+  if (
+    turn.blame === "likely" ||
+    (s.suspectFailures ?? 0) >= MAX_SUSPECT_FAILURES ||
+    (s.memoryFailures ?? 0) >= MAX_MEMORY_FAILURES
+  ) {
+    s.tryFull = !s.tryFull
+    s.suspectFailures = 0
+    s.memoryFailures = 0
+    // A full resend uploads all media again.
+    s.sentMedia.clear()
+  }
 }

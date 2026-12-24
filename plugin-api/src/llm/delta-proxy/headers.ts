@@ -134,6 +134,31 @@ export function redactDeltaUpstreamUrl(value: string): string {
   return `${url.protocol}//${url.host}${url.pathname}`
 }
 
+/** The target of a request, for {@link deltaScopeKey}. */
+export interface DeltaTarget {
+  readonly providerId?: string
+  /** The URL of the delta proxy endpoint. */
+  readonly proxyUrl: string
+  /** The upstream of the request. Undefined: the proxy uses its default. */
+  readonly upstreamUrl?: string
+  /** The model id on the wire. */
+  readonly model: string
+  /** The request headers with the credential of the provider. */
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+/**
+ * The target that a stored prefix is valid for. The proxy keeps one history
+ * for each upstream and credential, and the history holds the reasoning of the
+ * model. The digest also covers the full URLs. No secret is in the key.
+ */
+export function deltaScopeKey(target: DeltaTarget): string {
+  const { providerId = "", proxyUrl, upstreamUrl, model, headers } = target
+  const digest = sha256Hex(JSON.stringify([proxyUrl, upstreamUrl, deltaCredentialDigest(headers)]))
+  const upstream = upstreamUrl === undefined ? "" : redactDeltaUpstreamUrl(upstreamUrl)
+  return [providerId, upstream, model, digest].join("\0")
+}
+
 /**
  * Return a copy of `headers` safe for debug sinks.
  *

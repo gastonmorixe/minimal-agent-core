@@ -117,6 +117,19 @@ export function isPostStopClose(reason: unknown): reason is PostStopCloseError {
 }
 
 /**
+ * The abort reason of a time limit (`stream_idle`, `attempt_too_long`). The
+ * request failed, and the user did not stop it. Except for `kind`, it is equal
+ * to the default reason of `abort()`, so code that reads the name, the code or
+ * the message of an abort sees no change.
+ */
+export class TimeLimitError extends DOMException {
+  readonly kind = "time_limit"
+  constructor() {
+    super("The operation was aborted.", "AbortError")
+  }
+}
+
+/**
  * Which attempt phase the stall was detected in.
  *
  * - `pre-stream` — no body activity yet (upload / TTFB / headers / first byte).
@@ -359,10 +372,10 @@ export async function* withStreamWatchdog(
       // Do NOT apply mid-stream idle here (MA-882492).
       if (elapsedMs >= currentPreStreamTimeout()) {
         reason = "stream_idle"
-        ac.abort()
+        ac.abort(new TimeLimitError())
       } else if (elapsedMs >= hardTimeout) {
         reason = "attempt_too_long"
-        ac.abort()
+        ac.abort(new TimeLimitError())
       }
       return
     }
@@ -370,10 +383,10 @@ export async function* withStreamWatchdog(
     const idleMs = Date.now() - lastEventAt
     if (idleMs >= effectiveIdleTimeout()) {
       reason = "stream_idle"
-      ac.abort()
+      ac.abort(new TimeLimitError())
     } else if (elapsedMs >= hardTimeout) {
       reason = "attempt_too_long"
-      ac.abort()
+      ac.abort(new TimeLimitError())
     }
   }, 1000)
   if (typeof timer.unref === "function") timer.unref()

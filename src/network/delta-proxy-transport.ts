@@ -15,27 +15,26 @@ import {
   type BuildDeltaEnvelopeOptions,
   buildDeltaEnvelope,
   commitDeltaTurn,
-  createEmptyDeltaSessionState,
   DELTA_DEFAULT_PATH,
   DELTA_DONE_GRACE_MS,
   DELTA_PROXY_RESPONSE_HEADER,
   type DeltaChatRequestBody,
   DeltaProxyAuthError,
   type DeltaSessionState,
-  deltaCredentialDigest,
   deltaProxyHeaders,
+  deltaScopeKey,
   getDeltaSession,
   inspectProxyAuthError,
   isMarkedUpstreamError,
   isRetryableDeltaConflict,
+  isUserAbort,
   markDeltaDirty,
   normalizeDeltaEndpoint,
+  openDeltaSession,
   type ProxySpeedupConfig,
-  redactDeltaUpstreamUrl,
+  prefixBlame,
   resetDeltaSession,
   SHORT_GRACE,
-  setDeltaSession,
-  sha256Hex,
   splitDeltaSseStream,
   stripDeltaHeaders,
   TURN_IN_FLIGHT_RETRY_MS,
@@ -130,21 +129,6 @@ function resolveUpstream(opts: DeltaProxyTransportOptions, requestUrl: string): 
       hint: "Set proxySpeedup.upstream (--proxy-speedup-upstream) to a full http(s) URL, or remove it.",
     },
   )
-}
-
-/**
- * The target that a stored prefix is valid for. The proxy keeps one history
- * for each upstream and credential, and the history holds the reasoning of the
- * model. The digest also covers the full URLs. No secret is in the key.
- */
-function scopeKeyOf(
-  opts: DeltaProxyTransportOptions,
-  target: { proxyUrl: string; upstreamUrl: string; model: string },
-  headers: Readonly<Record<string, string>> | undefined,
-): string {
-  const { proxyUrl, upstreamUrl, model } = target
-  const digest = sha256Hex(JSON.stringify([proxyUrl, upstreamUrl, deltaCredentialDigest(headers)]))
-  return [opts.providerId ?? "", redactDeltaUpstreamUrl(upstreamUrl), model, digest].join("\0")
 }
 
 function utf8Stream(text: string): ReadableStream<Uint8Array> {
@@ -264,8 +248,13 @@ export function withDeltaProxyTransport(
 
     const proxyUrl = resolveEndpoint(opts)
     const upstreamUrl = resolveUpstream(opts, input.url)
-    const target = { proxyUrl, upstreamUrl, model: parsed.model }
-    const scopeKey = scopeKeyOf(opts, target, input.headers)
+    const scopeKey = deltaScopeKey({
+      providerId: opts.providerId,
+      proxyUrl,
+      upstreamUrl,
+      model: parsed.model,
+      headers: input.headers,
+    })
 
     const prior = getDeltaSession(storeKey)
     if (!opts.isFork && prior?.inFlight && prior.replyComplete && prior.pendingCommit) {
@@ -280,15 +269,10 @@ export function withDeltaProxyTransport(
     let state: DeltaSessionState | undefined
     let acquiredLock = false
     if (!isFork) {
-      state = existing ?? createEmptyDeltaSessionState()
-      if (existing && state.scopeKey !== scopeKey) {
-        resetDeltaSession(state)
-      }
-      state.scopeKey = scopeKey
+      state = openDeltaSession(storeKey, scopeKey)
       state.inFlight = true
       state.replyComplete = false
       state.pendingCommit = undefined
-      setDeltaSession(storeKey, state)
       acquiredLock = true
     }
 
@@ -300,11 +284,11 @@ export function withDeltaProxyTransport(
     const fullMessages = parsed.messages as unknown[]
     let envelopeOpts: BuildDeltaEnvelopeOptions = isFork ? { forceFull: true } : {}
     let handedToStream = false
+    let matchedPrefixLen = 0
+    let uploadedMedia = new Map<string, string>()
 
     try {
       let rawRes: NetworkResponse | undefined
-      let matchedPrefixLen = 0
-      let uploadedMedia = new Map<string, string>()
 
       for (let attempt = 0; attempt <= MAX_INLINE_RETRIES; attempt++) {
         const turnId = attempt === 0 && forkTurnId ? forkTurnId : randomUUID()
@@ -332,12 +316,6 @@ export function withDeltaProxyTransport(
         // 401 stops here too, with no OAuth refresh, because it looks the same
         // as a 401 of the proxy or of a gateway.
         if (rawRes.status === 401 && !isMarkedUpstreamError(bodyText, rawRes.headers)) {
-          if (acquiredLock && !isFork && state) {
-            state.inFlight = false
-            state.replyComplete = false
-            state.pendingCommit = undefined
-            acquiredLock = false
-          }
           const proxyAuth = inspectProxyAuthError(rawRes.status, bodyText, rawRes.headers)
           throw new DeltaProxyAuthError(
             proxyAuth.isProxyAuth
@@ -371,10 +349,10 @@ export function withDeltaProxyTransport(
             `the proxy still has a turn in flight after ${attempt} retries (${input.label})`,
           )
         }
-        if (acquiredLock && !isFork && state) {
-          state.inFlight = false
-          state.replyComplete = false
-          state.pendingCommit = undefined
+        if (acquiredLock) {
+          const fromProvider = isMarkedUpstreamError(bodyText, rawRes.headers)
+          const blame = prefixBlame(rawRes.status, [conflict.code], fromProvider)
+          markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame })
           acquiredLock = false
         }
         const errHeaders = new Headers(rawRes.headers)
@@ -419,7 +397,12 @@ export function withDeltaProxyTransport(
               expectedToolCalls: result.streamedToolCalls,
             })
           } else {
-            markDeltaDirty(storeKey)
+            markDeltaDirty(storeKey, {
+              matchedPrefixLen,
+              uploadedMedia,
+              blame: result.blame,
+              notProxy: !isProxyResponse,
+            })
             const current = getDeltaSession(storeKey)
             if (current && isProxyResponse && result.graceExpired) {
               current.noDeltaDone = true
@@ -448,11 +431,10 @@ export function withDeltaProxyTransport(
         transport: rawRes.transport,
       })
     } catch (err) {
-      if (acquiredLock && !handedToStream && !isFork && state) {
-        state.inFlight = false
-        state.replyComplete = false
-        state.pendingCommit = undefined
-        state.dirty = true
+      // No answer of the provider: a network error, a stop, or a refused proxy key.
+      if (acquiredLock && !handedToStream) {
+        const blame = isUserAbort(input.signal) ? undefined : "none"
+        markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame })
       }
       throw err
     }
