@@ -26,6 +26,7 @@ import type { StatusPort } from "../bus/status-port.ts"
 import { type CacheTtl, DEFAULT_CACHE_TTL } from "../cache/cache-ttl.ts"
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import { fatalErrorFields } from "../llm/error-hint.ts"
+import { makeStripMedia } from "../llm/media-reject.ts"
 import type { ContentBlock, Message, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 import type { SystemPromptOverrides } from "../llm/system-prompt-overrides.ts"
 import { noteRetryRecovered } from "../llm/transport/retry.ts"
@@ -51,9 +52,9 @@ import {
   advertisedToolSchemas,
   appendInitialUserTurn,
   buildRoundUserContent,
-  type ResponseRecordDeps,
   type RoundUserContentDeps,
   recordModelResponse,
+  responseRecordDeps,
 } from "./agent-core-round.ts"
 import {
   decideAttemptError,
@@ -204,6 +205,7 @@ export class AgentCore {
   private readonly defaultPluginEvents: PluginEventsPort | undefined
   private cacheTtl: CacheTtl = DEFAULT_CACHE_TTL
   private readonly cacheSend: cachePolicy.CacheSendState
+  private readonly stripMedia = makeStripMedia(this)
   private systemPromptOverrides: SystemPromptOverrides | undefined
   private readonly turnContentProviders: NonNullable<AgentCoreConfig["turnContentProviders"]>
   /** One-shot runtime marker for the next attachments-only continuation turn. */
@@ -672,6 +674,7 @@ export class AgentCore {
         onPolicyChange: () => cachePolicy.syncThinkingPolicy(this.cacheSend, this),
         targetChanged: () => this.targetChange.version !== version,
         now: () => (this.retryPolicy.clock ?? SYSTEM_CLOCK).now(),
+        stripMedia: this.stripMedia,
         auth: this.auth,
         sendFn: this.sendFn,
         emit: (event) => this.emit(event),
@@ -679,15 +682,6 @@ export class AgentCore {
       req,
       round,
     )
-  }
-
-  /** What the response record step reads and writes on this core. */
-  private responseRecordDeps(): ResponseRecordDeps {
-    return {
-      messages: this.messages,
-      persistence: this.sessionPersistence,
-      emit: (event) => this.emit(event),
-    }
   }
 
   /** What the user message after a tool round reads from this core. */
@@ -743,7 +737,9 @@ export class AgentCore {
       const { req } = this.wrapUp
       if (isWrapUpAbort(opts?.signal) && req) {
         const { syntheticText: text, diagnostics, lifecycle, sideband } = this
-        const record = this.responseRecordDeps()
+        const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) =>
+          this.emit(e),
+        )
         const [send, tools] = [this.sendAttempt.bind(this), this.toolCallHost()]
         // The tool host clock (the retry clock) is the wall clock of `deadlineAt`.
         // The retry clock also sleeps a short Retry-After of the final request.
@@ -1002,7 +998,8 @@ export class AgentCore {
       lastResponse = response.truncatedToolBatch
         ? { ...response, blocks: response.blocks.filter((b) => b.type !== "tool_use") }
         : response
-      recordModelResponse(this.responseRecordDeps(), lastResponse, rounds)
+      const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) => this.emit(e))
+      recordModelResponse(record, lastResponse, rounds)
       const toolBlocks = lastResponse.blocks.filter((b): b is ToolUseBlock => b.type === "tool_use")
 
       // Provider stop notices (refusal, content filter): surface them, or the

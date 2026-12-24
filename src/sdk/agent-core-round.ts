@@ -50,6 +50,15 @@ export interface ResponseRecordDeps {
   readonly emit: (event: AgentEvent) => void
 }
 
+/** Build the response-record deps from the core's history and sink. */
+export function responseRecordDeps(
+  messages: Message[],
+  persistence: SessionPersistence | null,
+  emit: (event: AgentEvent) => void,
+): ResponseRecordDeps {
+  return { messages, persistence, emit }
+}
+
 /**
  * Record a model response: history, session log, and the item events.
  */

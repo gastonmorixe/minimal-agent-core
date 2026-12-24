@@ -189,6 +189,19 @@ export interface StopHookCappedNotice {
 }
 
 /**
+ * The provider rejected the request because of media (images, documents).
+ * The core replaced each media block with a text placeholder and resent the
+ * turn once. `count` is the number of blocks replaced. `model` is the model
+ * of the rejected request.
+ */
+export interface MediaStrippedNotice {
+  kind: "media_stripped"
+  severity: "warn"
+  model: string
+  count: number
+}
+
+/**
  * The discriminated union of every out-of-band condition the agent loop
  * surfaces. Narrow on `kind`.
  */
@@ -206,6 +219,7 @@ export type TurnNotice =
   | ModelAdoptedNotice
   | ModelAdoptFailedNotice
   | StopHookCappedNotice
+  | MediaStrippedNotice
 
 /**
  * Project a turn's stop reason + details into a {@link StopNotice}, or

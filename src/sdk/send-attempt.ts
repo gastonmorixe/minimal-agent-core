@@ -15,6 +15,7 @@ import type { PluginEventsPort } from "../bus/plugin-events-port.ts"
 import type { StatusPort } from "../bus/status-port.ts"
 import type { CacheTtl } from "../cache/cache-ttl.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
+import { isMediaRejection } from "../llm/media-reject.ts"
 import type { Message } from "../llm/messages.ts"
 import type { SystemBlock } from "../llm/transport/types.ts"
 import {
@@ -97,6 +98,12 @@ export interface SendAttemptDeps {
   targetChanged?: () => boolean
   /** Current epoch ms (the retry clock); defaults to `Date.now`. */
   now?: () => number
+  /**
+   * Strip every media block from the session history and return the number of
+   * blocks replaced. Returns 0 when there is nothing to strip. Absent: no
+   * media recovery.
+   */
+  stripMedia?: () => number
   auth: AuthResult
   sendFn: TransportFn
   emit: (event: AgentEvent) => void
@@ -183,7 +190,13 @@ async function* sendAttemptLoop(
   }
   let policy = effectiveThinkingPolicy(deps.cacheSend, deps.model, deps.providerId)
   let last: AttemptSend | undefined
-  for (let attempt = 0; attempt < MAX_THINKING_LADDER_ATTEMPTS; attempt++) {
+  // One media strip for each call: it adds one send to the bound, no more.
+  let mediaStripped = false
+  for (
+    let attempt = 0;
+    attempt < MAX_THINKING_LADDER_ATTEMPTS + (mediaStripped ? 1 : 0);
+    attempt++
+  ) {
     const res = yield* sendOnce(deps, req, round, policy)
     last = res
     if (res.kind === "response") {
@@ -219,6 +232,21 @@ async function* sendAttemptLoop(
         await deps.onPolicyChange?.()
         if (signal?.aborted || deps.targetChanged?.()) return res
         policy = next
+        continue
+      }
+    }
+    // Media rejection: the provider refuses the media in the history. Strip
+    // every media block once for this call, warn, and resend the same turn
+    // once with the current ladder step. No await: the abort and target
+    // checks above already passed, so the strip cannot race them.
+    if (!mediaStripped && !res.yielded && deps.stripMedia && isMediaRejection(res.err)) {
+      const count = deps.stripMedia()
+      if (count > 0) {
+        mediaStripped = true
+        deps.emit({
+          type: "notice",
+          notice: { kind: "media_stripped", severity: "warn", model: deps.model, count },
+        })
         continue
       }
     }

@@ -4,7 +4,7 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T21:48:57-0500"
+updated-at: "2026-12-23T22:25:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
   - id: "2026-12-23-todo-005-complete-reply-kept"
@@ -15,6 +15,10 @@ latest-unreleased:
     type: fix
     status: unreleased
     detail: "Todo 005 follow-up. replayStream.cancel (plugin-api/src/utils/sse-parser.ts) called rest.releaseLock() before rest.cancel(reason), so a gzip chat reply that stops early (finish_reason, [DONE], or a consumer that stops) threw an unhandled TypeError 'The reader is not attached to a stream' and the source was never cancelled. The body already inflated by fetch (gzip header) and a compressed body both hit it; ma-llm-opencode-go-plugin passes contentEncoding for chat, Anthropic and Responses streams. Now cancel is awaited first, then the lock released, and the source is cancelled. Tests: gzip early stop for [DONE], an open socket, and a consumer stop, plus a trailing usage chunk inside the grace."
+  - id: "2026-12-23-media-reject-recovery"
+    type: fix
+    status: unreleased
+    detail: "When a provider rejects a request because of media input (image, document, audio, video), core strips every media block from the history, replaces each with a short text placeholder, emits one media_stripped warning notice, and resends the turn once. The media step runs inside sendAttemptLoop, after the thinking ladder step and before the auto-retry schedule, with the current ladder step; it adds one send to the bound (4 sends at most for one call), and an abort or a target change stops it. The placeholder keeps tool_use/tool_result pairing. The matcher is provider-neutral: a 400, 415 or 422 status (or no status), a refusal word and a media word in the same sentence (image_url, input_image and input_audio count); a limit word (size, format, dimension, count, resolution) in that sentence excludes it. No session latch: a later image is stripped again on the next rejection. The strip changes only memory, not the session log, so --resume loads the images again and pays one more rejected request. New TurnNotice kind media_stripped { severity: warn, model, count }; hosts must render it."
   - id: "2026-12-23-todo-005-reply-on-open-connection"
     type: fix
     status: unreleased
