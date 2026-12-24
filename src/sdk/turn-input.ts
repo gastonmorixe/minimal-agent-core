@@ -51,6 +51,14 @@ export class TurnInput {
     this.pending = { reason: "draft_replaced" }
   }
 
+  /**
+   * The model answered. A draft that still waits (a `/continue` wrote no
+   * prompt) is then not at the end of the session file, so nothing replaces it.
+   */
+  answered(): void {
+    if (this.pending?.reason === "draft_replaced") this.pending = null
+  }
+
   /** Remove the failed turn from `messages`. Returns whether anything changed. */
   undo(messages: Message[], aborted: boolean): boolean {
     const changed = rollbackPendingTurn(messages, this.blocks)

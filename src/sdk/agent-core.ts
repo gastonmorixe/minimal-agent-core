@@ -997,6 +997,7 @@ export class AgentCore {
         : response
       const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) => this.emit(e))
       recordModelResponse(record, lastResponse, rounds)
+      this.turnInput.answered()
       const toolBlocks = lastResponse.blocks.filter((b): b is ToolUseBlock => b.type === "tool_use")
 
       // Provider stop notices (refusal, content filter): surface them, or the

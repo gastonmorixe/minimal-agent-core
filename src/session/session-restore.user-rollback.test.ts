@@ -354,6 +354,91 @@ describe("user_rollback and draft supersede", () => {
     expect(loadSession(sid, dir).pendingDraft).toBe("retry")
   })
 
+  /** A core with an input queue. `script` holds one response or error for each send. */
+  function queueCore(
+    store: SessionStore,
+    script: Array<StreamedResponse | Error>,
+    queue: string[],
+    over: Partial<ConstructorParameters<typeof AgentCore>[0]> = {},
+  ): AgentCore {
+    return new AgentCore({
+      auth: AUTH,
+      model: "test-model",
+      systemPrompt: "",
+      maxTokens: 4096,
+      toolRegistry: { list: () => [] },
+      toolExecutor: { execute: async () => ({ content: "ok", isError: false }) },
+      sessionPersistence: new SessionStorePersistence(store),
+      syntheticTextProviders: [{ kinds: ["runtime.tool_args_runaway"], text: () => "NOTE" }],
+      retry: { clock: { now: () => 0, sleep: async () => {} }, random: () => 0 },
+      ports: { inputQueue: { take: () => queue.shift() ?? null } },
+      sendFn: async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+        const next = script.shift() ?? make400Error()
+        if (next instanceof Error) throw next
+        yield ""
+        return next
+      },
+      ...over,
+    })
+  }
+
+  function toolCall(id: string): StreamedResponse {
+    return {
+      blocks: [{ type: "tool_use", id, name: "X", input: {} }],
+      text: "",
+      stopReason: "tool_use",
+    } as StreamedResponse
+  }
+
+  /** The text of the history that a resume gives, with the draft at its end. */
+  function resumedText(sid: string, dir: string): string {
+    const { messages, pendingDraft } = loadSession(sid, dir)
+    return [...messages.flatMap(textBlocksOf), ...(pendingDraft ? [pendingDraft] : [])].join("\n\n")
+  }
+
+  it("4e. an answered prompt stays after a failure in a later round, live and resumed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4e-"))
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "4e", dir })
+    const runaway = new ToolArgsRunawayError({
+      tool: "X",
+      field: "id",
+      bytes: 4096,
+      codePoints: [],
+      rule: "repeat",
+    })
+    const agent = queueCore(store, [toolCall("u1"), runaway], ["queued"])
+    await drainRun(agent.run("prompt"))
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued", "NOTE"])
+    agent.rollbackPendingTurn()
+    await drainRun(agent.run("retry"))
+    expect(agent.history().flatMap(textBlocksOf)).toEqual(["prompt", "queued", "retry"])
+    expect(resumedText("4e", dir)).toBe("prompt\n\nqueued\n\nretry")
+  })
+
+  it("4f. a restored draft never takes queued text that came after a /continue", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4f-"))
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "4f", dir })
+    store.appendUser([{ type: "text", text: "go" }])
+    store.appendAssistant(toolCall("u1").blocks, "tool_use")
+    store.appendToolResult({ type: "tool_result", tool_use_id: "u1", content: "ok" })
+    store.appendUser([{ type: "text", text: "queued-1" }])
+    store.appendRoundCheckpoint({ round: 1, maxTokensStreak: 0, interruptedStreak: 0 })
+    const loaded = loadSession("4f", dir)
+    expect(loaded.pendingDraft).toBe("queued-1")
+
+    const agent = queueCore(store, [toolCall("u2")], ["queued-2"], {
+      initialMessages: loaded.messages,
+      initialCheckpoint: lastTurnRoundCheckpoint(loaded.records) ?? undefined,
+    })
+    agent.notePendingDraftExtracted()
+    agent.noteSessionResumed()
+    await drainRun(agent.run(""))
+    agent.rollbackPendingTurn()
+    await drainRun(agent.run("next"))
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued-2", "next"])
+    expect(loadSession("4f", dir).pendingDraft).toBe("queued-2\n\nnext")
+  })
+
   it("5. mid-tool crash (user go, orphan assistant tool_use) + user_rollback + user new + assistant ok", () => {
     const records: SessionRecord[] = [
       { kind: "user", ts: TS, content: [{ type: "text", text: "go" }], id: "u1" },

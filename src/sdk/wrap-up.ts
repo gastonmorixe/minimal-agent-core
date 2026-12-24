@@ -360,6 +360,7 @@ export async function* runWrapUpTurn(
     const response = yield* sendFinal(host, finalReq, round, endsAt)
     if (!response) return { ...EMPTY_RESPONSE, outcome: "truncated" }
     recordModelResponse(host.record, response, round)
+    host.turnInput?.answered()
     const allowed = new Set((tools ?? []).map((t) => t.name))
     const calls = response.blocks.filter(
       (b): b is ToolUseBlock => b.type === "tool_use" && allowed.has(b.name),
