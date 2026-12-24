@@ -11,7 +11,7 @@
  * @module agent/history-repair
  */
 
-import type { Message, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
+import type { ContentBlock, Message, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 
 import type { SyntheticTextResolver } from "./synthetic-text.ts"
 import { interruptedByStopText, orphanAbortedText } from "./synthetic-texts.ts"
@@ -33,17 +33,25 @@ export interface ToolResultSink {
  * caller's `Agent.messages`). Returns `true` when at least one message was
  * removed.
  *
+ * A failed prompt can sit in the same message as the `tool_result` blocks of
+ * the round before it. Then only the blocks in `own` go. Other text there
+ * (for example a queued message) was already sent with that round, so it stays.
+ *
  * @param messages - The conversation history (mutated in place).
- * @returns Whether any trailing message was popped.
+ * @param own - The content blocks that the failed turn added, by identity.
+ * @returns Whether anything was removed.
  */
-export function rollbackPendingTurn(messages: Message[]): boolean {
+export function rollbackPendingTurn(
+  messages: Message[],
+  own: readonly ContentBlock[] = [],
+): boolean {
   let removed = false
   while (messages.length > 0 && messages[messages.length - 1].role !== "assistant") {
     const last = messages[messages.length - 1]
     const hasToolResult =
       Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")
     if (hasToolResult && Array.isArray(last.content)) {
-      const kept = last.content.filter((b) => b.type === "tool_result")
+      const kept = last.content.filter((b) => b.type === "tool_result" || !own.includes(b))
       if (kept.length < last.content.length) {
         last.content = kept
         removed = true

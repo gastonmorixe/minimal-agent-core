@@ -12,7 +12,8 @@ import { describe, expect, it } from "bun:test"
 import type { AuthResult } from "../auth/auth.ts"
 import type { ContentBlock, Message, SendOptions, StreamedResponse } from "../client/types.ts"
 import { createRuntime } from "../runtime/runtime.ts"
-import type { TurnResult } from "../sdk/agent-core.ts"
+import { SessionStorePersistence } from "../runtime/session-persistence-store.ts"
+import { AgentCore, type TurnResult } from "../sdk/agent-core.ts"
 import { buildTestCore } from "../test-utils/test-core.ts"
 
 import {
@@ -230,6 +231,57 @@ describe("user_rollback and draft supersede", () => {
     expect(tailBlocks.some((b) => b.type === "tool_result")).toBe(true)
   })
 
+  it("4b. a queued message sent with a tool round survives later failed turns, in RAM and on disk", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4b-"))
+    const sid = "ur-case-4b"
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    let sends = 0
+    let queued: string | null = "queued"
+    // Built directly: the test factory has no `inputQueue` port.
+    const agent = new AgentCore({
+      auth: AUTH,
+      model: "test-model",
+      systemPrompt: "",
+      maxTokens: 4096,
+      toolRegistry: { list: () => [] },
+      toolExecutor: { execute: async () => ({ content: "ok", isError: false }) },
+      sessionPersistence: new SessionStorePersistence(store),
+      sendFn: async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+        sends++
+        if (sends > 1) throw make400Error()
+        yield ""
+        return {
+          blocks: [{ type: "tool_use", id: "u1", name: "NoSuchTool", input: {} }],
+          text: "",
+          stopReason: "tool_use",
+        } as StreamedResponse
+      },
+      ports: {
+        inputQueue: {
+          take: () => {
+            const text = queued
+            queued = null
+            return text
+          },
+        },
+      },
+    })
+
+    // Round 1 calls a tool and takes the queued text. Round 2 fails.
+    await drainRun(agent.run("go"))
+    agent.rollbackPendingTurn()
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued"])
+
+    // A later failed prompt goes away. The queued text stays.
+    await drainRun(agent.run("hi"))
+    agent.rollbackPendingTurn()
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued"])
+
+    await drainRun(agent.run("play"))
+    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued", "play"])
+    expect(loadSession(sid, dir).pendingDraft).toBe("queued\n\nplay")
+  })
+
   it("5. mid-tool crash (user go, orphan assistant tool_use) + user_rollback + user new + assistant ok", () => {
     const records: SessionRecord[] = [
       { kind: "user", ts: TS, content: [{ type: "text", text: "go" }], id: "u1" },
@@ -296,6 +348,35 @@ describe("user_rollback and draft supersede", () => {
     expect(loaded.pendingDraft).toBeNull()
     expect(loaded.messages).toHaveLength(1)
     expect(textBlocksOf(loaded.messages[0])).toEqual(["checkpoint summary"])
+  })
+
+  it("7. a rollback after a compact never removes compact history", () => {
+    // The failed text left RAM before the compact, so the compact row does not
+    // hold it. A rollback armed before the compact must change nothing in it.
+    const compactThenRollback = (tail: ContentBlock[], role: "user" | "assistant") => {
+      const records: SessionRecord[] = [
+        { kind: "user", ts: TS, content: "failed", id: "u0" },
+        {
+          kind: "compact",
+          ts: TS,
+          reason: "manual",
+          compactKind: "remote",
+          messagesBefore: 1,
+          messagesAfter: 1,
+          replacementMessages: [{ role, content: tail }],
+        },
+        { kind: "user_rollback", ts: TS, reason: "turn_error" },
+        { kind: "user", ts: TS, content: [{ type: "text", text: "new" }], id: "u1" },
+      ]
+      return foldRecordsForModel(records)
+    }
+    const kept = compactThenRollback([{ type: "text", text: "kept" }], "user")
+    expect(kept.map(textBlocksOf)).toEqual([["kept"], ["new"]])
+    const call = compactThenRollback(
+      [{ type: "tool_use", id: "tu1", name: "Bash", input: {} }],
+      "assistant",
+    )
+    expect(call.map((m) => m.role)).toEqual(["assistant", "user"])
   })
 
   it("lastTurnRoundCheckpoint returns null when user_rollback appears after last user record", () => {

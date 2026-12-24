@@ -90,7 +90,7 @@ export type InitialUserTurnDeps = RoundUserContentDeps
  * Build the first user message of a new turn, append it to history, persist
  * it, and emit `user_message`. Runtime markers follow orphan-repair results
  * because tool_result blocks must be immediately after their matching
- * tool_use.
+ * tool_use. Returns the added blocks, and whether a `user_rollback` was written.
  */
 export async function appendInitialUserTurn(
   deps: InitialUserTurnDeps,
@@ -101,7 +101,7 @@ export async function appendInitialUserTurn(
     turnContext: readonly HookContextEntry[] | undefined
     rollbackPendingUser?: UserRollbackReason | null
   },
-): Promise<boolean> {
+): Promise<{ added: ContentBlock[]; rolledBack: boolean }> {
   const { userText, orphanRepair, turnMarker } = opts
   const session = deps.sessionContext.take(deps.sideband, deps.messages)
   const initialUserContent = await buildInitialUserContent(
@@ -131,8 +131,8 @@ export async function appendInitialUserTurn(
   let rolledBack = false
   if (deps.sessionPersistence) {
     if (userRecordContent.length > 0) {
-      if (opts.rollbackPendingUser) {
-        deps.sessionPersistence.appendUserRollback?.(opts.rollbackPendingUser)
+      if (opts.rollbackPendingUser && deps.sessionPersistence.appendUserRollback) {
+        deps.sessionPersistence.appendUserRollback(opts.rollbackPendingUser)
         rolledBack = true
       }
       deps.sessionPersistence.appendUser(userRecordContent)
@@ -140,7 +140,7 @@ export async function appendInitialUserTurn(
     commitContributors(deps.promptContributors)
   }
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
-  return rolledBack
+  return { added: initialUserContent, rolledBack }
 }
 
 /** What {@link buildRoundUserContent} needs from the core. */

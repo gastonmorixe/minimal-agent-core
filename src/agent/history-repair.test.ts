@@ -42,7 +42,8 @@ describe("rollbackPendingTurn", () => {
     expect(messages.length).toBe(2)
   })
 
-  it("strips trailing non-tool_result blocks from a user message carrying tool_result and text", () => {
+  it("strips only the blocks of the failed turn from a message with a tool_result", () => {
+    const own = { type: "text" as const, text: "pending follow-up" }
     const messages: Message[] = [
       {
         role: "assistant",
@@ -52,14 +53,17 @@ describe("rollbackPendingTurn", () => {
         role: "user",
         content: [
           { type: "tool_result", tool_use_id: "call-1", content: "ok", is_error: false },
-          { type: "text", text: "pending follow-up" },
+          { type: "text", text: "queued" },
+          own,
         ],
       },
     ]
-    expect(rollbackPendingTurn(messages)).toBe(true)
+    expect(rollbackPendingTurn(messages)).toBe(false)
+    expect(rollbackPendingTurn(messages, [own])).toBe(true)
     expect(messages.length).toBe(2)
     expect(messages[1].content).toEqual([
       { type: "tool_result", tool_use_id: "call-1", content: "ok", is_error: false },
+      { type: "text", text: "queued" },
     ])
   })
 

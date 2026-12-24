@@ -213,6 +213,8 @@ export class AgentCore {
   private pendingTurnMarker: "aborted" | "resumed" | null = null
   /** One-shot durable rollback marker emitted right before the next persisted user turn. */
   private pendingUserRollback: UserRollbackReason | null = null
+  /** The blocks that the last new turn added, so a rollback removes only them. */
+  private turnBlocks: ContentBlock[] = []
   /** The run signal, the round request and the round, for a wrap-up (`wrap-up.ts`). */
   private wrapUp: WrapUpState = {}
   /** The idle beat of the active run (OP-14): a `status` beat after 30 s with no event. */
@@ -544,11 +546,10 @@ export class AgentCore {
 
   /** Roll back trailing unsent user content in memory and arm a durable rollback marker. */
   rollbackPendingTurn(): boolean {
-    const changed = this.liveSnapshot.clearIfChanged(rollbackPendingTurnImpl(this.messages))
-    if (changed) {
-      this.pendingUserRollback ??=
-        this.pendingTurnMarker === "aborted" ? "turn_aborted" : "turn_error"
-    }
+    const undone = rollbackPendingTurnImpl(this.messages, this.turnBlocks)
+    const changed = this.liveSnapshot.clearIfChanged(undone)
+    const reason = this.pendingTurnMarker === "aborted" ? "turn_aborted" : "turn_error"
+    if (changed) this.pendingUserRollback ??= reason
     return changed
   }
 
@@ -849,14 +850,15 @@ export class AgentCore {
       // blocks must be immediately after their matching tool_use.
       const turnMarker = this.pendingTurnMarker
       this.pendingTurnMarker = null
-      const rolled = await appendInitialUserTurn(this.roundUserContentDeps(), {
+      const turn = await appendInitialUserTurn(this.roundUserContentDeps(), {
         userText,
         orphanRepair: this.repairOrphanedToolUse(),
         turnMarker,
         turnContext: additionalContext,
         rollbackPendingUser: this.pendingUserRollback,
       })
-      if (rolled) this.pendingUserRollback = null
+      this.turnBlocks = turn.added
+      if (turn.rolledBack) this.pendingUserRollback = null
     }
 
     // Built for the live target. A target change builds it again (see the attempt loop).

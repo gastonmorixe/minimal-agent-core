@@ -324,6 +324,9 @@ function foldRecordsInternal(
   // truncation point in O(1). Entries pointing past the current end of
   // `messages` are pruned on rewind.
   const userIdToIndex = new Map<string, number>()
+  // Messages below this index come from the last applied compact. The failed
+  // text left RAM before that compact, so a `user_rollback` never goes below.
+  let compactFloor = 0
 
   // Which compact records to honor: all but the last `skipLastCompacts`.
   let compactOrdinal = 0
@@ -409,6 +412,7 @@ function foldRecordsInternal(
           if (rec.meta && messages.length === 0) checkpointMessages.add(restored)
           messages.push(restored)
         }
+        compactFloor = messages.length
         break
       }
       case "user": {
@@ -475,25 +479,28 @@ function foldRecordsInternal(
         break
       }
       case "user_rollback": {
+        // A resume took all trailing text into the draft. A failed turn wrote
+        // one `user` record, so only that record goes.
+        const all = rec.reason === "draft_replaced"
         const tail = messages[messages.length - 1]
         if (
+          all &&
+          messages.length > compactFloor &&
           tail?.role === "assistant" &&
           Array.isArray(tail.content) &&
           tail.content.some((b) => b.type === "tool_use")
         ) {
           messages.pop()
         }
-        while (messages.length > 0) {
+        while (messages.length > compactFloor) {
           const last = messages[messages.length - 1]
           if (last.role !== "user") break
-          if (checkpointMessages.has(last) || isCompactionCheckpointMessage(last, NO_SIDEBAND)) {
-            break
-          }
           if (Array.isArray(last.content) && last.content.some((b) => b.type === "tool_result")) {
-            last.content = last.content.filter((b) => b.type === "tool_result")
+            if (all) last.content = last.content.filter((b) => b.type === "tool_result")
             break
           }
           messages.pop()
+          if (!all) break
         }
         for (const [id, i] of userIdToIndex) {
           if (i >= messages.length) userIdToIndex.delete(id)
