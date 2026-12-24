@@ -396,24 +396,34 @@ describe("user_rollback and draft supersede", () => {
     return [...messages.flatMap(textBlocksOf), ...(pendingDraft ? [pendingDraft] : [])].join("\n\n")
   }
 
-  it("4e. an answered prompt stays after a failure in a later round, live and resumed", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ma-ur-4e-"))
-    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "4e", dir })
-    const runaway = new ToolArgsRunawayError({
-      tool: "X",
-      field: "id",
-      bytes: 4096,
-      codePoints: [],
-      rule: "repeat",
-    })
-    const agent = queueCore(store, [toolCall("u1"), runaway], ["queued"])
-    await drainRun(agent.run("prompt"))
-    expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued", "NOTE"])
-    agent.rollbackPendingTurn()
-    await drainRun(agent.run("retry"))
-    expect(agent.history().flatMap(textBlocksOf)).toEqual(["prompt", "queued", "retry"])
-    expect(resumedText("4e", dir)).toBe("prompt\n\nqueued\n\nretry")
+  const RUNAWAY = new ToolArgsRunawayError({
+    tool: "X",
+    field: "id",
+    bytes: 4096,
+    codePoints: [],
+    rule: "repeat",
   })
+  // Live and resumed history must hold the same text after a failed turn.
+  for (const c of [
+    { name: "tool round, queued text, note", round: true, queue: ["queued"], note: true },
+    { name: "tool round, note", round: true, queue: [], note: true },
+    { name: "tool round only", round: true, queue: [], note: false },
+    { name: "note, no tool round", round: false, queue: [], note: true },
+  ]) {
+    it(`4e. live equals resumed: ${c.name}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ma-ur-4e-"))
+      const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid: "4e", dir })
+      const script = [...(c.round ? [toolCall("u1")] : []), ...(c.note ? [RUNAWAY] : [])]
+      const agent = queueCore(store, script, [...c.queue])
+      await drainRun(agent.run("prompt"))
+      agent.rollbackPendingTurn()
+      await drainRun(agent.run("retry"))
+      // An answered prompt stays. A prompt with no answer goes.
+      const want = [...(c.round ? ["prompt"] : []), ...c.queue, "retry"]
+      expect(agent.history().flatMap(textBlocksOf)).toEqual(want)
+      expect(resumedText("4e", dir)).toBe(want.join("\n\n"))
+    })
+  }
 
   it("4f. a restored draft never takes queued text that came after a /continue", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ma-ur-4f-"))
@@ -437,6 +447,10 @@ describe("user_rollback and draft supersede", () => {
     await drainRun(agent.run("next"))
     expect(textBlocksOf(agent.history().at(-1))).toEqual(["queued-2", "next"])
     expect(loadSession("4f", dir).pendingDraft).toBe("queued-2\n\nnext")
+    // Known difference: the unsent draft stays in the file, before the answer to
+    // /continue. Its removal could lose text that is only in the editor.
+    expect(agent.history().flatMap(textBlocksOf)).toEqual(["go", "queued-2", "next"])
+    expect(resumedText("4f", dir)).toBe("go\n\nqueued-1\n\nqueued-2\n\nnext")
   })
 
   it("5. mid-tool crash (user go, orphan assistant tool_use) + user_rollback + user new + assistant ok", () => {
