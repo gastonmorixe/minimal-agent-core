@@ -121,14 +121,29 @@ function replayStream(
       }
       if (value !== undefined) controller.enqueue(value)
     },
-    async cancel(reason) {
-      // Cancel first, then release: `rest.cancel` needs the reader attached,
-      // and the lock stays ours until the cancel settles.
+    cancel(reason) {
+      // Call cancel now, while the reader is still attached: `rest.cancel`
+      // throws "The reader is not attached to a stream" after releaseLock.
+      // It starts at once (a source is cancelled before this returns); we do
+      // not wait for it to settle, because a source whose cancel never
+      // settles must not hold a complete reply (todo 005 review B). The lock
+      // is released when it settles, and its rejection is swallowed; until
+      // then nothing else reads this stream.
+      let pending: Promise<void> | undefined
       try {
-        await rest.cancel(reason)
-      } finally {
+        pending = rest.cancel(reason)
+      } catch {
+        // A cancel that throws synchronously still lets the lock go.
         rest.releaseLock()
+        return
       }
+      void pending.catch(() => {}).then(() => {
+        try {
+          rest.releaseLock()
+        } catch {
+          // Already released.
+        }
+      })
     },
   })
 }
@@ -174,6 +189,25 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
    * Default 0: stop at once. A value below the stream idle timeout.
    */
   stopGraceMs?: number
+  /**
+   * A longer wait, after {@link stopGraceMs}, while no trailing chunk has
+   * carried a usage count (`hasUsage`). A provider sends its usage chunk a
+   * little after `finish_reason`; without it the turn cost shows as 0
+   * (todo 005 review B). Default 0: the bay ends at {@link stopGraceMs}.
+   * `[DONE]` still ends the stream at once.
+   */
+  usageGraceMs?: number
+  /**
+   * True when a chunk carries a usage count (tokens). With it, the parser
+   * stops waiting for usage after the first such chunk.
+   */
+  hasUsage?: (chunk: T) => boolean
+  /**
+   * Called once when a grace deadline ends the stream with the socket still
+   * open (a reply that completed, then no more frames). The host writes it to
+   * its debug log; engine code never writes to stdio (S25).
+   */
+  onGraceExpired?: (detail: { waitedMs: number; usageSeen: boolean }) => void
 }
 
 /**
@@ -185,6 +219,25 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
 export const CHAT_REPLY_GRACE_MS = 250
 
 /**
+ * How long a chat stream waits for a usage chunk after `finish_reason` when
+ * none arrived in {@link CHAT_REPLY_GRACE_MS} (todo 005 review B).
+ */
+export const CHAT_USAGE_GRACE_MS = 2000
+
+/**
+ * The usage flag of a chat chunk: true when the chunk carries `usage`.
+ */
+export function chatHasUsage(chunk: { usage?: unknown }): boolean {
+  return chunk.usage != null
+}
+
+/**
+ * The stream watchdog's minimum: a stream that is not finished must stay
+ * below this idle time for the whole grace.
+ */
+export const STOP_GRACE_LIMIT_MS = 10_000
+
+/**
  * Stop condition for {@link parseSse} on an OpenAI Chat Completions stream: the
  * chunk that carries `finish_reason` completes the reply (todo 005). Pass it
  * with `stopGraceMs: CHAT_REPLY_GRACE_MS`.
@@ -193,6 +246,34 @@ export function chatReplyComplete(chunk: {
   choices?: ReadonlyArray<{ finish_reason?: string | null }>
 }): boolean {
   return chunk.choices?.some((c) => c.finish_reason != null && c.finish_reason !== "") ?? false
+}
+
+/**
+ * Stop condition for {@link parseSse} on an OpenAI Responses stream: the event
+ * that ends the reply (`response.completed`, `response.failed`,
+ * `response.incomplete`, todo 005 review B). The Responses translators handle
+ * those events themselves; the parser then stops after the grace instead of
+ * waiting for a socket the provider can keep open.
+ */
+export function responsesReplyComplete(chunk: { type?: unknown }): boolean {
+  return (
+    chunk.type === "response.completed" ||
+    chunk.type === "response.failed" ||
+    chunk.type === "response.incomplete"
+  )
+}
+
+/**
+ * Stop condition for {@link parseSse} on a Gemini (antigravity) stream: the
+ * frame whose candidate carries `finishReason` completes the reply (todo 005
+ * review B). The translator maps it to a stop reason and emits `message_stop`
+ * at the end of the loop.
+ */
+export function geminiReplyComplete(chunk: {
+  response?: { candidates?: ReadonlyArray<{ finishReason?: string }> }
+}): boolean {
+  const fr = chunk.response?.candidates?.[0]?.finishReason
+  return fr != null && fr !== ""
 }
 
 /**
@@ -248,32 +329,53 @@ export async function* parseSse<T>(
   const reader = await openPlaintextReader()
   let eof = false
   const stopAfter = opts?.stopAfter
-  const stopGraceMs = opts?.stopGraceMs ?? 0
-  // Set once the reply is complete: reads stop at this time (one deadline,
-  // not a fresh grace on each trailing chunk).
-  let deadline = 0
+  const stopGraceMs = Math.min(opts?.stopGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
+  const usageGraceMs = Math.min(opts?.usageGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
+  const hasUsage = opts?.hasUsage
+  // Set once the reply is complete: the time of the two deadlines, and
+  // whether a usage chunk arrived after it.
+  let completedAt = 0
+  let usageSeen = false
+
+  /**
+   * The next read, or `undefined` when the final grace deadline passed.
+   * After the short grace, it keeps waiting for a usage chunk until
+   * `usageGraceMs` when none arrived and `hasUsage` is set.
+   */
+  const readWithGrace = async (): Promise<{ done: boolean; value?: Uint8Array } | undefined> => {
+    if (completedAt === 0) return reader.read()
+    const waitingForUsage = usageGraceMs > stopGraceMs && hasUsage !== undefined && !usageSeen
+    while (true) {
+      const end = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs)
+      const left = end - Date.now()
+      if (left <= 0) return undefined
+      // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
+      const timer = AbortSignal.timeout(left)
+      const wait = new Promise<"grace">((resolve) => {
+        const stop = () => resolve("grace")
+        if (timer.aborted) return stop()
+        timer.addEventListener("abort", stop, { once: true })
+      })
+      const out = await Promise.race([reader.read(), wait])
+      if (out !== "grace") return out
+      if (!waitingForUsage) return undefined
+      // The short grace passed with no usage yet: the loop waits up to the
+      // usage grace for it.
+    }
+  }
 
   try {
     while (true) {
-      let result: { done: boolean; value?: Uint8Array }
-      if (deadline > 0) {
-        const left = deadline - Date.now()
-        if (left <= 0) break
-        // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
-        const timer = AbortSignal.timeout(left)
-        const wait = new Promise<{ done: true; value?: undefined }>((resolve) => {
-          const stop = () => resolve({ done: true })
-          if (timer.aborted) return stop()
-          timer.addEventListener("abort", stop, { once: true })
-        })
-        result = await Promise.race([reader.read(), wait])
-        if (result.done && timer.aborted) {
-          // The grace passed with the socket still open: stop here. eof stays
-          // false, so the finally cancels the wire.
-          break
+      const result = await readWithGrace()
+      if (result === undefined) {
+        // A grace deadline passed with the socket still open: stop here. eof
+        // stays false, so the finally cancels the wire.
+        try {
+          opts?.onGraceExpired?.({ waitedMs: Date.now() - completedAt, usageSeen })
+        } catch {
+          // A log line cannot fail a turn.
         }
-      } else {
-        result = await reader.read()
+        break
       }
       const { done, value } = result
       if (done) {
@@ -303,11 +405,12 @@ export async function* parseSse<T>(
           continue
         }
         yield chunk
-        // The reply completed. Read on only until the deadline (a trailing
-        // usage chunk or `[DONE]`), then stop; the finally cancels the wire.
-        if (stopAfter && deadline === 0 && stopAfter(chunk)) {
+        if (hasUsage?.(chunk)) usageSeen = true
+        // The reply completed: start the grace (a trailing usage chunk or
+        // [DONE]); the finally cancels the wire.
+        if (stopAfter?.(chunk) && completedAt === 0) {
           if (stopGraceMs <= 0) return
-          deadline = Date.now() + stopGraceMs
+          completedAt = Date.now()
         }
       }
     }
@@ -315,14 +418,19 @@ export async function* parseSse<T>(
     // The reply is complete (the consumer stopped reading). Cancel the wire
     // from our side: a provider that keeps the socket open must not stall the
     // turn until the stream watchdog fires and the request is sent again
-    // (todo 005).
+    // (todo 005). Start the cancel and do not wait for it without a limit: a
+    // source whose cancel never settles must not hold a complete reply.
     if (!eof) {
-      try {
-        await reader.cancel()
-      } catch {
-        // The upstream is already gone.
-      }
+      const cancelled = reader.cancel().catch(() => {})
+      void cancelled.then(() => {
+        try {
+          reader.releaseLock()
+        } catch {
+          // Already released.
+        }
+      })
+    } else {
+      reader.releaseLock()
     }
-    reader.releaseLock()
   }
 }

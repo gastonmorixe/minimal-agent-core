@@ -1,9 +1,13 @@
 import { describe, expect, it } from "bun:test"
+import { constants, createGzip } from "node:zlib"
 import {
   assertDecodableEncoding,
   CHAT_REPLY_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
+  geminiReplyComplete,
   parseSse,
+  responsesReplyComplete,
 } from "./sse-parser.ts"
 
 function enc(text: string): Uint8Array<ArrayBuffer> {
@@ -227,31 +231,78 @@ describe("parseSse early stop (todo 005)", () => {
   }
   const STOP = { stopAfter: chatReplyComplete, stopGraceMs: CHAT_REPLY_GRACE_MS }
 
-  /** A source that tracks its cancel, and (for `hold`) never closes. */
-  function source(bytes: Uint8Array, hold: boolean): {
-    stream: ReadableStream<Uint8Array>
-    cancelled: () => boolean
-  } {
+  /** A source that tracks its cancel, and (with `hold`) never closes. */
+  function source(
+    bytes: Uint8Array,
+    hold: boolean,
+    cancel?: () => void | Promise<void> | Promise<never>,
+  ): { stream: ReadableStream<Uint8Array>; cancelled: () => boolean } {
     let cancelled = false
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(bytes)
       },
-      pull() {
-        if (hold) return new Promise<void>(() => {})
-        return undefined
+      async pull() {
+        if (hold) await new Promise<void>(() => {})
       },
       cancel() {
         cancelled = true
+        return cancel?.()
       },
     })
     return { stream, cancelled: () => cancelled }
   }
 
+  /** gzip with a sync flush and no trailer: what a live server sends on an open stream. */
+  async function openGzip(text: string): Promise<Uint8Array<ArrayBuffer>> {
+    const gz = createGzip()
+    const parts: Buffer[] = []
+    gz.on("data", (d) => parts.push(d))
+    await new Promise<void>((resolve) => {
+      gz.write(text, () => gz.flush(constants.Z_SYNC_FLUSH, resolve))
+    })
+    // No gz.end(): the trailer never comes on an open stream.
+    return new Uint8Array(Buffer.concat(parts)) as Uint8Array<ArrayBuffer>
+  }
+
+  /** Three encodings of the same chat bytes: no [DONE], socket open. */
+  async function openBytes(): Promise<Array<[string, string | null, Uint8Array]>> {
+    return [
+      ["identity", null, enc(CHAT)],
+      ["gzip header, inflated body", "gzip", enc(CHAT)],
+      ["gzip, sync flush, open", "gzip", await openGzip(CHAT)],
+    ]
+  }
+
+  it("stops at finish_reason with no [DONE] and an open socket, and cancels the source", async () => {
+    for (const [name, encoding, bytes] of await openBytes()) {
+      const rejections: unknown[] = []
+      const onRejection = (e: unknown) => rejections.push(e)
+      process.on("unhandledRejection", onRejection)
+      try {
+        const src = source(bytes, true)
+        const t = Date.now()
+        const out = await collect(
+          parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }),
+        )
+        expect(out, name).toHaveLength(2)
+        expect(Date.now() - t, name).toBeLessThan(1000)
+        expect(src.cancelled(), name).toBe(true)
+        await Bun.sleep(20)
+        expect(rejections, name).toEqual([])
+      } finally {
+        process.off("unhandledRejection", onRejection)
+      }
+    }
+  }, 10_000)
+
   for (const [name, bytes] of [
     ["identity", enc(CHAT + "data: [DONE]\n\n")],
     ["gzip header, inflated body", enc(CHAT + "data: [DONE]\n\n")],
-    ["gzip header, compressed body", new Uint8Array(Bun.gzipSync(enc(CHAT + "data: [DONE]\n\n")))],
+    [
+      "gzip header, compressed body",
+      new Uint8Array(Bun.gzipSync(enc(CHAT + "data: [DONE]\n\n"))),
+    ],
   ] as const) {
     const encoding = name === "identity" ? null : "gzip"
 
@@ -261,23 +312,9 @@ describe("parseSse early stop (todo 005)", () => {
       process.on("unhandledRejection", onRejection)
       try {
         const src = source(bytes, true)
-        const out = await collect(parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }))
-        expect(out).toHaveLength(2)
-        expect(src.cancelled()).toBe(true)
-        await Bun.sleep(20)
-        expect(rejections).toEqual([])
-      } finally {
-        process.off("unhandledRejection", onRejection)
-      }
-    })
-
-    it(`${name}: an open socket stops after the grace and cancels the source`, async () => {
-      const rejections: unknown[] = []
-      const onRejection = (e: unknown) => rejections.push(e)
-      process.on("unhandledRejection", onRejection)
-      try {
-        const src = source(bytes, true)
-        const out = await collect(parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }))
+        const out = await collect(
+          parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }),
+        )
         expect(out).toHaveLength(2)
         expect(src.cancelled()).toBe(true)
         await Bun.sleep(20)
@@ -303,11 +340,158 @@ describe("parseSse early stop (todo 005)", () => {
     })
   }
 
-  it("takes a trailing usage chunk inside the grace", async () => {
+  it("takes a trailing usage chunk inside the short grace", async () => {
     const usage = 'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\n'
     const stream = streamFrom([enc(CHAT + usage)])
     const out = await collect(parseSse<ChatChunk>(stream, STOP))
     expect(out).toHaveLength(3)
     expect(out[2]).toMatchObject({ usage: { prompt_tokens: 1 } })
+  })
+
+  it("waits up to usageGraceMs for a usage chunk that comes after the short grace", async () => {
+    const usage = 'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\n'
+    let sent = 0
+    const src = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent === 0) {
+          sent = 1
+          controller.enqueue(enc(CHAT))
+          return
+        }
+        if (sent === 1) {
+          sent = 2
+          // 150 ms after finish_reason: past the short grace, inside the usage grace.
+          await Bun.sleep(150)
+          controller.enqueue(enc(usage))
+          return
+        }
+        await new Promise<void>(() => {})
+      },
+    })
+    const opts = {
+      stopAfter: chatReplyComplete,
+      stopGraceMs: 60,
+      usageGraceMs: 600,
+      hasUsage: chatHasUsage,
+    }
+    const out = await collect(parseSse<ChatChunk>(src, opts))
+    expect(out).toHaveLength(3)
+    expect(out[2]).toMatchObject({ usage: { prompt_tokens: 1 } })
+  }, 5_000)
+
+  it("ends right after the usage chunk when no more frames come", async () => {
+    const usage = 'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\n'
+    let sent = 0
+    const src = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent === 0) {
+          sent = 1
+          controller.enqueue(enc(CHAT))
+          return
+        }
+        if (sent === 1) {
+          sent = 2
+          await Bun.sleep(20)
+          controller.enqueue(enc(usage))
+          return
+        }
+        await new Promise<void>(() => {})
+      },
+    })
+    const t = Date.now()
+    const out = await collect(
+      parseSse<ChatChunk>(src, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: 60,
+        usageGraceMs: 3000,
+        hasUsage: chatHasUsage,
+      }),
+    )
+    expect(out).toHaveLength(3)
+    expect(Date.now() - t).toBeLessThan(300)
+  }, 5_000)
+
+  it("a source whose cancel never settles does not hold the reply", async () => {
+    const src = source(enc(CHAT), true, () => new Promise<never>(() => {}))
+    const t = Date.now()
+    const out = await collect(
+      parseSse<ChatChunk>(src.stream, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: 60,
+        usageGraceMs: 0,
+      }),
+    )
+    expect(out).toHaveLength(2)
+    expect(Date.now() - t).toBeLessThan(1000)
+    expect(src.cancelled()).toBe(true)
+  }, 5_000)
+
+  it("a cancel that rejects is swallowed", async () => {
+    const rejections: unknown[] = []
+    const onRejection = (e: unknown) => rejections.push(e)
+    process.on("unhandledRejection", onRejection)
+    try {
+      const src = source(enc(CHAT), true, () => Promise.reject(new Error("cancel failed")))
+      const out = await collect(
+        parseSse<ChatChunk>(src.stream, { stopAfter: chatReplyComplete, stopGraceMs: 60 }),
+      )
+      expect(out).toHaveLength(2)
+      await Bun.sleep(20)
+      expect(rejections).toEqual([])
+    } finally {
+      process.off("unhandledRejection", onRejection)
+    }
+  }, 5_000)
+})
+
+describe("parseSse stop predicates for the other surfaces (todo 005 review B)", () => {
+  it("stops a Responses stream at response.completed on an open socket", async () => {
+    const ev = (type: string) => `data: {"type":"${type}"}\n\n`
+    const bytes = new TextEncoder().encode(ev("response.output_text.delta") + ev("response.completed"))
+    let cancelled = false
+    const src = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes)
+      },
+      pull() {
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const out = await collect(
+      parseSse<{ type: string }>(src, {
+        stopAfter: responsesReplyComplete,
+        stopGraceMs: 60,
+      }),
+    )
+    expect(out.map((e) => e.type)).toEqual(["response.output_text.delta", "response.completed"])
+    expect(cancelled).toBe(true)
+  }, 5_000)
+
+  it("stops a Responses stream at response.failed and at response.incomplete", async () => {
+    for (const type of ["response.failed", "response.incomplete"]) {
+      const bytes = new TextEncoder().encode(`data: {"type":"${type}"}\n\n`)
+      const stream = streamFrom([bytes])
+      const out = await collect(
+        parseSse<{ type: string }>(stream, { stopAfter: responsesReplyComplete, stopGraceMs: 60 }),
+      )
+      expect(out.map((e) => e.type)).toEqual([type])
+    }
+  })
+
+  it("stops a Gemini stream at the frame with finishReason", async () => {
+    const bytes = new TextEncoder().encode(
+      'data: {"response":{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}]}}\n\n',
+    )
+    const stream = streamFrom([bytes])
+    const out = await collect(
+      parseSse<{ response?: { candidates?: Array<{ finishReason?: string }> } }>(stream, {
+        stopAfter: geminiReplyComplete,
+        stopGraceMs: 60,
+      }),
+    )
+    expect(out).toHaveLength(1)
   })
 })
