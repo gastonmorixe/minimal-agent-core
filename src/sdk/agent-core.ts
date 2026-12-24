@@ -14,6 +14,8 @@
  * @module sdk/agent-core
  */
 
+import { DELTA_COMPATIBLE_SURFACE_ID } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import { repairOrphanedToolUse as repairOrphanedToolUseImpl } from "../agent/history-repair.ts"
 import { detectStopNotice, type TurnNotice } from "../agent/turn-notice.ts"
@@ -84,17 +86,7 @@ import { type HostPorts, runPorts } from "./host-ports.ts"
 import { type IdleHeartbeat, startRunHeartbeat } from "./idle-heartbeat.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
 import { LiveSnapshotHolder, liveForkPortOf, liveSendChain } from "./live-fork.ts"
-import type {
-  AbortSignalProvider,
-  AgentCoreConfig,
-  MediaResolver,
-  ModeProvider,
-  PromptContributor,
-  SessionPersistence,
-  ToolAdvertisementFilter,
-  ToolExecutor,
-  ToolRegistry,
-} from "./ports.ts"
+import type { AgentCoreConfig, SessionPersistence } from "./ports.ts"
 import { createPreflightAsk, type PreflightAsk } from "./preflight-ask.ts"
 import { type RoundCheckpoint, TURN_START } from "./round-checkpoint.ts"
 import { type OutputStrictConfig, RunOutputStrict } from "./run-output-strict.ts"
@@ -111,6 +103,7 @@ import { decideNext, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { adoptionChange, TargetChange, type TargetChangeListener } from "./target-change.ts"
 import type { SwitchTargetCredentialNames } from "./target-credential-names.ts"
 import {
+  bindProxyUpstream,
   defaultModelFor,
   registeredModelsFor,
   resolveTargetSwitch,
@@ -183,20 +176,21 @@ export class AgentCore {
   /** Run source, main usage, cost and duration on the lifecycle payloads (phase 5). */
   private readonly turnFacts = new TurnFacts()
   private networkClient: import("../network/index.ts").NetworkClient | undefined
-  private toolRegistry: ToolRegistry
-  private toolFilter: ToolAdvertisementFilter | null
-  private toolExecutor: ToolExecutor
+  private readonly proxySpeedup: AgentCoreConfig["proxySpeedup"]
+  private toolRegistry: AgentCoreConfig["toolRegistry"]
+  private toolFilter: NonNullable<AgentCoreConfig["toolFilter"]> | null
+  private toolExecutor: AgentCoreConfig["toolExecutor"]
   sessionPersistence: SessionPersistence | null
   /** The audit writer of each control change (N2): reads this core's target and persistence. */
   private readonly controlAudit: ControlAuditor = controlAuditorOf(this)
-  private promptContributors: PromptContributor[]
+  private promptContributors: NonNullable<AgentCoreConfig["promptContributors"]>
   /** The core's one synthetic text resolver, shared with tool runs and the ModeManager. */
   readonly syntheticText: NonNullable<AgentCoreConfig["syntheticTextResolver"]>
   /** The one sideband API of the session (design step 5). `NO_SIDEBAND` when none is given. */
   readonly sideband: NonNullable<AgentCoreConfig["sideband"]>
-  private modeProvider: ModeProvider | null
-  private mediaResolver: MediaResolver | null
-  private abortSignalProvider: AbortSignalProvider | null
+  private modeProvider: NonNullable<AgentCoreConfig["modeProvider"]> | null
+  private mediaResolver: NonNullable<AgentCoreConfig["mediaResolver"]> | null
+  private abortSignalProvider: NonNullable<AgentCoreConfig["abortSignalProvider"]> | null
   private retryPolicy: RetryPolicyOptions
   /** Default `statusPort` / `pluginEvents` (S23, S28) for a call that sets neither. */
   private readonly defaultStatusPort: StatusPort | undefined
@@ -267,6 +261,7 @@ export class AgentCore {
     const chain = liveSendChain(config.sendFn, config.sideband, this.lifecycle, this.liveSnapshot)
     this.sendFn = this.turnFacts.wrapSend(chain)
     this.networkClient = config.networkClient
+    this.proxySpeedup = bindProxyUpstream(config, config).proxySpeedup
     this.toolRegistry = config.toolRegistry
     this.toolFilter = config.toolFilter ?? null
     this.toolExecutor = config.toolExecutor
@@ -388,6 +383,7 @@ export class AgentCore {
       registeredModelsFor,
       defaultModelFor,
       structuredOutputsRequired: (this.runOutputSchema ?? this.outputSchema) !== undefined,
+      ...(this.proxySpeedup ? { requiredSurfaceId: DELTA_COMPATIBLE_SURFACE_ID } : {}),
     })
     if (sel.auth !== undefined) this.auth = sel.auth
     if (targetsEqual(resolved.to, current)) {
@@ -668,6 +664,7 @@ export class AgentCore {
         diagnostics: this.diagnostics,
         credentialName: this.credentialName,
         networkClient: this.networkClient,
+        ...(this.proxySpeedup ? { proxySpeedup: this.proxySpeedup } : {}),
         effort: this.effort,
         runTemp: this.runTemp,
         speed: this.speed,
@@ -716,8 +713,9 @@ export class AgentCore {
    */
   async *run(
     userText: string,
-    opts?: AgentRunOptions,
+    runOpts?: AgentRunOptions,
   ): AsyncGenerator<string, TurnResult, undefined> {
+    const opts = bindProxyUpstream(runOpts, this.getTarget())
     let aborted = false
     this.turnFacts.start(opts?.source) // phase 5: source, usage, cost on each turn end
     this.runOutputSchema = opts?.outputSchema ?? this.pendingRunOutputSchema

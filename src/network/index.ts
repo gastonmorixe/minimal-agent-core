@@ -11,6 +11,11 @@ export {
   type NetworkRequestInput,
   withRequestDiagnostics,
 } from "./client.ts"
+export {
+  type DeltaProxyTransportOptions,
+  isNonStreamSideProbeLabel,
+  withDeltaProxyTransport,
+} from "./delta-proxy-transport.ts"
 export { applyPreferredDnsResultOrder, type DnsResultOrder } from "./dns-order.ts"
 export { FetchTransport } from "./fetch-transport.ts"
 export { Http2Transport } from "./http2-transport.ts"

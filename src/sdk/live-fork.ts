@@ -365,6 +365,9 @@ async function runFork(
     ...(snap.providerId !== undefined ? { selectedProviderId: snap.providerId } : {}),
     ...(snap.credentialName !== undefined ? { credentialName: snap.credentialName } : {}),
     ...(refs?.networkClient ? { networkClient: refs.networkClient } : {}),
+    // The same route as the live send. The overlay gives a fork its own wire
+    // session id and the full history, and keeps no state for it.
+    ...(refs?.proxySpeedup ? { proxySpeedup: refs.proxySpeedup } : {}),
     ...(refs?.diagnostics ? { diagnostics: refs.diagnostics } : {}),
     // Codec parity only: no inline tag handler runs on the fork output.
     ...(refs?.sideband ? { sideband: refs.sideband } : {}),

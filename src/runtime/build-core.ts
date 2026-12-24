@@ -80,6 +80,8 @@ export interface RuntimeCoreDeps {
   maxConcurrentToolCalls?: number
   sendFn?: TransportFn
   networkClient?: NetworkClient
+  /** Optional delta-proxy speedup configuration (`AgentCoreConfig.proxySpeedup`). */
+  proxySpeedup?: AgentCoreConfig["proxySpeedup"]
   toolRegistry?: ToolRegistry
   toolFilter?: ToolAdvertisementFilter
   toolExecutor?: ToolExecutor
@@ -144,6 +146,7 @@ export function buildRuntimeCore(deps: RuntimeCoreDeps): AgentCore {
       : {}),
     ...(deps.sendFn !== undefined ? { sendFn: deps.sendFn } : {}),
     ...(deps.networkClient !== undefined ? { networkClient: deps.networkClient } : {}),
+    ...(deps.proxySpeedup !== undefined ? { proxySpeedup: deps.proxySpeedup } : {}),
     ...(deps.eventSink !== undefined ? { eventSink: deps.eventSink } : {}),
     ...(deps.diagnostics !== undefined ? { diagnostics: deps.diagnostics } : {}),
     toolRegistry: deps.toolRegistry ?? EMPTY_TOOL_REGISTRY,

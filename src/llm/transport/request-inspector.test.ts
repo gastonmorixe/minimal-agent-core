@@ -399,6 +399,29 @@ describe("requestSnapshot — headers and body redaction", () => {
     expect(maskSecret("Basic abc")).toBe("Basic <redacted:3 chars>")
     expect(redactHeaderValue("accept", "sk-abcdefghijklmnopqrstuvwx")).toBe("<redacted:27 chars>")
   })
+
+  it("redacts x-delta-proxy-key and strips userinfo, query, and fragment from x-delta-upstream", () => {
+    const snap = requestSnapshot({ messages: [] } as never, {
+      headers: {
+        "X-Delta-Proxy-Key": "proxy-key-super-secret-0123456789999",
+        "X-Delta-Upstream": "https://user:pass@up.example.com:8443/v1/chat/completions?k=v#frag",
+      },
+    })
+    const h = snap.headers ?? {}
+    expect(h["x-delta-proxy-key"]).not.toContain("proxy-key-super-secret")
+    expect(h["x-delta-proxy-key"]).toBe("…9999")
+    expect(redactHeaderValue("x-delta-proxy-key", "short-key")).toBe("<redacted:9 chars>")
+    expect(h["x-delta-upstream"]).toBe("https://up.example.com:8443/v1/chat/completions")
+    expect(redactHeaderValue("x-delta-upstream", "not-a-valid-url")).toBe("[REDACTED]")
+  })
+
+  it("leaves the image data of a delta envelope out of the body", () => {
+    const media = [{ sha256: "abc", media_type: "image/png", data_b64: "aW1hZ2UtYnl0ZXM=" }]
+    const snap = requestSnapshot({ messages: [] } as never, {
+      body: JSON.stringify({ canon: 1, prefix_len: 0, media }),
+    })
+    expect(snap.body).toEqual({ canon: 1, prefix_len: 0 })
+  })
 })
 
 describe("review fixes: body key masking and maskSecret", () => {

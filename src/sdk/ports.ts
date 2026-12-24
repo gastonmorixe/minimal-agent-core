@@ -13,6 +13,7 @@
  * @module sdk/ports
  */
 
+import type { ProxySpeedupConfig } from "../../plugin-api/src/llm/delta-proxy.ts"
 import type { SidebandApi } from "../../plugin-api/src/types/sideband.ts"
 import type {
   SyntheticFacts,
@@ -694,6 +695,12 @@ export interface AgentCoreConfig {
    * engine never reads a global plugin-bus pointer.
    */
   pluginEvents?: PluginEventsPort
+  /**
+   * Optional delta-proxy speedup configuration for native Chat Completions
+   * providers. Forwarded to each send and enforces surface compatibility on
+   * mid-session target switches.
+   */
+  proxySpeedup?: ProxySpeedupConfig
 }
 
 export type {

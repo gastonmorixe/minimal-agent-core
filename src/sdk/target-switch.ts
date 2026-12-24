@@ -12,11 +12,13 @@ import type { ModelAdoptedNotice, NoticeTarget } from "../agent/turn-notice.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import { validateEffortForModel } from "../config/effort-resolution.ts"
 import {
+  findModel,
   listRegisteredModels,
   resolveModel,
   resolveModelForProvider,
 } from "../llm/model-registry.ts"
-import { normalizeModelForAPI } from "../llm/transport/types.ts"
+import { canonicalProviderId } from "../llm/provider-plugin.ts"
+import { normalizeModelForAPI, type SendOptions } from "../llm/transport/types.ts"
 
 import type { SwitchTargetCredentialNames } from "./target-credential-names.ts"
 
@@ -82,6 +84,38 @@ export interface TargetSwitchRegistry {
    * fail at the next request.
    */
   structuredOutputsRequired?: boolean
+  /**
+   * Required wire surface id for native providers (set when delta-proxy
+   * speedup is active). Switching to a non-`generic-endpoint` model with a
+   * different `surfaceId` throws atomically before any state mutates.
+   */
+  requiredSurfaceId?: string
+}
+
+/**
+ * Bind the `proxySpeedup.upstream` of `opts` to the provider of `target`, the
+ * target that is live when the core gets these options. After a switch to a
+ * different provider, the transport then uses the URL of that provider, and
+ * not this upstream. A binding that the host set stays.
+ *
+ * With no provider id, the provider of the model is used. When that is not
+ * known, the binding is `""`: it matches no provider, so no request uses the
+ * upstream.
+ *
+ * @param opts - Core config or run options. Never changed.
+ * @param target - The live provider and model.
+ * @returns `opts`, or a copy with the binding.
+ */
+export function bindProxyUpstream<T extends Pick<SendOptions, "proxySpeedup"> | undefined>(
+  opts: T,
+  target: Pick<TargetState, "providerId" | "model">,
+): T {
+  const proxy = opts?.proxySpeedup
+  if (!proxy?.upstream || proxy.upstreamProviderId !== undefined) return opts
+  const upstreamProviderId = target.providerId
+    ? canonicalProviderId(target.providerId)
+    : (findModel(normalizeModelForAPI(target.model))?.providerId ?? "")
+  return { ...opts, proxySpeedup: { ...proxy, upstreamProviderId } }
 }
 
 /** A target as notice data: no key for a value that is not set. */
@@ -241,6 +275,18 @@ export function resolveTargetSwitch(
     throw new Error(
       `model "${nextModelRaw}" has no structured outputs, and an output schema is set. ` +
         `Select a model with structured outputs.`,
+    )
+  }
+  if (
+    opts.requiredSurfaceId !== undefined &&
+    modelChanged &&
+    entry.providerId !== "generic-endpoint" &&
+    entry.surfaceId !== opts.requiredSurfaceId
+  ) {
+    throw new Error(
+      `model "${nextModelRaw}" (${entry.providerId}) uses surface "${entry.surfaceId}", ` +
+        `but active proxy speedup requires "${opts.requiredSurfaceId}". ` +
+        `Select a compatible model or restart without proxy speedup.`,
     )
   }
   // An explicit effort wins over the keep-or-reset rule; undefined effort
