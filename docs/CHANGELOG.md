@@ -4,123 +4,151 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T22:25:00-0500"
+updated-at: "2026-12-24T11:57:23-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-24-error-tool-result-media-hoist"
+    type: fix
+    status: released
+    version: "0.1.2"
+    detail: "The Anthropic Messages API rejects a tool_result with is_error true that holds a non-text block, for example the screenshot of a tool batch that failed later. The shared Anthropic request encoder (plugin-api/src/llm/anthropic-request.ts) now moves each image and document of an error tool_result after all the blocks of the message, and leaves the text '<type> <n> is attached after the tool results' in its place. Any other non-text block becomes a text placeholder. A tool_result that is not an error does not change."
   - id: "2026-12-23-todo-005-complete-reply-kept"
     type: fix
-    status: unreleased
-    detail: "Todo 005 review B. After the end event of a reply, a socket reset ends the stream normally, so a complete reply is not sent again. parseSse takes signal (a user abort is still thrown), an EOF wait that keeps HTTP/1.1 connections alive, and stop conditions for Responses, Anthropic and Gemini next to chat. A cancel that never settles no longer holds the turn, and frames that are already queued at the deadline are read. A reply that is cut before its end event still fails and is retried. Open: a watchdog limit that trips in the short grace of chat, Responses or Gemini still sends the request again."
+    status: released
+    version: "0.1.2"
+    detail: "Todo 005 review B. After the end event of a reply, a socket reset ends the stream normally, so a complete reply is not sent again. parseSse takes signal (a user abort is still thrown), and waits at least 50 ms for a clean end of the body, so that an HTTP/1.1 connection can be used again. New stop conditions next to chatReplyComplete: responsesReplyComplete, anthropicReplyComplete and geminiReplyComplete (Gemini waits up to 2 s for its final usage, GEMINI_USAGE_GRACE_MS). A provider plugin passes them as stopAfter. A cancel that never settles no longer holds the turn, and frames that are already queued at the deadline are read. A reply that is cut before its end event still fails and is retried. Open: a watchdog limit that trips in the short grace of chat, Responses or Gemini still sends the request again."
   - id: "2026-12-23-todo-005-gzip-early-stop"
     type: fix
-    status: unreleased
-    detail: "Todo 005 follow-up. replayStream.cancel (plugin-api/src/utils/sse-parser.ts) called rest.releaseLock() before rest.cancel(reason), so a gzip chat reply that stops early (finish_reason, [DONE], or a consumer that stops) threw an unhandled TypeError 'The reader is not attached to a stream' and the source was never cancelled. The body already inflated by fetch (gzip header) and a compressed body both hit it; ma-llm-opencode-go-plugin passes contentEncoding for chat, Anthropic and Responses streams. Now cancel is awaited first, then the lock released, and the source is cancelled. Tests: gzip early stop for [DONE], an open socket, and a consumer stop, plus a trailing usage chunk inside the grace."
+    status: released
+    version: "0.1.2"
+    detail: "Todo 005 follow-up. replayStream.cancel (plugin-api/src/utils/sse-parser.ts) called rest.releaseLock() before rest.cancel(reason), so a gzip chat reply that stops early (finish_reason, [DONE], or a consumer that stops) threw an unhandled TypeError 'The reader is not attached to a stream' and the source was never cancelled. The body already inflated by fetch (gzip header) and a compressed body both hit it; ma-llm-opencode-go-plugin passes contentEncoding for chat, Anthropic and Responses streams. Now cancel is called first, with no wait for it, and the lock is released when the cancel settles. Tests: gzip early stop for [DONE], an open socket, and a consumer stop, plus a trailing usage chunk inside the grace."
   - id: "2026-12-23-media-reject-recovery"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "When a provider rejects a request because of media input (image, document, audio, video), core strips every media block from the history, replaces each with a short text placeholder, emits one media_stripped warning notice, and resends the turn once. The media step runs inside sendAttemptLoop, after the thinking ladder step and before the auto-retry schedule, with the current ladder step; it adds one send to the bound (4 sends at most for one call), and an abort or a target change stops it. The placeholder keeps tool_use/tool_result pairing. The matcher is provider-neutral: a 400, 415 or 422 status (or no status), a refusal word and a media word in the same sentence (image_url, input_image and input_audio count); a limit word (size, format, dimension, count, resolution) in that sentence excludes it. No session latch: a later image is stripped again on the next rejection. The strip changes only memory, not the session log, so --resume loads the images again and pays one more rejected request. New TurnNotice kind media_stripped { severity: warn, model, count }; hosts must render it."
   - id: "2026-12-23-todo-005-reply-on-open-connection"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "Todo 005. parseSse takes stopAfter and stopGraceMs: a chat stream stops reading a short grace (CHAT_REPLY_GRACE_MS 250 ms) after finish_reason, taking a trailing usage chunk or [DONE] if it comes, then cancels the wire from our side. Before, a provider that kept the socket open after the reply held the turn until the stream watchdog fired stream_idle, and the request was sent again (the provider can bill it twice). A stream cut before finish_reason still fails and is retried."
   - id: "2026-12-23-thinking-history-keep-phase-2"
     type: feat
-    status: unreleased
-    detail: "Phase 2 of thinking-cache stability. The default stays strip: keep requires the explicit Capabilities.thinkingHistoryKeep flag (with priorThinking keep-all and explicit cache markers); every other model stays on strip. ThinkingPolicyRecord persists mode, ladderStep, reason, reprobeAfterCompactions, compactionsSinceLatch, keepFromAssistantIndex and ladder retry state (ladderRetryCount, nextLadderRetryAt, ladderRetryDelayMs, ladderRetryLimitReached) across save, resume and fork; a strip-to-keep resume removes prior assistant thinking once at that boundary, and a session that ran in keep before gets a cleaned policy record in strip. Remote compaction sends no thinking or redacted_thinking blocks; a turn that has only thinking gets the text block \"(thinking omitted)\" (in keep and in strip). A rejected kept history steps down the bounded ladder keep -> strip -> strip_all with at most 2 resends per turn and req.thinking unchanged; StreamedResponse.thinkingStripped latches a provider-side strip; post-compaction re-probes back off exponentially (cap 64). After strip_all exhaustion, automatic ladder retries wait 30 s, 2 min, 10 min, then 30 min (limit 4) and start each retry from strip; the schedule and count are saved across a restart, one retrying status event with a 30 s heartbeat is emitted during each wait, a target switch or an abort ends the wait and gives the attempt back, and after the fourth retry the turn pauses waiting with the pause error text saying that automatic retries are exhausted. strip mode never starts the ladder."
+    status: released
+    version: "0.1.2"
+    detail: "Phase 2 of thinking-cache stability. The default stays strip: keep requires the explicit Capabilities.thinkingHistoryKeep flag (with priorThinking keep-all and explicit cache markers); every other model stays on strip. The new session record thinking_policy (ThinkingPolicyRecord) persists mode, ladderStep, reason, reprobeAfterCompactions, compactionsSinceLatch, keepFromAssistantIndex and ladder retry state (ladderRetryCount, nextLadderRetryAt, ladderRetryDelayMs, ladderRetryLimitReached) across save, resume and fork; a strip-to-keep resume removes prior assistant thinking once at that boundary, and a session that ran in keep before gets a cleaned policy record in strip. Remote compaction sends no thinking or redacted_thinking blocks; a turn that has only thinking gets the text block \"(thinking omitted)\" (in keep and in strip). A rejected kept history steps down the bounded ladder keep -> strip -> strip_all with at most 2 resends per turn and req.thinking unchanged; StreamedResponse.thinkingStripped latches a provider-side strip; post-compaction re-probes back off exponentially (cap 64). After strip_all exhaustion, automatic ladder retries wait 30 s, 2 min, 10 min, then 30 min (limit 4) and start each retry from strip (a new turn that finds a scheduled retry sends at once, with no wait); the schedule and count are saved across a restart, one retrying status event with a 30 s heartbeat is emitted during each wait, a target switch or an abort ends the wait and gives the attempt back, and after the fourth retry the turn pauses waiting with the pause error text saying that automatic retries are exhausted. strip mode never starts the ladder."
   - id: "2026-12-23-cache-did-summary"
     type: feat
-    status: unreleased
-    detail: "Additive, todo 009 (Phase 3 of the thinking-cache work). New contract in ./plugin-api/types/cache-break (exported from ./plugin-api): CACHE_DID_SUMMARY = \"cache.didSummary\", CacheMissCategory = fixable | expected | external | unknown, CacheSummaryMiss and CacheSummaryPayload (one summary for each session, at the milestones, not one warning for each turn). The cache plugin sends it. Core sends and changes no request: a miss is a cost, never an error, and no resend."
+    status: released
+    version: "0.1.2"
+    detail: "Additive, todo 009 (Phase 3 of the thinking-cache work). New contract in ./plugin-api/types/cache-break (exported from ./plugin-api): CACHE_DID_SUMMARY = \"cache.didSummary\", CacheMissCategory = fixable | expected | external | unknown, CacheSummaryMiss and CacheSummaryPayload. The cache plugin sends the running summary of the session when its miss count is at a milestone (1, 3, 10, 30 and so on), not one warning for each turn. Core sends and changes no request: a miss is a cost, never an error, and no resend."
   - id: "2026-12-23-wrap-up-no-retry-after-cut"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "Todo 007. The wrap-up final turn no longer retries a watchdog cut of an attempt that was in flight: wrapUpRetryWaitMs returns undefined for the tags attempt_too_long and stream_idle (IN_FLIGHT_CUT_TAGS in src/sdk/wrap-up.ts). Before, the 18 s attempt limit (WRAP_UP_ATTEMPT_TIMEOUT_MS) cut the final request, and the final turn sent the same prompt again at once, about 18 s apart. The provider may still complete and bill the first request, so the same prompt was billed two times. The watchdog starts with the attempt, when the request body is in the network client, so a cut does not prove that the provider got no request. (stream_truncated has no class and never retried.) A transient failure before any request byte went out (for example network_error) and a short Retry-After still retry, inside the 40 s deadline."
+  - id: "2026-12-23-unknown-provider-code-retry-limit"
+    type: fix
+    status: released
+    version: "0.1.2"
+    detail: "Todo 004. A transient error that carries unknownProviderCode (set by the provider plugin: a code that is not a known transient fault, after the provider ran, for example content_policy_violation in a 200 stream) is retried at most 3 times in a round (MAX_UNKNOWN_PROVIDER_CODE_RETRIES). Then the turn pauses as waiting, with a message that names the code. withRetry throws the same message with code set. Before, the retry had no limit, and the provider can bill each repeat. An error with no unknownProviderCode (timeout, 5xx, rate limit, overload, dropped connection) keeps its unlimited retry."
   - id: "2026-12-23-plugin-subprocess-neutral-cwd"
     type: security
-    status: unreleased
-    detail: "Security (todo 003). Plugin subprocess handlers (tool, event, prompt fragment) start in a neutral empty folder, not in the project folder, so Bun reads no tsconfig.json, jsconfig.json, bunfig.toml or .env of the project. New exports in ./plugin-api/utils/self-spawn: PROJECT_CWD_ENV (MINIMAL_AGENT_CWD), PLUGIN_DIR_ENV (TUI_PLUGIN_DIR), pluginNeutralCwd(), pluginExecArgv() and hasBunShebang(). A command whose first line names bun is started by this Bun with BUN_ISOLATION_FLAGS before the script path. The project folder arrives as MINIMAL_AGENT_CWD and the package dir as TUI_PLUGIN_DIR. buildHandlerEnv sets MINIMAL_AGENT_CWD to process.cwd(). Change for plugins: a subprocess that reads $PWD for the project must read MINIMAL_AGENT_CWD instead."
+    status: released
+    version: "0.1.2"
+    detail: "Security (todo 003). Plugin subprocess handlers (tool, event, prompt fragment) start in a neutral empty folder, so Bun reads no tsconfig.json, jsconfig.json, bunfig.toml or .env of the project. New exports in ./plugin-api/utils/self-spawn: PROJECT_CWD_ENV (MINIMAL_AGENT_CWD), PLUGIN_DIR_ENV (TUI_PLUGIN_DIR), pluginNeutralCwd(), pluginExecArgv() and hasBunShebang(). A command whose first line names bun is started by this Bun with BUN_ISOLATION_FLAGS before the script path (a compiled binary starts the command as it is). The project folder arrives as MINIMAL_AGENT_CWD and the package dir as TUI_PLUGIN_DIR. buildHandlerEnv sets MINIMAL_AGENT_CWD to process.cwd(). BREAKING for plugins: before, a tool or event handler started in its package dir, and a prompt fragment started in the project folder. A handler that opens package files by a relative path must use TUI_PLUGIN_DIR, and a fragment that reads $PWD for the project must read MINIMAL_AGENT_CWD."
 
   - id: "2026-12-23-project-plugin-trust"
     type: security
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "New in ./host-kit/plugin-loader: gateProjectPlugins, approveProjectPlugins, projectTrustPath and TRUST_PROJECT_PLUGINS_ENV. A host passes its plugin roots through the gate, which removes each project root that the user did not approve. The approval is in <agent home>/project-plugins.json, by real path and content hash."
   - id: "2026-12-23-bun-isolation-flags"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "Security. New export BUN_ISOLATION_FLAGS in ./plugin-api/utils/self-spawn: --config=/dev/null, --no-env-file, --no-install, --tsconfig-override=/dev/null. From source, selfSpawn().agent() is [execPath, ...flags, argv[1]] and script() is [execPath, ...flags, devPath], so a child does not use the tsconfig.json or jsconfig.json paths (also of a parent folder, they can replace even the absolute entry script), run the bunfig.toml preload, read the .env, or install packages from the .npmrc registry of the folder where it starts. The override also applies to the script and its imports: plugin code from source cannot use tsconfig paths. The compiled argv and the MINIMAL_AGENT_BIN override do not change: an override that starts bun must carry the flags itself. A test that asserts an exact source argv must add the flags."
   - id: "2026-12-23-system-cache-marker-cap-2"
     type: change
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "Phase 1 of thinking-cache stability. buildAgentSystemBody (src/llm/system-prompt.ts) now emits at most 2 system cache markers: global scope on instructions, plus one per-session marker on the last per-session block (sessionContext when present, else afterInstructions). Previously both afterInstructions and sessionContext carried markers (3 system markers total), which forced rollingCacheOptions to drop the F1 rolling anchor marker under the 4-marker API cap. Freeing slot 3 lets the F1 anchor and tail markers fit (2 + 2 = 4) with zero drops in capCacheMarkers."
+  - id: "2026-12-23-plugin-lifecycle-daemon-lease"
+    type: feat
+    status: released
+    version: "0.1.2"
+    detail: "Plugin lifecycle. (1) New manifest field timeoutMs on a handler (positive integer): it replaces the default dispatch timeout of the loader. A module handler that ignores ctx.abort no longer holds the call: 20 ms after a timeout or an abort the call ends with an error result. (2) A tool result can set infraError (also from a json subprocess handler), and a timeout sets infraError timeout. A tool module can export recover(ctx): when it returns recovered true, the call is sent again, one time at most. (3) A handler module can export dispose(). New PluginLoader.dispose({graceMs?}) (default 1500 ms) and registerDisposer(fn). A host must call dispose. (4) New subpath ./plugin-api/utils/daemon-lease: acquireLease, refreshLease, releaseLease, sweepLeases, countLiveLeases, shouldBootSweep and createSessionLeaseHandle, for a daemon that many sessions share. The lease files are in <sock>.leases/<pid> and expire after 24 h with no refresh. (5) ./host-kit/plugin-loader exports childRegistry, DEFAULT_TERMINATE_GRACE_MS (1500) and terminateAllChildrenGraceful(graceMs?): SIGTERM to each child, then SIGKILL after the grace."
   - id: "2026-12-23-config-event-hooks"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.2"
     detail: "Additive. HookHandlerContext and CommandContext get hookEvents?: HookEvents {on(name, fn), isPrivate(name)} (plugin-api/types/plugin), one port for each session, so a config hook plugin can subscribe to an exact EventBus event. Events are public by default. Private in core: editor.key, editor.buffer.set, editor.buffer.changed, editor.submitted, history.edit.expanded, prompt.input.changed, prompt.inject, command.run, message.didSend, memory.saved, quota.headersReceived. prompt.submitted is public. New manifest field headless.privateEvents (exact <pluginId>.<name> names; a prefix check, not a proof of ownership; a core channel name is a manifest error). Delivery is by emit scope. Core does not filter on payload.sid (it can name a worker), so a script that needs only its own session must compare payload.sid with the top-level sid. In a scoped session, a command handler now gets the agent and env of that session. See docs/hooks.md."
   - id: "2026-12-23-claude-56-self-heal"
     type: fix
-    status: unreleased
-    detail: "Self-heal for Claude 5.6 edge cases. (1) New canonical stop reason schema_enforcement_failed (mapStopReason maps it). sendOnce discards such a response (src/sdk/schema-enforcement.ts): it never reaches history, persistence or tool dispatch. It becomes a transient error with the tag SCHEMA_ENFORCEMENT_FAILED_TAG, so the normal retry, backoff and retry-boundary path runs. The stop table bounds it: MAX_SCHEMA_ENFORCEMENT_RETRIES = 2 retries per round, then row 11 stop waiting (the checkpoint stays, the run can resume). (2) llm.request side calls never parse a schema_enforcement_failed text: reason invalid-json, detail schema_enforcement_failed. One attempt only, the caller plugin retries. (3) isThinkingHistoryRejection no longer matches the 5.6 \"bound to a different conversation\" 400. The anthropic plugin heals it with drop_block. A strip leaves a gap that fails the same prefix check, and the F2b strip latch held for the whole session."
+    status: released
+    version: "0.1.2"
+    detail: "Self-heal for Claude 5.6 edge cases. (1) New canonical stop reason schema_enforcement_failed (mapStopReason maps it). sendOnce discards such a response (src/sdk/schema-enforcement.ts): it never reaches history, persistence or tool dispatch. It becomes a transient error with the tag SCHEMA_ENFORCEMENT_FAILED_TAG, so the normal retry, backoff and retry-boundary path runs. The stop table bounds it: MAX_SCHEMA_ENFORCEMENT_RETRIES = 2 retries per round, then row 11 stop waiting (the checkpoint stays, the run can resume). (2) llm.request side calls never parse a schema_enforcement_failed text: reason invalid-json, detail schema_enforcement_failed. One attempt only, the caller plugin retries. A live fork gives an error result with the same detail. (3) isThinkingHistoryRejection no longer matches the 5.6 \"bound to a different conversation\" 400. The anthropic plugin heals it with drop_block. A strip leaves a gap that fails the same prefix check, and the F2b strip latch held for the whole session."
   - id: "2026-12-22-self-spawn-bun"
     type: fix
-    status: unreleased
+    status: released
   - id: "2026-12-19-session-target-match"
     type: feat
-    status: unreleased
+    status: released
   - id: "2026-12-15-stream-idle-300s-quota-wait"
     type: fix
-    status: unreleased
+    status: released
     detail: "Phase 0 of the antigravity stall fix (research PLAN track A). (1) The default mid-stream idle budget with no open block is now 300 s (was 30 s): DEFAULT_STREAM_IDLE_TIMEOUT_MS = DEFAULT_SILENT_BLOCK_IDLE_TIMEOUT_MS in src/llm/transport/watchdog.ts. Reason: Gemini sends a functionCall with all its args in one SSE frame, so a big tool argument gives 30 to 146 s of silence with no open block, and the 30 s budget cut each attempt. After an in-block canonical ping, the no-block budget is the keepalive budget (90 s): keepaliveIdleTimeout = min(idle, keepalive), the keepalive budget is no longer raised to the no-block idle. resolveStreamTimeouts: with no explicit and no env idle value, an env silent-block value also sets the no-block idle. Explicit SendOptions.streamIdleTimeoutMs (wrap-up 10 s) and MINIMAL_AGENT_STREAM_IDLE_TIMEOUT_MS still win. (2) After message_stop, a body that stays open closes after postStopGraceMs (default 10 s) of silence, with no error, no onStall and no retry (before: no limit). (3) classifyError(err, nowMs?) turns a transient rate_limit_error with a Retry-After longer than LONG_RETRY_AFTER_MS (300 s) into recoverable + wait_for_quota with resetAt = now + Retry-After and resetSource retry-after (before: a blind sleep, 5.5 days in one live case).. The agent loop and withRetry pass the retry clock now. SYSTEM_CLOCK.sleep sleeps in slices of at most 60 s (MAX_SLEEP_SLICE_MS, sliceSleep). (4) The wrap-up final turn does not retry an error with resetAt (a quota wait), and retries a short Retry-After only when retryAfterMs <= left - WRAP_UP_RETRY_MIN_MS (wrapUpRetryWaitMs). Review fixes: (5) the Retry-After promotion applies to each transient error type, not only rate_limit_error. (6) A compaction summary with a quota wait waits until resetAt (src/agent/run-compact-quota-wait.ts) and keeps the history, no stub. (7) resolveStreamTimeouts clamps both block budgets up to a configured no-block idle; the watchdog clamps neither. (8) The post-stop close aborts with PostStopCloseError (isPostStopClose)."
   - id: "2026-11-27-plugin-prompt-diet-tests"
     type: chore
-    status: unreleased
+    status: released
     detail: "Tests only (337dde3). The plugins prompt diet removes the PROMPT.md of schedule and diff-view (13 plugins with tools no longer add a system prompt section, their usage text is in their tool descriptions). src/plugins/schedule.load.integration.test.ts now checks that schedule adds no system prompt section and that the ScheduleCronList and ScheduleCronDelete descriptions name /loop. src/plugins/integration.test.ts checks that diff-view adds no section and that the block has no <ma::plugins> envelope or <ma::plugin id=> block. The rule that a tool plugin section is named by its tool keeps its own tests (loader/helpers.test.ts, loader.prompt.test.ts, synthetic fixture plugins). No code change."
   - id: "2026-11-27-tool-result-media-hoist"
     type: fix
-    status: unreleased
+    status: released
     detail: "An image in a tool_result now reaches an OpenAI Chat model. Before, the Chat encoder sent only the text of a tool result, so the image was lost. New public subpath ./plugin-api/llm/tool-result-media: hoistToolResultMedia(messages) and TOOL_RESULT_MEDIA_TEXT {marker(n, kind?), label(id)}. Pure: the same array comes back when no tool result has media. In a message, each media block (image, audio, video, file) of a tool_result becomes the text marker '<kind> <n> is attached after the tool results' (n counts across the message, from 1). After the last tool_result and before the other blocks of the message come one label 'Images from tool result <id>:' and the media of each tool result that had media, in order. The tool_result keeps its id, isError and other keys. A run of consecutive role tool messages is one group: one user message after the last one holds a label and the media for each tool message with media (OpenAI Chat and Ollama reject a user message between the tool messages of one turn). The id in a label is cut to [A-Za-z0-9_-], 64 chars max, else unknown. buildOpenAIChatBody runs it, so the image goes as image_url in a user message after all the tool messages. Run it after the modality check: a model with no image input has placeholders and nothing moves. The plugins encoders use it too."
   - id: "2026-11-27-subprocess-tool-attachments"
     type: feat
-    status: unreleased
+    status: released
     detail: "Additive. A subprocess tool handler can send attachments, so a plugin in any language can return a screenshot. New manifest field handler.output: text | json on a subprocess handler (ManifestHandlerEntry). Default text: no change, all of stdout is the content. json: stdout is one JSON object with the tool_result fields (content string, is_error, display, displayHeader, displayFooter, suppressToolTime, attachments; kind optional, must be tool_result). A non-zero exit sets is_error. Stdout that is not such an object is the content with is_error: true and a subprocess.json-invalid warning {exe, bytes (UTF-8 bytes of stdout), code}. A bad output value fails the manifest. New plugin-api type ToolAttachmentWire {base64: string, mimeType?, label?}. TUIResult attachments is now ReadonlyArray<ToolAttachment | ToolAttachmentWire>. PluginLoader.dispatch decodes each wire entry to bytes for every tool handler (subprocess and module), before the tool round (src/plugins/loader/attachment-wire.ts). Rules: strict standard base64 (A-Z a-z 0-9 + /, length a multiple of 4, 0 to 2 = only at the end, no whitespace, not empty). The string length is checked before the decode: max 44739244 characters (MAX_ATTACHMENT_BASE64_CHARS, the base64 length of MAX_ATTACHMENT_BYTES), then the decoded size against MAX_ATTACHMENT_BYTES. Max 8 wire entries for each result (MAX_WIRE_ATTACHMENTS), and max 64 MiB decoded for all of them (MAX_WIRE_TOTAL_BYTES, checked from the base64 lengths before the decode). A dropped entry gets tool-attachment.invalid {pluginId, tool, index, reason: base64-not-string, base64-too-long, base64-invalid, too-large, too-many, total-too-large}, keeps its place (so a later file keeps its number) and the tool call does not fail. Limit: the subprocess stdout cap is 5 MiB (MAX_STDOUT_BYTES in src/plugins/loader/helpers.ts) and counts the JSON text, so base64 of about 3.7 MiB of bytes fits. Over the cap the call fails with tool_result.subprocess_overflow, as before."
   - id: "2026-11-27-plugin-tool-attachments"
     type: feat
-    status: unreleased
+    status: released
     detail: "Additive. The tool_result arm of TUIResult gets attachments?: ReadonlyArray<ToolAttachment>, with the new type ToolAttachment {bytes: Uint8Array, mimeType?: string, label?: string}. Core saves each attachment in the session blob dir as <toolUseId>-<n>.<ext> (n is the array position from 1, also when an earlier entry is ignored; ext from the magic bytes, else bin; an id with characters outside [A-Za-z0-9_-] gets them changed to _ and a suffix of 8 hex of its sha256). New BlobStore.writeAttachment(toolUseId, n, ext, bytes) writes the file, and BlobStore.list(), stats() and the LRU caps (maxBlobsPerSession, maxBytesPerSession) now count these files (id: the file name); the .raw form has no change. Then each attachment goes through the Read media gate (decideReadFile). A maximum of 3 image blocks for each result (MAX_ATTACHMENT_IMAGES): the last image entries win the slots, so a plugin puts the newest image last. Each attachment gets a binary-result tag (mime: the sniffed type, else the mimeType hint; size, path, sha256, tool, label). Over MAX_ATTACHMENT_BYTES (32 MiB, 1/8 of the default session cap) or over a lower maxBytesPerSession: no file, no gate, the tool_text.Read.too_large text and a tag with no path. The store off or absent: no file, the gate still runs. The data-URI scrub of the plugin body now runs before the attachment lines go in, so a data URI in the body is still scrubbed. Core ignores an entry whose bytes is not a Uint8Array (a subprocess handler sends the base64 wire form, see 2026-11-27-subprocess-tool-attachments). label is trimmed, cut to 80 characters and escaped by the codec; the tag shows it only when the binary-result kind of the loaded manifest declares a label attr, else the codec drops it. A failed write emits tool-attachment.write-failed {tool, file}."
   - id: "2026-11-27-side-call-session-credential"
     type: fix
-    status: unreleased
+    status: released
     detail: "Plugin side calls (llm.request and llm.complete, used by the title plugin) now send with the credential of the session, not the store default of the provider (the auto name with the lowest number). With 2 or more stored credentials of one provider and a session pinned to another one, the API could refuse the title call (HTTP 403). The name comes from the session scope target, else from the new BuildHostOptions.target (the loader passes its targetSource, the live target of a host with one session). A scope target wins, and a scope with no name does not read BuildHostOptions.target. The name counts only when the target names the provider of the model. Both calls pass it to resolveStartupAuth and set SendOptions.credentialName, because the transport reads the store again. LlmSideDeps.resolveAuth gets an optional 3rd arg credentialName; new optional dep LlmSideDeps.sessionCredentialName(providerId). No target or no name: the provider default, as before."
   - id: "2026-11-23-sideband-display-handlers"
     type: feat
-    status: unreleased
+    status: released
     detail: "Additive. A manifest sideband kind can declare display: {handler: {type: module, path, export?: default}, host?: boolean}. Only the owner of the kind loads it (else sideband.display-not-owner); a bad display drops the display only (sideband_display_invalid) and keeps the kind. SidebandApi gets hasDisplay(kind), displayNode(node, opts) and display(text, opts) -> {segments, changed}; SidebandDisplay {label, text?, truncated?, missing?}. Each handler call is sync: a throw (also a throwing getter on the result), a thenable or a bad result gives no display and one sideband.display-failed warning for each kind. Core cleans the label (no escapes or control chars, 80 cells) and drops text in label mode. loadSidebandOnly takes display: {hostOptions?}; without it nothing new loads. New subpath ./plugin-api/utils/display-format (displayMarkdown, displayXml, fenceFor, openFence, xmlSafe). displayMarkdown never closes a user fence: inside an open backtick fence the node fence is tildes, inside an open tilde fence it is backticks, else backticks longer than each backtick run of the text. sessions:files: during a display call for a sid, read, readHead, stat and usage also accept that sid when it is safe and has a session file, also when the process does not own it (a dump of an old session); create keeps the owned rule. The read scope opens only for a trusted caller: a host (the loader API, loadSidebandOnly) or a plugin with sessions:read. Each other plugin ctx.sideband (tool, event, hook, fragment, synthetic text, prompt template, provider RunContext) is a view with no read scope, so a display there reads only owned sessions (new sidebandForPlugin(api, capabilities) in ./host/sideband). Accepted risk: a plugin with sessions:read can read the display files of another session through its display, the same reach that sessions:read already gives. Reads now open with O_RDONLY|O_NOFOLLOW|O_NONBLOCK and fstat: a symlink, FIFO, socket or dir gives null (O_NOFOLLOW checks only the last path part; on Windows the flags are 0, so there is no symlink guard). read takes opts.maxBytes; new optional readHead(sid, name, maxBytes) -> {text, bytes, truncated}, cut on a UTF-8 boundary."
   - id: "2026-11-22-sessions-files-capability"
     type: feat
-    status: unreleased
+    status: released
     detail: "Additive (paste plugin v3, B2). New capability sessions:files (in both capability lists): host.sessionFiles (SessionFilesApi: create, read, stat, usage) stores immutable UTF-8 files at <sessionsDir>/<sid>.files/<pluginId>/<name>. create is exclusive (tmp file, fsync, link; gives ok, exists, over-cap or error, never throws, never overwrites). Dirs 0700, files 0600, made on the first create. Caps: 32 MB for each file and 256 MB for each plugin dir of a sid, read from the disk at each create (two API instances share them). New public subpath ./host/session-files: createSessionFilesApi({sessionsDir, pluginId, caps?}) and the types SessionFilesApi, SessionFileCreate. SessionStore.fork hard-links <sid>.files/** to the new sid (copy on EXDEV); cleanupIfUnused removes <sid>.files/. Owned sid: the sid must be safe and have a session file (<sid>.jsonl); the core host also requires that the process owns it (scope sid, process sid or the host isOwnedSession), as sessions:meta does. A rejected sid gives error (create, no dir), null (read, stat) or zeros (usage). createSessionFilesApi takes an optional isOwnedSession. An unsafe plugin id that declares sessions:files emits one warning. See docs/changes/2026-11-22-sessions-files.md."
   - id: "2026-11-22-hook-host-opt-in"
     type: feat
-    status: unreleased
+    status: released
     detail: "Additive (paste plugin v3, B4). A manifest hook subscription accepts host: boolean, as an event subscription does. With host: true, the handler gets ctx.host (HookHandlerContext.host), the capability host of the plugin with only the manifest capabilities. Without it, no host."
   - id: "2026-11-22-inline-kinds-not-attachments"
     type: fix
-    status: unreleased
+    status: released
     detail: "A registered sideband kind with placement inline (intercom-peer, redacted-asset) is no longer a harness attachment (isRuntimeAttachmentText rule 1). A user message that starts with such a tag is now kept in replay, the resume draft and sessions:read body parts, and a tag-only block gets no restore mark."
   - id: "2026-11-22-send-budget-after-will-send"
     type: fix
-    status: unreleased
+    status: released
     detail: "wrapTransportWithLifecycle computes maxTokens again (resolveMaxOutputTokens) when a message.willSend listener changed the messages or the system. A listener that grew a message on a model whose output shares the context window no longer gives context_length_exceeded. The cap only gets smaller."
   - id: "2026-11-22-paste-code-leaves-core"
     type: refactor
-    status: unreleased
+    status: released
     detail: "BREAKING (paste plugin v3, phase A). The paste and clipboard code left core; the CLI owns it with the same API (src/paste/paste-intercept.ts, clipboard.ts, clipboard-token.ts, detect.ts). Removed subpaths: ./host/paste-intercept (mediaPasteInterceptor, acceptOrWarn), ./host/clipboard (readClipboardImage, clipboardImage, clipboardImageSync, hasClipboardImage, clipboardChangeCount, clipboardText) and ./host/clipboard-token (clipboardImageToken). This reverses the 2026-11-11-presentation-subpaths-leave-core note that ./host/paste-intercept stays. New public subpath ./host-kit/media: checkMedia, defaultMediaLimits, getSessionMediaRegistry, createMediaRegistry, formatMediaToken, parseMediaTokens, resolveModelMediaContext, isTypedMediaPath, processDiagnostics and the types SyntheticTextResolver, Diagnostics, MediaRegistry, MediaLimits, ModelMediaContext and Verdict. No behavior change. New guards: public-api.test.ts bans the 3 old subpaths, and core-boundary-guard.test.ts scans all non-test src/** for the old media file imports and the clipboard tokens. The media registry origin tag clipboard stays."
   - id: "2026-11-21-remove-tool-output-conventions"
     type: change
-    status: unreleased
+    status: released
     detail: "BREAKING. Removed: the tool-output-conventions system-prompt part, its slot, the --system-tool-output-conventions / -file / --no- flags, the env vars and the config keys. SystemPromptSlot is now only instructions. Removed with it: the text.system.toolOutputConventions contract, the toolOutputConventions override part (SystemPromptOverrides, StartupProfilePartName, SystemSlotId), the config keys systemPrompt.toolOutputConventions(File), the env vars MINIMAL_AGENT_SYSTEM_TOOL_OUTPUT_CONVENTIONS(_FILE), SystemPromptPartsContext.blobStoreEnabled, ToolExecutor.blobStoreEnabled, ComputeStartupHashesInput.blobStoreEnabled and InstructionsBlockOptions.blobStoreEnabled. The harness still writes blobs and still adds the raw-output footer and the output-preview annotation. Breaking: old flags now fail as unknown flags; the system prompt bytes change (one prompt cache miss). The startup systemHash changes. The first resume of an old session shows the drift warning one time. After that, the hash does not depend on the blob-store setting. A manifest that declares the slot `toolOutputConventions` now fails `systemPromptBase` validation, and the diagnostic names the slot (prompt.system_base_data_invalid has the attrs pluginId, field and slot). An old <sid>.profile.json that has the toolOutputConventions part still loads: the parser ignores that part (REMOVED_PART_NAMES)."
   - id: "2026-11-21-sideband-trailing-full-region"
     type: fix
-    status: unreleased
+    status: released
     detail: "SidebandApi.trailing (src/sideband/api.ts) gave only the last part of an end region when the codec hint (trailingStart) knew only some kinds. The real hint does not know raw-output, so a tool result that ends with raw-output + output-preview (+ mode-active) gave only the preview (and mode-active), and bodyEnd fell after the raw-output tag. Callers that cut the body with it (CLI findAnnotationStart, replay stripTrailingAnnotations, the Read highlight path) kept the raw-output tag in the body. Now, after an accepted hint, trailing adds the nodes that end right before the region (a parse of the text before it, at most 16 passes). The old doc limit ('a hint that finds only the last part of a region is not detected') is gone. Model bytes do not change."
   - id: "2026-11-20-startup-profile-removed-loop-safety"
     type: fix
@@ -512,6 +540,10 @@ write-ups live under [`docs/changes/`](changes/); research handoffs under
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-24 and earlier
+
+The entries in the frontmatter with `version: "0.1.2"` are the full list of the changes since 0.1.1.
+
 BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Precedence is project > user > embedded.
 
 ### Fixed
@@ -548,8 +580,7 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
   run `bun install` in the plugin. The compiled argv and the
   `MINIMAL_AGENT_BIN` override do not change. An override that starts `bun`
   must carry the flags itself. This is only about the files that Bun reads.
-  The loader still runs the plugins of the `project` root with no trust
-  prompt.
+  The trust of project plugins is the entry above.
 
 - 2026-12-23: **Self-heal for Claude 5.6 stop and history errors.** A
   response with the new stop reason `schema_enforcement_failed` is discarded:
@@ -580,9 +611,9 @@ BREAKING: remove the home plugin root tier (PluginRoots.home, homeDir). Preceden
   `plugin-api/types/cache-break` (exported from `./plugin-api`) adds
   `CACHE_DID_SUMMARY`, the type `CacheMissCategory` (`fixable`, `expected`,
   `external`, `unknown`), `CacheSummaryMiss` and `CacheSummaryPayload`. The
-  cache plugin (`ma-cache-plugin`) sends ONE `cache.didSummary` bus event for
-  each session at the milestones instead of one warning for each turn. A
-  summary is loud only for a `fixable` miss with a real cost. A miss is a
+  cache plugin (`ma-cache-plugin`) sends the running summary of the session
+  when its miss count is at a milestone (1, 3, 10, 30 and so on), not one
+  warning for each turn. A summary is loud only for a `fixable` miss with a real cost. A miss is a
   cost, never an error: core changes no request and sends no resend.
 - 2026-12-23: **`ctx.hookEvents` for configuration hooks.** Hook and command
   handlers get an optional port, `HookEvents` in `plugin-api/types/plugin`,
