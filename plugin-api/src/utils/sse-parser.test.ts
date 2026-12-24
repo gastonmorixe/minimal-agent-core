@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test"
-import { assertDecodableEncoding, parseSse } from "./sse-parser.ts"
+import {
+  assertDecodableEncoding,
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "./sse-parser.ts"
 
 function enc(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>
@@ -209,5 +214,100 @@ describe("parseSse content-encoding guard", () => {
     const stream = streamFrom([])
     const result = await collect(parseSse(stream, { contentEncoding: "gzip" }))
     expect(result).toEqual([])
+  })
+})
+
+describe("parseSse early stop (todo 005)", () => {
+  const CHAT =
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n' +
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+  type ChatChunk = {
+    choices?: ReadonlyArray<{ finish_reason?: string | null }>
+    usage?: { prompt_tokens?: number }
+  }
+  const STOP = { stopAfter: chatReplyComplete, stopGraceMs: CHAT_REPLY_GRACE_MS }
+
+  /** A source that tracks its cancel, and (for `hold`) never closes. */
+  function source(bytes: Uint8Array, hold: boolean): {
+    stream: ReadableStream<Uint8Array>
+    cancelled: () => boolean
+  } {
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+      },
+      pull() {
+        if (hold) return new Promise<void>(() => {})
+        return undefined
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    return { stream, cancelled: () => cancelled }
+  }
+
+  for (const [name, bytes] of [
+    ["identity", enc(CHAT + "data: [DONE]\n\n")],
+    ["gzip header, inflated body", enc(CHAT + "data: [DONE]\n\n")],
+    ["gzip header, compressed body", new Uint8Array(Bun.gzipSync(enc(CHAT + "data: [DONE]\n\n")))],
+  ] as const) {
+    const encoding = name === "identity" ? null : "gzip"
+
+    it(`${name}: [DONE] cancels the source and gives no unhandled rejection`, async () => {
+      const rejections: unknown[] = []
+      const onRejection = (e: unknown) => rejections.push(e)
+      process.on("unhandledRejection", onRejection)
+      try {
+        const src = source(bytes, true)
+        const out = await collect(parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }))
+        expect(out).toHaveLength(2)
+        expect(src.cancelled()).toBe(true)
+        await Bun.sleep(20)
+        expect(rejections).toEqual([])
+      } finally {
+        process.off("unhandledRejection", onRejection)
+      }
+    })
+
+    it(`${name}: an open socket stops after the grace and cancels the source`, async () => {
+      const rejections: unknown[] = []
+      const onRejection = (e: unknown) => rejections.push(e)
+      process.on("unhandledRejection", onRejection)
+      try {
+        const src = source(bytes, true)
+        const out = await collect(parseSse<ChatChunk>(src.stream, { contentEncoding: encoding, ...STOP }))
+        expect(out).toHaveLength(2)
+        expect(src.cancelled()).toBe(true)
+        await Bun.sleep(20)
+        expect(rejections).toEqual([])
+      } finally {
+        process.off("unhandledRejection", onRejection)
+      }
+    })
+
+    it(`${name}: a consumer that stops early cancels the source`, async () => {
+      const rejections: unknown[] = []
+      const onRejection = (e: unknown) => rejections.push(e)
+      process.on("unhandledRejection", onRejection)
+      try {
+        const src = source(bytes, true)
+        for await (const _ of parseSse<ChatChunk>(src.stream, { contentEncoding: encoding })) break
+        await Bun.sleep(20)
+        expect(src.cancelled()).toBe(true)
+        expect(rejections).toEqual([])
+      } finally {
+        process.off("unhandledRejection", onRejection)
+      }
+    })
+  }
+
+  it("takes a trailing usage chunk inside the grace", async () => {
+    const usage = 'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\n'
+    const stream = streamFrom([enc(CHAT + usage)])
+    const out = await collect(parseSse<ChatChunk>(stream, STOP))
+    expect(out).toHaveLength(3)
+    expect(out[2]).toMatchObject({ usage: { prompt_tokens: 1 } })
   })
 })

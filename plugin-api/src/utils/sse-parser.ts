@@ -121,9 +121,14 @@ function replayStream(
       }
       if (value !== undefined) controller.enqueue(value)
     },
-    cancel(reason) {
-      rest.releaseLock()
-      void rest.cancel(reason)
+    async cancel(reason) {
+      // Cancel first, then release: `rest.cancel` needs the reader attached,
+      // and the lock stays ours until the cancel settles.
+      try {
+        await rest.cancel(reason)
+      } finally {
+        rest.releaseLock()
+      }
     },
   })
 }

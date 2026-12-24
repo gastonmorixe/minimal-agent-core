@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T19:49:23-0500"
+updated-at: "2026-12-23T19:58:12-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-todo-005-gzip-early-stop"
+    type: fix
+    status: unreleased
+    detail: "Todo 005 follow-up. replayStream.cancel (plugin-api/src/utils/sse-parser.ts) called rest.releaseLock() before rest.cancel(reason), so a gzip chat reply that stops early (finish_reason, [DONE], or a consumer that stops) threw an unhandled TypeError 'The reader is not attached to a stream' and the source was never cancelled. The body already inflated by fetch (gzip header) and a compressed body both hit it; ma-llm-opencode-go-plugin passes contentEncoding for chat, Anthropic and Responses streams. Now cancel is awaited first, then the lock released, and the source is cancelled. Tests: gzip early stop for [DONE], an open socket, and a consumer stop, plus a trailing usage chunk inside the grace."
   - id: "2026-12-23-todo-005-reply-on-open-connection"
     type: fix
     status: unreleased
