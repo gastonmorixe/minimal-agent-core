@@ -13,7 +13,8 @@
  * @module sdk/ports
  */
 
-import type { ProxySpeedupConfig } from "../../plugin-api/src/llm/delta-proxy.ts"
+import type { ProxySpeedupConfig } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import type { SidebandApi } from "../../plugin-api/src/types/sideband.ts"
 import type {
   SyntheticFacts,

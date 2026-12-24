@@ -159,10 +159,26 @@ export function redactDeltaProxyHeaders(
 }
 
 /**
+ * True when a `URL.hostname` is this machine: `localhost`, `*.localhost`,
+ * 127.0.0.0/8 or `[::1]`. The URL parser already gives the normal form of an
+ * address such as `127.1`, and it refuses a name that ends in a number.
+ */
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    /^127\.\d+\.\d+\.\d+$/.test(hostname)
+  )
+}
+
+/**
  * Validate and normalize a delta-proxy endpoint URL to `defaultPath`.
  *
- * Trims whitespace, requires an `http:` or `https:` URL, strips trailing
- * slashes, and appends `defaultPath` unless the path already ends with it.
+ * The request carries the provider credential, so the URL must be `https:`.
+ * `http:` is permitted only for a loopback host.
+ *
+ * Trims whitespace, strips trailing slashes, and appends `defaultPath` unless the path already ends with it.
  * Non-default path prefixes and the query are preserved. The fragment is
  * dropped. An error never shows the value, because it can hold a secret.
  */
@@ -182,6 +198,13 @@ export function normalizeDeltaEndpoint(
   const parsed = new URL(trimmed)
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("delta-proxy: endpoint URL must use http:// or https://")
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) {
+    throw new Error(
+      "delta-proxy: endpoint URL must use https, because plain http sends the provider " +
+        "credential in clear text. Use https, or a local tunnel to the proxy " +
+        "(plain http is permitted only for localhost, 127.0.0.0/8 and [::1])",
+    )
   }
   const path = defaultPath.startsWith("/") ? defaultPath : `/${defaultPath}`
   const base = parsed.pathname.replace(/\/+$/, "")

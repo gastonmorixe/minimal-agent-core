@@ -696,8 +696,8 @@ describe("SDK port boundaries scanner", () => {
     // agent-core-runaway.ts and wrap-up.ts type-import `TurnInput`. No
     // forbidden boundary is crossed.
     // +1 (native delta-proxy speedup): sdk/ports.ts type-imports
-    // `ProxySpeedupConfig` from `plugin-api/src/llm/delta-proxy.ts`. No
-    // forbidden boundary is crossed.
+    // `ProxySpeedupConfig` from `@minimal-agent/core/plugin-api/llm/delta-proxy`.
+    // No forbidden boundary is crossed.
     expect(typeOnlySdkImportCount(result)).toBe(184)
   })
 })

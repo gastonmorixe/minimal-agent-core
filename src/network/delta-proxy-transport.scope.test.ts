@@ -26,6 +26,10 @@ import {
   type ProxySpeedupConfig,
   setDeltaSession,
 } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+import { ProviderError } from "@minimal-agent/core/plugin-api/llm/errors"
+
+import type { LogEvent } from "../bus/diagnostic-bus.ts"
+import { createDiagnostics } from "../diagnostics/hub.ts"
 
 import { NetworkClient } from "./client.ts"
 import { withDeltaProxyTransport } from "./delta-proxy-transport.ts"
@@ -265,6 +269,43 @@ describe("upstream of a request (F1, F2)", () => {
   }
 })
 
+describe("endpoint of the proxy (A1, A2)", () => {
+  for (const [name, endpoint] of [
+    ["plain http to a remote host", "http://proxy.example.com/?key=pw-secret"],
+    ["a scheme that is not http(s)", "ftp://proxy.example.com/?key=pw-secret"],
+    ["a value that is not a URL", "pw-secret"],
+    ["an empty value", " "],
+  ] as const) {
+    it(`stops with a permanent error and sends nothing for ${name}`, async () => {
+      const proxy = new FakeProxy()
+      const err = await caughtFrom(() =>
+        native(proxy.client, { messages: TURN_1, proxy: { endpoint } }),
+      )
+      expect(err).toBeInstanceOf(ProviderError)
+      expect(err).toMatchObject({
+        errorClass: "permanent",
+        opts: { retryable: false },
+        code: "delta_proxy.bad_endpoint",
+        providerId: "prov-a",
+      })
+      expect(`${String(err)} ${(err as ProviderError).hint}`).not.toContain("pw-secret")
+      expect(proxy.seen).toHaveLength(0)
+      // The failed send holds no lock: the next one is a normal turn.
+      await nativeText(proxy.client, { messages: TURN_1 })
+      expect(proxy.last().env.session_id).toBe("s")
+    })
+  }
+
+  it("sends to a proxy with plain http on a loopback host", async () => {
+    const proxy = new FakeProxy()
+    await nativeText(proxy.client, {
+      messages: TURN_1,
+      proxy: { endpoint: "http://127.0.0.1:8080" },
+    })
+    expect(proxy.seen).toHaveLength(1)
+  })
+})
+
 describe("conversation state of a target (F3, F7)", () => {
   it("still sends a delta when the target does not change", async () => {
     const proxy = new FakeProxy()
@@ -441,6 +482,34 @@ describe("replies of the proxy (F4, conflicts)", () => {
       expect((await native(replyWith(make), { messages: TURN_1 })).status).toBe(401)
     })
   }
+
+  it("writes a debug line when a second 409 turn_in_flight goes to the adapter", async () => {
+    const events: LogEvent[] = []
+    const diagnostics = createDiagnostics({ emit: (e) => events.push(e) }, { sessionId: "s" })
+    const busy = () => events.filter((e) => e.source === "delta-proxy.turn-in-flight")
+    const linesAtSleep: number[] = []
+    const send = (client: NetworkClient) =>
+      withDeltaProxyTransport(client, {
+        proxy: { endpoint: ENDPOINT },
+        sessionId: "s",
+        providerId: "prov-a",
+        diagnostics,
+        sleep: async () => {
+          linesAtSleep.push(busy().length)
+        },
+      }).request({
+        label: "native.chat",
+        method: "POST",
+        url: URL_A,
+        body: JSON.stringify({ model: "m", stream: true, messages: TURN_1 }),
+      })
+    const res = await send(replyWith(() => errorReply(409, { code: "turn_in_flight" })))
+    expect(res.status).toBe(409)
+    // The first 409 has one normal retry and no line.
+    expect(linesAtSleep).toEqual([0])
+    expect(busy()).toHaveLength(1)
+    expect(busy()[0]?.message).toContain("native.chat")
+  })
 
   for (const [code, damage] of [
     ["session_unknown", (p: FakeProxy) => p.stored.clear()],

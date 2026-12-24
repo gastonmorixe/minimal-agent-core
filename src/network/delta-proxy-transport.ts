@@ -86,6 +86,25 @@ export function isNonStreamSideProbeLabel(label: string): boolean {
 }
 
 /**
+ * The URL of the proxy. A bad or refused endpoint is a permanent error, so the
+ * agent loop does not retry it. Nothing is sent.
+ */
+function resolveEndpoint(opts: DeltaProxyTransportOptions): string {
+  try {
+    return normalizeDeltaEndpoint(opts.proxy.endpoint, DELTA_DEFAULT_PATH)
+  } catch (err) {
+    // The message of `normalizeDeltaEndpoint` does not show the value.
+    const reason = err instanceof Error ? err.message : "delta-proxy: invalid endpoint URL"
+    throw new ProviderError(`${reason}. Nothing was sent.`, opts.providerId ?? "delta-proxy", {
+      retryable: false,
+      errorClass: "permanent",
+      code: "delta_proxy.bad_endpoint",
+      hint: "Set proxySpeedup.endpoint (--proxy-speedup-endpoint) to an https URL, or to an http URL on localhost.",
+    })
+  }
+}
+
+/**
  * The upstream URL of one request: the override when it is for the provider of
  * this request, else the URL that the adapter sends to. A blank override is no
  * override.
@@ -243,7 +262,7 @@ export function withDeltaProxyTransport(
       return client.request(input)
     }
 
-    const proxyUrl = normalizeDeltaEndpoint(opts.proxy.endpoint, DELTA_DEFAULT_PATH)
+    const proxyUrl = resolveEndpoint(opts)
     const upstreamUrl = resolveUpstream(opts, input.url)
     const target = { proxyUrl, upstreamUrl, model: parsed.model }
     const scopeKey = scopeKeyOf(opts, target, input.headers)
@@ -309,6 +328,9 @@ export function withDeltaProxyTransport(
         if (rawRes.ok) break
 
         const bodyText = await rawRes.text()
+        // Known limit: an older proxy does not mark a 401 of the provider. That
+        // 401 stops here too, with no OAuth refresh, because it looks the same
+        // as a 401 of the proxy or of a gateway.
         if (rawRes.status === 401 && !isMarkedUpstreamError(bodyText, rawRes.headers)) {
           if (acquiredLock && !isFork && state) {
             state.inFlight = false
@@ -343,6 +365,12 @@ export function withDeltaProxyTransport(
           }
         }
 
+        if (rawRes.status === 409 && conflict.code === "turn_in_flight") {
+          opts.diagnostics?.debug(
+            "delta-proxy.turn-in-flight",
+            `the proxy still has a turn in flight after ${attempt} retries (${input.label})`,
+          )
+        }
         if (acquiredLock && !isFork && state) {
           state.inFlight = false
           state.replyComplete = false

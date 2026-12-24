@@ -18,6 +18,7 @@ import {
   DELTA_UPSTREAM_HEADER,
   type DeltaEnvelope,
   DeltaProxyAuthError,
+  getDeltaSession,
 } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 import { ProviderError } from "@minimal-agent/core/plugin-api/llm/errors"
 import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
@@ -36,7 +37,7 @@ import type { Message } from "../messages.ts"
 import { registerModel, registerProvider } from "../model-registry.ts"
 import type { ProviderAdapter } from "../provider.ts"
 
-import { canonicalAttemptFn } from "./canonical-send.ts"
+import { canonicalAttemptFn, transportSessionId } from "./canonical-send.ts"
 import type { StreamedResponse } from "./types.ts"
 
 const enc = new TextEncoder()
@@ -448,39 +449,99 @@ describe("canonicalAttemptFn — native delta-proxy speedup", () => {
     expect(proxyRefreshCount).toBe(0)
   })
 
-  it("does not refresh OAuth on an HTML 401 of a gateway in front of the proxy", async () => {
-    let refreshCount = 0
-    let requests = 0
-    const networkClient = fakeNetworkClient(() => {
-      requests++
-      return new NetworkResponse({
-        status: 401,
-        headers: { "content-type": "text/html" },
-        body: new Response("<html>Sign in</html>").body,
-        transport: { id: "fake" },
+  // The second case is a known limit (A4): the token is really expired, but an
+  // older proxy does not mark the reply, so nothing says that it is not the proxy key.
+  for (const [name, contentType, body] of [
+    ["an HTML 401 of a gateway in front of the proxy", "text/html", "<html>Sign in</html>"],
+    [
+      "a provider 401 that an older proxy does not mark",
+      "application/json",
+      JSON.stringify({ error: { code: "invalid_token", message: "token expired" } }),
+    ],
+  ] as const) {
+    it(`does not refresh OAuth on ${name}`, async () => {
+      let refreshCount = 0
+      let requests = 0
+      const networkClient = fakeNetworkClient(() => {
+        requests++
+        return new NetworkResponse({
+          status: 401,
+          headers: { "content-type": contentType },
+          body: new Response(body).body,
+          transport: { id: "fake" },
+        })
       })
-    })
-    const attempt = drainAttempt(
-      canonicalAttemptFn({
-        auth: {
-          type: "provider",
+      const attempt = drainAttempt(
+        canonicalAttemptFn({
           auth: {
-            kind: "oauth",
-            token: "valid-tok",
-            refresh: async () => {
-              refreshCount++
-              return { token: "never" }
+            type: "provider",
+            auth: {
+              kind: "oauth",
+              token: "valid-tok",
+              refresh: async () => {
+                refreshCount++
+                return { token: "never" }
+              },
             },
           },
-        },
+          messages,
+          model: CHAT_MODEL_ID,
+          selectedProviderId: CHAT_PROVIDER_ID,
+          networkClient,
+          proxySpeedup: { endpoint: PROXY_ENDPOINT, key: "pk-ok" },
+        }),
+      )
+      await expect(attempt).rejects.toBeInstanceOf(DeltaProxyAuthError)
+      expect([requests, refreshCount]).toEqual([1, 0])
+    })
+  }
+
+  /** A proxy reply with one chunk of text, no end mark, and an open socket. */
+  function openReply(): { networkClient: NetworkClient; cancelled: () => boolean } {
+    let cancelled = false
+    const chunk = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "a" } }] })}\n\n`
+    const networkClient = fakeNetworkClient(
+      () =>
+        new NetworkResponse({
+          status: 200,
+          headers: { "content-type": "text/event-stream", [DELTA_PROXY_RESPONSE_HEADER]: "1" },
+          body: new ReadableStream<Uint8Array>({
+            start: (c) => c.enqueue(enc.encode(chunk)),
+            cancel: () => {
+              cancelled = true
+            },
+          }),
+          transport: { id: "fake" },
+        }),
+    )
+    return { networkClient, cancelled: () => cancelled }
+  }
+
+  for (const how of ["stops reading", "aborts", "hits the watchdog limit"] as const) {
+    it(`frees the conversation when the consumer ${how} in an open reply (A3)`, async () => {
+      const { networkClient, cancelled } = openReply()
+      const abort = new AbortController()
+      const gen = canonicalAttemptFn({
+        auth: { type: "provider", auth: { kind: "api-key", key: "k" } },
         messages,
         model: CHAT_MODEL_ID,
         selectedProviderId: CHAT_PROVIDER_ID,
         networkClient,
-        proxySpeedup: { endpoint: PROXY_ENDPOINT, key: "pk-ok" },
-      }),
-    )
-    await expect(attempt).rejects.toBeInstanceOf(DeltaProxyAuthError)
-    expect([requests, refreshCount]).toEqual([1, 0])
-  })
+        signal: abort.signal,
+        ...(how === "hits the watchdog limit" ? { attemptHardTimeoutMs: 1 } : {}),
+        proxySpeedup: { endpoint: PROXY_ENDPOINT },
+      })
+      expect((await gen.next()).value).toBe("a")
+      const state = getDeltaSession(`native\0${transportSessionId()}`)
+      expect(state?.inFlight).toBe(true)
+      const pump = state?.pendingCommit
+      if (how === "stops reading") await gen.return(undefined as never)
+      if (how === "aborts") abort.abort()
+      // With the watchdog, nobody reads or closes the generator any more.
+      await pump
+      expect(state?.inFlight).toBe(false)
+      expect(cancelled()).toBe(true)
+      await gen.return(undefined as never).catch(() => {})
+    })
+  }
 })

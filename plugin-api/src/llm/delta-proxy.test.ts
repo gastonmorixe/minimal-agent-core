@@ -130,6 +130,67 @@ describe("delta-proxy headers and endpoint normalization", () => {
     expect(() => normalizeDeltaEndpoint("ftp://proxy.example.com")).toThrow(/http:\/\/ or https:\/\//)
   })
 
+  it("permits plain http only for a loopback host", () => {
+    for (const [host, normal] of [
+      ["localhost:8080", "localhost:8080"],
+      ["LOCALHOST", "localhost"],
+      ["proxy.localhost", "proxy.localhost"],
+      ["a.b.localhost:9", "a.b.localhost:9"],
+      ["127.0.0.1:8080", "127.0.0.1:8080"],
+      ["127.255.0.9", "127.255.0.9"],
+      ["127.1", "127.0.0.1"],
+      ["0x7f.1", "127.0.0.1"],
+      ["2130706433", "127.0.0.1"],
+      ["[::1]:8080", "[::1]:8080"],
+      ["[0:0:0:0:0:0:0:1]", "[::1]"],
+    ]) {
+      expect(normalizeDeltaEndpoint(`http://${host}`)).toBe(`http://${normal}${DELTA_DEFAULT_PATH}`)
+    }
+  })
+
+  for (const host of [
+    "proxy.example.com",
+    "localhost.example.com",
+    "localhostx",
+    "notlocalhost",
+    "127.0.0.1.example.com",
+    "127.example.com",
+    "0.0.0.0",
+    "128.0.0.1",
+    "10.0.0.2",
+    "192.168.1.5",
+    "100.64.0.1",
+    "169.254.1.1",
+    "[::]",
+    "[::2]",
+    "[2001:db8::1]",
+    "[::ffff:127.0.0.1]",
+    "[::127.0.0.1]",
+  ]) {
+    it(`refuses plain http for ${host} and permits https`, () => {
+      expect(() => normalizeDeltaEndpoint(`http://${host}`)).toThrow(/must use https/)
+      expect(normalizeDeltaEndpoint(`https://${host}`)).toStartWith("https://")
+    })
+  }
+
+  it("tells what to use in place of plain http, and shows no part of the URL", () => {
+    for (const endpoint of [
+      "http://proxy.example.com/path-secret?key=pw-secret#frag-secret",
+      "https://user:pw-secret@proxy.example.com".replace("https", "http"),
+    ]) {
+      let message = ""
+      try {
+        normalizeDeltaEndpoint(endpoint)
+      } catch (err) {
+        message = String(err)
+      }
+      expect(message).toContain("must use https")
+      expect(message).toContain("local tunnel")
+      expect(message).not.toContain("secret")
+      expect(message).not.toContain("proxy.example.com")
+    }
+  })
+
   it("puts the path before the query of the endpoint and drops the fragment", () => {
     expect(normalizeDeltaEndpoint("https://proxy.example.com/p/?k=v#frag")).toBe(
       "https://proxy.example.com/p/v1/delta/chat/completions?k=v",
