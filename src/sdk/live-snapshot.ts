@@ -100,6 +100,8 @@ interface Candidate {
 export interface LiveSendRefs {
   readonly auth: SendOptions["auth"]
   readonly networkClient?: SendOptions["networkClient"]
+  /** With the upstream binding of the live send. It holds the proxy key, so it is not in `json`. */
+  readonly proxySpeedup?: SendOptions["proxySpeedup"]
   readonly diagnostics?: SendOptions["diagnostics"]
   readonly sideband?: SendOptions["sideband"]
 }
@@ -276,6 +278,7 @@ export class LiveSnapshotHolder {
     this.refs = {
       auth: c.opts.auth,
       ...(c.opts.networkClient ? { networkClient: c.opts.networkClient } : {}),
+      ...(c.opts.proxySpeedup ? { proxySpeedup: c.opts.proxySpeedup } : {}),
       ...(c.opts.diagnostics ? { diagnostics: c.opts.diagnostics } : {}),
       ...(c.opts.sideband ? { sideband: c.opts.sideband } : {}),
     }

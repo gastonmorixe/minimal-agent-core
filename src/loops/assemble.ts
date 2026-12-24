@@ -405,6 +405,8 @@ export interface BuildAgentCoreDeps {
   sendFn?: TransportFn
   /** Optional network client forwarded to the transport. */
   networkClient?: NetworkClient
+  /** Optional delta-proxy speedup configuration (`AgentCoreConfig.proxySpeedup`). */
+  proxySpeedup?: AgentCoreConfig["proxySpeedup"]
   /** Structured event sink (the JsonlEventSink for `--json`/`stream-json`). */
   eventSink?: EventSink
   /**
@@ -696,6 +698,7 @@ export async function buildAgentCore(deps: BuildAgentCoreDeps): Promise<AgentCor
     ports,
     ...(deps.sendFn !== undefined ? { sendFn: deps.sendFn } : {}),
     ...(deps.networkClient !== undefined ? { networkClient: deps.networkClient } : {}),
+    ...(deps.proxySpeedup !== undefined ? { proxySpeedup: deps.proxySpeedup } : {}),
     ...(deps.eventSink !== undefined ? { eventSink: deps.eventSink } : {}),
     ...(deps.diagnostics !== undefined ? { diagnostics: deps.diagnostics } : {}),
     toolRegistry,
@@ -905,6 +908,7 @@ export async function openAgentCoreSession(
       : {}),
     ...(deps.sendFn !== undefined ? { sendFn: deps.sendFn } : {}),
     ...(deps.networkClient !== undefined ? { networkClient: deps.networkClient } : {}),
+    ...(deps.proxySpeedup !== undefined ? { proxySpeedup: deps.proxySpeedup } : {}),
     toolRegistry,
     ...(toolFilter ? { toolFilter } : {}),
     toolExecutor,

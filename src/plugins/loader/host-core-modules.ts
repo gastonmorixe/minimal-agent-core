@@ -228,6 +228,8 @@ export const HOST_CORE_MODULES: Readonly<Record<string, HostCoreModuleLoader>> =
     require("../../../plugin-api/src/llm/file-uploads.ts"),
   "@minimal-agent/core/plugin-api/llm/canonical-events": () =>
     require("../../../plugin-api/src/llm/canonical-events.ts"),
+  "@minimal-agent/core/plugin-api/llm/delta-proxy": () =>
+    require("../../../plugin-api/src/llm/delta-proxy.ts"),
   "@minimal-agent/core/plugin-api/llm/openai-chat": () =>
     require("../../../plugin-api/src/llm/openai-chat.ts"),
   "@minimal-agent/core/plugin-api/llm/anthropic-stream": () =>

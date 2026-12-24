@@ -15,6 +15,8 @@
 
 import { afterEach, describe, expect, it } from "bun:test"
 
+import { DELTA_COMPATIBLE_SURFACE_ID } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import type { AuthResult } from "../auth/auth.ts"
 import { defaultCapabilities } from "../llm/capabilities.ts"
 import {
@@ -442,5 +444,44 @@ describe("AgentCore.switchTarget auth (sel.auth)", () => {
 
     core.switchTarget({ credentialName: "anything" })
     expect(core.getCredentialName()).toBe("anything")
+  })
+
+  it("rejects incompatible surface switches atomically when proxySpeedup is active and allows compatible ones", () => {
+    const registerWithSurface = (id: string, providerId: string, surfaceId: string) => {
+      registerModel({
+        id,
+        providerId,
+        surfaceId,
+        displayName: id,
+        capabilities: defaultCapabilities(),
+        pricing: ZERO_PRICING,
+      })
+    }
+    registerWithSurface("chat-model-a", PROVIDER_ID, DELTA_COMPATIBLE_SURFACE_ID)
+    registerWithSurface("chat-model-b", PROVIDER_ID, DELTA_COMPATIBLE_SURFACE_ID)
+    registerWithSurface("other-surface-model", PROVIDER_ID, "non-chat-surface")
+    registerWithSurface("other-prov-chat", OTHER_PROVIDER_ID, DELTA_COMPATIBLE_SURFACE_ID)
+    registerWithSurface("other-prov-nonchat", OTHER_PROVIDER_ID, "non-chat-surface")
+
+    const core = buildCore({
+      model: "chat-model-a",
+      proxySpeedup: { endpoint: "https://proxy.example.com", key: "pk" },
+    })
+
+    const before = core.getTarget()
+    expect(() => core.switchTarget({ model: "other-surface-model" })).toThrow(/surface/i)
+    expect(core.getTarget()).toEqual(before)
+
+    expect(() =>
+      core.switchTarget({ providerId: OTHER_PROVIDER_ID, model: "other-prov-nonchat" }),
+    ).toThrow(/surface/i)
+    expect(core.getTarget()).toEqual(before)
+
+    core.switchTarget({ model: "chat-model-b" })
+    expect(core.getModel()).toBe("chat-model-b")
+
+    core.switchTarget({ providerId: OTHER_PROVIDER_ID, model: "other-prov-chat" })
+    expect(core.getProviderId()).toBe(OTHER_PROVIDER_ID)
+    expect(core.getModel()).toBe("other-prov-chat")
   })
 })

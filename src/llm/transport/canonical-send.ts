@@ -39,6 +39,9 @@
 
 import { randomUUID } from "node:crypto"
 
+import { DELTA_COMPATIBLE_SURFACE_ID } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+import { ProviderError } from "@minimal-agent/core/plugin-api/llm/errors"
+
 import { authResultToProviderAuth } from "../../auth/auth.ts"
 import { providerPeerToken, resolveStoredProviderAuth } from "../../auth/auth-strategies.ts"
 import { NOOP_PLUGIN_EVENTS } from "../../bus/plugin-events-port.ts"
@@ -48,9 +51,11 @@ import { processDiagnostics } from "../../diagnostics/hub.ts"
 import { currentSessionScope } from "../../infra/session-scope.ts"
 import {
   defaultNetworkClient,
+  isNonStreamSideProbeLabel,
   NetworkClient,
   type NetworkRequestInput,
   networkActivityObserver,
+  withDeltaProxyTransport,
   withRequestDiagnostics,
 } from "../../network/index.ts"
 import {
@@ -68,7 +73,7 @@ import { sendOptionsToCanonical } from "../codec/request-codec.ts"
 import { assembleStreamedResponse } from "../codec/stream-assembler.ts"
 import { toolArgLimitsFor } from "../codec/tool-arg-guard.ts"
 import { hasBilledTokens } from "../codec/usage-record.ts"
-import { resolveModel } from "../model-registry.ts"
+import { resolveModel, resolveModelForProvider } from "../model-registry.ts"
 import type { ProviderAuth, RunContext } from "../provider.ts"
 import { run } from "../run.ts"
 import { lookupTokenEstimator } from "../token-estimate.ts"
@@ -254,6 +259,39 @@ export async function* canonicalAttemptFn(
       }
 
   const req = sendOptionsToCanonical(opts)
+  // Native delta-proxy speedup applies only to conversation sends on compatible
+  // non-generic-endpoint models. Reject incompatible surfaces early as a
+  // permanent ProviderError for direct SDK callers that bypassed CLI startup.
+  let shouldApplyDeltaProxy = false
+  let deltaProxyProviderId = providerId
+  if (opts.proxySpeedup !== undefined && (opts.requestType ?? "conversation") === "conversation") {
+    let resolvedEntry: ReturnType<typeof resolveModel> | undefined
+    try {
+      resolvedEntry = req.providerId
+        ? resolveModelForProvider(req.modelId, req.providerId)
+        : resolveModel(req.modelId)
+    } catch {
+      resolvedEntry = undefined
+    }
+    if (resolvedEntry && resolvedEntry.providerId !== "generic-endpoint") {
+      if (resolvedEntry.surfaceId !== DELTA_COMPATIBLE_SURFACE_ID) {
+        throw new ProviderError(
+          `proxySpeedup cannot be used with ${resolvedEntry.providerId}/${resolvedEntry.id}: ` +
+            `model uses surface "${resolvedEntry.surfaceId}", but delta proxy only supports ` +
+            `"${DELTA_COMPATIBLE_SURFACE_ID}" models.`,
+          resolvedEntry.providerId,
+          {
+            retryable: false,
+            errorClass: "permanent",
+            code: "delta_proxy.incompatible_surface",
+            hint: `Pick a "${DELTA_COMPATIBLE_SURFACE_ID}" model or omit proxySpeedup.`,
+          },
+        )
+      }
+      shouldApplyDeltaProxy = true
+      deltaProxyProviderId = resolvedEntry.providerId
+    }
+  }
   // Shared, mutable auth keyed by the model's provider: each provider resolves
   // its own credential through the provider auth store. auth-refresh updates
   // `.token` in place so a refreshed token is picked up by the next attempt
@@ -341,6 +379,16 @@ export async function* canonicalAttemptFn(
           },
         )
         detachAttemptActivity = attemptClient.detach
+        const runNetworkClient =
+          shouldApplyDeltaProxy && opts.proxySpeedup
+            ? withDeltaProxyTransport(attemptClient.client, {
+                proxy: opts.proxySpeedup,
+                sessionId: transportSessionId(),
+                providerId: deltaProxyProviderId,
+                isFork: Boolean(fork),
+                diagnostics,
+              })
+            : attemptClient.client
         const ctx: RunContext = {
           auth: authState.auth,
           // Bidi providers (Cursor) key open tool-exec streams by sessionId.
@@ -348,7 +396,7 @@ export async function* canonicalAttemptFn(
           // A scoped session (many sessions in one process) uses its own id,
           // so two sessions never share one provider conversation.
           sessionId: transportSessionId(),
-          networkClient: attemptClient.client,
+          networkClient: runNetworkClient,
           // The session sideband API (AgentCore passes it on the send
           // options). A provider reads or renders tags with it.
           ...(opts.sideband ? { sideband: opts.sideband } : {}),
@@ -493,25 +541,6 @@ export async function* canonicalAttemptFn(
     requestStatus.clear()
     if (!inspected) publishRequest?.()
   }
-}
-
-/**
- * Provider-neutral side-probe labels that must never own stream lifecycle.
- * Match dotted suffixes so plugins keep free naming (`*.billing`, `*.oauth.*`)
- * without embedding vendor tokens in core.
- */
-function isNonStreamSideProbeLabel(label: string): boolean {
-  const lower = label.toLowerCase()
-  return (
-    lower.endsWith(".billing") ||
-    lower.includes(".billing.") ||
-    lower.endsWith(".quota.probe") ||
-    lower.includes(".quota.probe.") ||
-    lower.includes(".oauth.") ||
-    lower.endsWith(".oauth") ||
-    // Non-stream POST helpers that can share the attempt client (e.g. compact).
-    lower.endsWith(".compact")
-  )
 }
 
 function isPrimaryStreamRequest(input: NetworkRequestInput): boolean {

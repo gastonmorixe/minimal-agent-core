@@ -12,6 +12,8 @@
  * @module llm/transport/types
  */
 
+import type { ProxySpeedupConfig } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import type { AuthResult } from "../../auth/auth.ts"
 import type { PluginEventsPort } from "../../bus/plugin-events-port.ts"
 import type { StatusPort } from "../../bus/status-port.ts"
@@ -244,6 +246,13 @@ export interface SendOptions {
    * this channel has a subscriber.
    */
   requestInspector?: RequestInspector
+
+  /**
+   * Optional delta-proxy speedup overlay for native Chat Completions providers.
+   * When set on a native conversation send, `canonicalAttemptFn` wraps the
+   * attempt's network client with `withDeltaProxyTransport`.
+   */
+  proxySpeedup?: ProxySpeedupConfig
 }
 
 /**

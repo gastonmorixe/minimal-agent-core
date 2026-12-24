@@ -56,6 +56,12 @@ export interface AuthRefreshOptions {
   diagnostics: Diagnostics
 }
 
+/** True when an error explicitly opts out of upstream OAuth 401 refresh. */
+function shouldSkipAuthRefresh(err: unknown): boolean {
+  if (err == null || typeof err !== "object") return false
+  return (err as { skipAuthRefresh?: unknown }).skipAuthRefresh === true
+}
+
 /** Heuristic: is this thrown error an HTTP 401 / auth failure? */
 export function is401(err: unknown): boolean {
   if (err == null || typeof err !== "object") return false
@@ -91,8 +97,10 @@ export async function* withAuthRefresh(
     } catch (err) {
       const auth = state.auth
       // Only OAuth with a refresh callback can recover. Everything else
-      // (non-401, api-key, no refresh, already-exhausted) propagates.
-      if (!is401(err) || auth.kind !== "oauth" || !auth.refresh) throw err
+      // (non-401, skipAuthRefresh, api-key, no refresh, already-exhausted) propagates.
+      if (!is401(err) || shouldSkipAuthRefresh(err) || auth.kind !== "oauth" || !auth.refresh) {
+        throw err
+      }
 
       // 1) store-first: adopt a peer-rotated token without a refresh.
       if (!triedPeer) {

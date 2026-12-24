@@ -11,6 +11,8 @@
 
 import { describe, expect, it } from "bun:test"
 
+import { DeltaProxyAuthError } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import { type LogEvent, Severity } from "../../bus/diagnostic-bus.ts"
 import { createDiagnostics, type Diagnostics } from "../../diagnostics/hub.ts"
 import type { ProviderAuth } from "../provider.ts"
@@ -218,6 +220,47 @@ describe("withAuthRefresh", () => {
       caught = (e as Error).message
     }
     expect(caught).toContain("401")
+  })
+
+  it("skipAuthRefresh (DeltaProxyAuthError): never calls peerToken or auth.refresh", async () => {
+    let peerCalls = 0
+    let refreshCalls = 0
+    const state: AuthRefreshState = {
+      auth: {
+        kind: "oauth",
+        token: "valid-upstream-tok",
+        refresh: async () => {
+          refreshCalls++
+          return { token: "should-not-refresh" }
+        },
+      },
+    }
+    let caught: unknown
+    try {
+      await drain(
+        withAuthRefresh(
+          () =>
+            (async function* (): AsyncGenerator<string, StreamedResponse, undefined> {
+              throw new DeltaProxyAuthError("missing or invalid X-Delta-Proxy-Key", "native-prov")
+            })(),
+          state,
+          {
+            peerToken: () => {
+              peerCalls++
+              return "peer-tok"
+            },
+            diagnostics,
+          },
+        ),
+      )
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(DeltaProxyAuthError)
+    expect((caught as DeltaProxyAuthError).errorClass).toBe("permanent")
+    expect(peerCalls).toBe(0)
+    expect(refreshCalls).toBe(0)
+    expect((state.auth as { token: string }).token).toBe("valid-upstream-tok")
   })
 })
 

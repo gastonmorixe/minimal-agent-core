@@ -38,6 +38,8 @@
  * @module llm/transport/request-inspector
  */
 
+import { redactDeltaUpstreamUrl } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+
 import { type Diagnostics, processDiagnostics } from "../../diagnostics/hub.ts"
 import type { Message } from "../messages.ts"
 
@@ -328,6 +330,7 @@ export function requestSnapshot(
 const SECRET_HEADER_NAMES = new Set([
   "authorization",
   "x-api-key",
+  "x-delta-proxy-key",
   "proxy-authorization",
   "cookie",
   "set-cookie",
@@ -430,6 +433,9 @@ export function maskSecret(value: string): string {
  */
 export function redactHeaderValue(name: string, value: string): string {
   const lower = name.toLowerCase()
+  if (lower === "x-delta-upstream") {
+    return redactDeltaUpstreamUrl(value)
+  }
   if (
     SECRET_HEADER_NAMES.has(lower) ||
     SECRET_HEADER_PATTERN.test(lower) ||
@@ -453,7 +459,8 @@ export function redactHeaders(headers: Readonly<Record<string, string>>): Record
 /**
  * Top-level wire-body keys that the snapshot already gives (typed fields),
  * or that hold the conversation in a provider-native form (OpenAI
- * `input`/`instructions`, Gemini `contents`/`systemInstruction`).
+ * `input`/`instructions`, Gemini `contents`/`systemInstruction`, the image
+ * data in `media` of a delta envelope).
  */
 export const SNAPSHOT_BODY_OMIT_KEYS: ReadonlySet<string> = new Set([
   "model",
@@ -464,6 +471,7 @@ export const SNAPSHOT_BODY_OMIT_KEYS: ReadonlySet<string> = new Set([
   "tools",
   "system",
   "messages",
+  "media",
   "input",
   "instructions",
   "contents",

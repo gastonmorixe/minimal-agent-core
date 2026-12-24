@@ -77,6 +77,7 @@ export interface SendAttemptDeps {
   diagnostics: Diagnostics
   credentialName: string | undefined
   networkClient: NetworkClient | undefined
+  proxySpeedup?: SendOptions["proxySpeedup"]
   effort: string | undefined
   runTemp: RunTemperatureState
   speed: "normal" | "fast"
@@ -313,6 +314,7 @@ async function* sendOnce(
       selectedProviderId: deps.providerId,
       ...(deps.credentialName ? { credentialName: deps.credentialName } : {}),
       ...(deps.networkClient ? { networkClient: deps.networkClient } : {}),
+      ...(deps.proxySpeedup ? { proxySpeedup: deps.proxySpeedup } : {}),
       diagnostics: deps.diagnostics,
       ...(req.tools ? { tools: req.tools } : {}),
       ...(req.system ? { system: req.system } : {}),
