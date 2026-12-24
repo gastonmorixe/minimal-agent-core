@@ -7,6 +7,10 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2026-12-24T17:00:35-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-24-delta-resume-after-failure"
+    type: fix
+    status: unreleased
+    detail: "A failed turn through the delta proxy continues from the last stored prefix. Before, the generic-endpoint plugin sent the full history after any failed turn, and that history has no reasoning, because only the proxy holds it. A provider that requires the reasoning of earlier replies then rejected each request, and the session was stuck. The full history now goes out when the failure can come from the prefix: after a rejection of the provider (400, 413, 422), after 2 failures with an unknown cause, or after 3 with a 507. If the full history is rejected too, or fails 2 times for another cause, the next request uses the prefix again. Only a 507 and a user stop do not bring it back. BEHAVIOR CHANGE in the native overlay: before, it kept the prefix after each HTTP error. New exports in ./plugin-api/llm/delta-proxy: prefixBlame, openDeltaSession, deltaScopeKey, and the types PrefixBlame, FailedDeltaTurn, DeltaFrameError and DeltaTarget. markDeltaDirty takes the failed turn as a second argument. The stream watchdog aborts a time limit with TimeLimitError (kind time_limit). Its name, message and code are those of a default abort, so other providers see no change. Known limits: a message that always fails sends the full history in each second turn. After a new target or a lost session of the proxy, such a provider can still reject the full history. Tested offline with a fake proxy and a fake provider."
   - id: "2026-12-24-native-delta-proxy"
     type: feat
     status: unreleased
