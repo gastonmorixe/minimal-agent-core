@@ -147,7 +147,7 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
   return stream.pipeThrough(decompressor)
 }
 
-/** Options for {@link parseSse}. */export interface ParseSseOptions {
+/** Options for {@link parseSse}. */export interface ParseSseOptions<T = unknown> {
   /**
    * Value of the response `content-encoding` header.
    *
@@ -155,6 +155,39 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
    * encoding it cannot decode instead of silently yielding nothing.
    */
   contentEncoding?: string | null
+  /**
+   * True at a chunk that completes the reply (for OpenAI Chat, the chunk that
+   * carries `finish_reason`). After it, the parser keeps reading for
+   * {@link stopGraceMs} to pick up trailing frames (a usage chunk, `[DONE]`),
+   * then stops and cancels the wire from our side. Without it, a provider that
+   * keeps the socket open after the reply holds the turn until the stream
+   * watchdog fires and the request is sent again (todo 005).
+   */
+  stopAfter?: (chunk: T) => boolean
+  /**
+   * How long to wait for trailing frames after {@link stopAfter} matched.
+   * Default 0: stop at once. A value below the stream idle timeout.
+   */
+  stopGraceMs?: number
+}
+
+/**
+ * How long a chat stream keeps reading after `finish_reason` for a trailing
+ * usage chunk or `[DONE]`. A provider can leave the socket open after the
+ * reply; waiting for EOF holds the turn until the stream watchdog fires and
+ * the request is sent again (todo 005).
+ */
+export const CHAT_REPLY_GRACE_MS = 250
+
+/**
+ * Stop condition for {@link parseSse} on an OpenAI Chat Completions stream: the
+ * chunk that carries `finish_reason` completes the reply (todo 005). Pass it
+ * with `stopGraceMs: CHAT_REPLY_GRACE_MS`.
+ */
+export function chatReplyComplete(chunk: {
+  choices?: ReadonlyArray<{ finish_reason?: string | null }>
+}): boolean {
+  return chunk.choices?.some((c) => c.finish_reason != null && c.finish_reason !== "") ?? false
 }
 
 /**
@@ -172,7 +205,7 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
  */
 export async function* parseSse<T>(
   body: ReadableStream<Uint8Array>,
-  opts?: ParseSseOptions,
+  opts?: ParseSseOptions<T>,
 ): AsyncIterable<T> {
   assertDecodableEncoding(opts?.contentEncoding)
 
@@ -208,11 +241,40 @@ export async function* parseSse<T>(
   }
 
   const reader = await openPlaintextReader()
+  let eof = false
+  const stopAfter = opts?.stopAfter
+  const stopGraceMs = opts?.stopGraceMs ?? 0
+  // Set once the reply is complete: reads stop at this time (one deadline,
+  // not a fresh grace on each trailing chunk).
+  let deadline = 0
 
   try {
     while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
+      let result: { done: boolean; value?: Uint8Array }
+      if (deadline > 0) {
+        const left = deadline - Date.now()
+        if (left <= 0) break
+        // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
+        const timer = AbortSignal.timeout(left)
+        const wait = new Promise<{ done: true; value?: undefined }>((resolve) => {
+          const stop = () => resolve({ done: true })
+          if (timer.aborted) return stop()
+          timer.addEventListener("abort", stop, { once: true })
+        })
+        result = await Promise.race([reader.read(), wait])
+        if (result.done && timer.aborted) {
+          // The grace passed with the socket still open: stop here. eof stays
+          // false, so the finally cancels the wire.
+          break
+        }
+      } else {
+        result = await reader.read()
+      }
+      const { done, value } = result
+      if (done) {
+        eof = true
+        break
+      }
 
       buffer += decoder.decode(value, { stream: true })
 
@@ -228,14 +290,34 @@ export async function* parseSse<T>(
         if (!line.startsWith("data: ")) continue
         const data = line.slice(6).trim()
         if (data === "[DONE]") return
+        let chunk: T
         try {
-          yield JSON.parse(data) as T
+          chunk = JSON.parse(data) as T
         } catch {
           // skip malformed events : shouldn't happen but defensive
+          continue
+        }
+        yield chunk
+        // The reply completed. Read on only until the deadline (a trailing
+        // usage chunk or `[DONE]`), then stop; the finally cancels the wire.
+        if (stopAfter && deadline === 0 && stopAfter(chunk)) {
+          if (stopGraceMs <= 0) return
+          deadline = Date.now() + stopGraceMs
         }
       }
     }
   } finally {
+    // The reply is complete (the consumer stopped reading). Cancel the wire
+    // from our side: a provider that keeps the socket open must not stall the
+    // turn until the stream watchdog fires and the request is sent again
+    // (todo 005).
+    if (!eof) {
+      try {
+        await reader.cancel()
+      } catch {
+        // The upstream is already gone.
+      }
+    }
     reader.releaseLock()
   }
 }

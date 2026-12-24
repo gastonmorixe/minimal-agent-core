@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T18:14:59-0500"
+updated-at: "2026-12-23T19:49:23-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-todo-005-reply-on-open-connection"
+    type: fix
+    status: unreleased
+    detail: "Todo 005. parseSse takes stopAfter and stopGraceMs: a chat stream stops reading a short grace (CHAT_REPLY_GRACE_MS 250 ms) after finish_reason, taking a trailing usage chunk or [DONE] if it comes, then cancels the wire from our side. Before, a provider that kept the socket open after the reply held the turn until the stream watchdog fired stream_idle, and the request was sent again (the provider can bill it twice). A stream cut before finish_reason still fails and is retried."
   - id: "2026-12-23-cache-did-summary"
     type: feat
     status: unreleased
