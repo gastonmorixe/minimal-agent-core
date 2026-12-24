@@ -111,6 +111,8 @@ class FakeProxy {
   /** The rule of the provider: an answer for a history that it does not accept. */
   rule: (history: Msg[]) => NetworkResponse | undefined = () => undefined
   readonly stored = new Map<string, Msg[]>()
+  /** False for a model with no reasoning. */
+  reasons = true
 
   readonly client = new NetworkClient({
     primary: { id: "fake", request: async (req) => this.handle(req) },
@@ -142,7 +144,8 @@ class FakeProxy {
     if (rejected) return rejected
 
     const n = this.upstream.length
-    const all = [...history, { ...assistant(`r${n}`), reasoning_content: `think${n}` }]
+    const think = this.reasons ? { reasoning_content: `think${n}` } : {}
+    const all = [...history, { ...assistant(`r${n}`), ...think }]
     this.stored.set(key, all)
     const reply = sse(
       chunk({ reasoning_content: `think${n}` }),
@@ -523,6 +526,38 @@ describe("native overlay: a full send that fails for a cause that is not the pre
   it("a complete reply with no delta.done is not counted: the full send works", async () => {
     await turn(HISTORY, () => upstreamError(400))
     for (let i = 0; i < 4; i++) expect((await turn(HISTORY, "lost")).prefixes).toEqual([0])
+  })
+
+  // The proxy now holds the history of the full send, and the client has only the old hash.
+  for (const [name, reasons, prefixes] of [
+    ["one 409, then one full send", true, [4, 0]],
+    ["a delta, when the model has no reasoning and so the hash is the same", false, [4]],
+  ] as const) {
+    it(`a lost delta.done of a full send, then the old prefix: ${name}`, async () => {
+      clearDeltaSessions()
+      proxy = new FakeProxy()
+      proxy.reasons = reasons
+      await turn(HISTORY.slice(0, 1))
+      await turn(HISTORY.slice(0, 3))
+      await turn(HISTORY, () => upstreamError(400))
+      expect((await turn(HISTORY, "lost")).prefixes).toEqual([0])
+      const next = [...HISTORY, assistant("r4"), user("d")]
+      expect((await turn(next, () => upstreamError(400))).prefixes).toEqual([0])
+
+      expect(await turn(next)).toMatchObject({ prefixes, status: 200 })
+      expect(proxy.conflicts).toEqual(reasons ? ["prefix_mismatch"] : [])
+      expect(proxy.upstream.at(-1)).toEqual(next)
+      expect((await turn([...next, assistant("r6"), user("e")])).prefixes).toEqual([8])
+    })
+  }
+
+  it("a 507 with the prefix and for the full send: three of each, one request for each turn", async () => {
+    const seen: number[][] = []
+    for (let i = 0; i < 6; i++) {
+      seen.push((await turn(HISTORY, () => upstreamError(507))).prefixes)
+    }
+    expect(seen).toEqual([[4], [4], [4], [0], [0], [0]])
+    await expectResume()
   })
 
   it("a bad prefix and two 429: one more failed request, then it recovers", async () => {

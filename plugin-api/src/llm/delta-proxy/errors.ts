@@ -259,7 +259,15 @@ function providerFrameCode(frame: ProviderFrameFields): unknown {
 export type PrefixBlame = "none" | "memory" | "maybe" | "likely"
 
 const REJECTED: ReadonlySet<number> = new Set([400, 413, 422])
-/** 521, 523, 525 and 530 are from Cloudflare: it got no answer from the provider. */
+/**
+ * 521, 523, 525 and 530 are from Cloudflare: it got no answer from the provider.
+ *
+ * 502 and 520 are not here on purpose. A gateway can send them after a bad
+ * answer or a crash of the provider, and the prompt can cause that. So they are
+ * `maybe`. A 502 of the proxy that did not reach the provider has the code
+ * `upstream_unreachable`: `none`.
+ * https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/
+ */
 const NOT_THE_PREFIX: ReadonlySet<number> = new Set([
   401, 402, 404, 408, 409, 429, 503, 504, 521, 522, 523, 524, 525, 529, 530,
 ])

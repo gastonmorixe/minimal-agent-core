@@ -1,6 +1,7 @@
 /**
  * The shared rules for the turn after a failed turn: which cause blames the
- * stored prefix (`prefixBlame`), and what `markDeltaDirty` keeps.
+ * stored prefix (`prefixBlame`), which watchdog abort is a failed turn, and what
+ * `markDeltaDirty` keeps.
  *
  * The generic codec and the native overlay have their own tests of the turns.
  *
@@ -23,6 +24,7 @@ import {
   openDeltaSession,
   type PrefixBlame,
   prefixBlame,
+  splitDeltaSseStream,
 } from "./delta-proxy.ts"
 
 afterEach(() => {
@@ -57,6 +59,7 @@ describe("prefixBlame: HTTP errors", () => {
     [403, "upstream_error", "maybe"],
     [500, "upstream_error", "maybe"],
     [502, "upstream_error", "maybe"],
+    [520, "upstream_error", "maybe"],
     [507, "upstream_error", "memory"],
   ]
   for (const [status, code, blame] of PROVIDER) {
@@ -153,6 +156,68 @@ describe("prefixBlame: SSE error frames", () => {
   })
 })
 
+describe("splitDeltaSseStream: aborts of the watchdog", () => {
+  const encoder = new TextEncoder()
+
+  /** A reply that is not complete, then an abort of the watchdog with this kind. */
+  function openReply(kind: string) {
+    type Push = (value: unknown) => void
+    const upstream: { cancelled: boolean; send: Push; fail: Push } = {
+      cancelled: false,
+      send: () => {},
+      fail: () => {},
+    }
+    const rawBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upstream.send = (v) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(v)}\n\n`))
+        upstream.fail = (err) => controller.error(err)
+      },
+      cancel() {
+        upstream.cancelled = true
+      },
+    })
+    const ac = new AbortController()
+    const results: Array<Parameters<Parameters<typeof splitDeltaSseStream>[0]["onComplete"]>[0]> = []
+    const split = splitDeltaSseStream({
+      rawBody,
+      contentEncoding: null,
+      isProxyResponse: true,
+      signal: ac.signal,
+      onComplete: (r) => results.push(r),
+    })
+    upstream.send({ choices: [{ delta: { content: "x" }, finish_reason: null }] })
+    const reading = new Response(split.downstreamBody).text()
+    const reason = Object.assign(new Error(kind), { name: "AbortError", kind })
+    ac.abort(reason)
+    return { upstream, reading, reason, results, done: split.done }
+  }
+
+  it("ignores the post-stop close of the watchdog", async () => {
+    const { upstream, reading, results, done } = openReply("post_stop_close")
+    upstream.send({ choices: [{ delta: { content: "late" }, finish_reason: "stop" }] })
+    upstream.send({ type: "delta.done", turn_id: "t", prefix_hash: "h", prefix_len: 2 })
+    expect(await reading).toContain("late")
+    await done
+    expect(results).toMatchObject([{ deltaDone: { prefix_hash: "h" }, abortedByUser: false }])
+  })
+
+  it("a wire that the post-stop close ends is not a failed request", async () => {
+    const { upstream, reading, reason, results, done } = openReply("post_stop_close")
+    upstream.fail(reason)
+    await expect(reading).rejects.toThrow("post_stop_close")
+    await done
+    expect(results.map((r) => r.blame)).toEqual([undefined])
+  })
+
+  it("a time limit of the watchdog closes the upstream and is a failed request", async () => {
+    const { upstream, reading, results, done } = openReply("time_limit")
+    await expect(reading).rejects.toThrow("time_limit")
+    await done
+    expect(upstream.cancelled).toBe(true)
+    expect(results.map((r) => r.blame)).toEqual(["none"])
+  })
+})
+
 describe("markDeltaDirty", () => {
   const SID = "s"
   const first = [{ role: "user", content: "a" }]
@@ -245,10 +310,21 @@ describe("markDeltaDirty", () => {
     expect(run("maybe", "likely", "maybe", "likely", "maybe", "maybe")).toEqual([2, 2, 0, 0, 2, 2, 0])
   })
 
-  it("stays with the full send after a 507", () => {
+  it("three 507 for the full send bring the prefix back", () => {
+    const memory = ["memory", "memory", "memory"] as const
     commit()
-    // The prompt with the stored reasoning is larger, so a 507 does not bring it back.
-    expect(run("likely", "memory", "memory", "memory", "memory")).toEqual([2, 0, 0, 0, 0, 0])
+    expect(run(...memory, ...memory)).toEqual([2, 2, 2, 0, 0, 0, 2])
+    commit()
+    expect(run("likely", ...memory)).toEqual([2, 0, 0, 0, 2])
+    // The two counts are separate, also for a full send.
+    commit()
+    expect(run("likely", "memory", "none", "memory", "none")).toEqual([2, 0, 0, 0, 0, 2])
+  })
+
+  it("a reset starts the counts again", () => {
+    commit()
+    run("maybe", "memory", "memory")
+    expect(openDeltaSession(SID, "other")).toMatchObject({ suspectFailures: 0, memoryFailures: 0 })
   })
 
   it("none counts for a full send only, and a turn with no blame never counts", () => {

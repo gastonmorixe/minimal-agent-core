@@ -27,10 +27,10 @@ export const TURN_IN_FLIGHT_RETRY_MS = 150
 const MAX_SUSPECT_FAILURES = 2
 
 /**
- * The same limit for a 507 (the engine has no memory for the prompt). A full
- * resend is smaller, because it has no old reasoning, but it costs a new
- * prefill. The value 3 is a judgement, not a measurement.
- * `Number.POSITIVE_INFINITY` always keeps the prefix.
+ * The same limit for a 507 (the engine has no memory for the prompt), also in
+ * the two directions. A full resend is smaller, because it has no old
+ * reasoning, but it costs a new prefill. The value 3 is a judgement, not a
+ * measurement. `Number.POSITIVE_INFINITY` always keeps the prefix.
  */
 const MAX_MEMORY_FAILURES = 3
 
@@ -122,7 +122,7 @@ export interface DeltaSessionState {
    * `tryFull`. While `tryFull` is set, also those with the cause `none`.
    */
   suspectFailures?: number
-  /** 507 answers to a request with a prefix, since the last commit or change of `tryFull`. */
+  /** 507 answers since the last commit or change of `tryFull`. */
   memoryFailures?: number
   /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
   checkpoints: Map<number, string>
@@ -214,6 +214,8 @@ export function resetDeltaSession(state: DeltaSessionState): void {
   state.sentMedia.clear()
   state.checkpoints.clear()
   state.tryFull = false
+  state.suspectFailures = 0
+  state.memoryFailures = 0
   state.dirty = true
 }
 
@@ -581,10 +583,12 @@ export function commitDeltaTurn(
  * (`tryFull`): the provider can reject a message that only the proxy holds (for
  * example its reasoning), and then each repeat fails in the same way. When the
  * full resend is rejected too, the prefix comes back: the provider can require
- * that reasoning. It also comes back after two full resends that fail for any
- * other cause, because a full resend can be too large or too slow. Only a 507
- * and a user stop do not bring it back. A failed turn sends no extra request
- * for this.
+ * that reasoning. It also comes back after two full resends that fail for
+ * another cause, because a full resend can be too large or too slow, and after
+ * three with a 507. A 507 comes from the state of the memory guard of the
+ * engine, and with the prefix the engine can use its saved session again. So a
+ * 507 for a full resend does not prove that the prefix fails too. A user stop is
+ * not counted. A failed turn sends no extra request for this.
  *
  * The prefix goes for good when the server is not a delta proxy.
  */
@@ -606,8 +610,7 @@ export function markDeltaDirty(sessionId: string, turn: FailedDeltaTurn = {}): v
   if (turn.blame === "maybe" || (s.tryFull && turn.blame === "none")) {
     s.suspectFailures = (s.suspectFailures ?? 0) + 1
   }
-  // The prompt is larger with the prefix, so a 507 never brings it back.
-  if (turn.blame === "memory" && !s.tryFull) s.memoryFailures = (s.memoryFailures ?? 0) + 1
+  if (turn.blame === "memory") s.memoryFailures = (s.memoryFailures ?? 0) + 1
   if (
     turn.blame === "likely" ||
     (s.suspectFailures ?? 0) >= MAX_SUSPECT_FAILURES ||

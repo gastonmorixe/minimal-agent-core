@@ -205,6 +205,11 @@ export function isUserAbort(signal: AbortSignal | undefined): boolean {
   return !WATCHDOG_KINDS.has(reason?.kind) && reason?.name !== "TimeoutError"
 }
 
+/** True when the stream watchdog closed the wire of a complete message. */
+export function isPostStopClose(signal: AbortSignal | undefined): boolean {
+  return (signal?.reason as { kind?: unknown } | null | undefined)?.kind === "post_stop_close"
+}
+
 /** Build the `stream_error` canonical event for a terminal-less delta reply. */
 export function terminalLessError(): CanonicalEvent {
   return {

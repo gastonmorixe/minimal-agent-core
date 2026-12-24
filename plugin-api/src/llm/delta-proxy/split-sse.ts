@@ -23,6 +23,7 @@ import {
   DELTA_DONE_GRACE_MS,
   type DeltaSseOptions,
   isDoneLine,
+  isPostStopClose,
   isUserAbort,
   openPlaintextDeltaReader,
   SHORT_GRACE,
@@ -191,6 +192,8 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
     }
 
     const onSignalAbort = (): void => {
+      // The adapter has the complete message, and it ends the stream itself.
+      if (isPostStopClose(input.signal)) return
       if (isUserAbort(input.signal)) abortedByUser = true
       // After a complete reply, the pump still waits for `delta.done`.
       else if (replyComplete) return
@@ -325,7 +328,8 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         if (eof) reader.releaseLock()
         else cancelAndRelease(reader)
       }
-      if (!replyComplete && !abortedByUser && !readerStopped) blame ??= "none"
+      const stopped = abortedByUser || readerStopped || isPostStopClose(input.signal)
+      if (!replyComplete && !stopped) blame ??= "none"
       const sortedToolCalls = [...streamedToolCalls.values()].sort((a, b) => a.index - b.index)
       input.onComplete({
         deltaDone,
