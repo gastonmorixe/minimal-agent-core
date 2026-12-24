@@ -138,9 +138,27 @@ const MAX_THINKING_LADDER_ATTEMPTS = 3
  * the same turn (at most 2 resends) without altering the request's `thinking`
  * config. In `"strip"` mode, the ladder never runs.
  *
+ * A `finally` saves the policy on every exit (response, error, throw or
+ * abort); the send step is the only writer of `thinking_policy`.
+ *
  * @yields Cleaned text deltas.
  */
 export async function* sendAttemptInto(
+  deps: SendAttemptDeps,
+  req: RoundRequest,
+  round: number,
+): AsyncGenerator<string, AttemptSend, undefined> {
+  try {
+    return yield* sendAttemptLoop(deps, req, round)
+  } finally {
+    // Save on every exit (response, error, throw, abort): the host sync writes
+    // nothing when nothing changed, and saves a ladder step a throw left.
+    await deps.onPolicyChange?.()
+  }
+}
+
+/** The attempt loop of {@link sendAttemptInto}, over the thinking ladder. */
+async function* sendAttemptLoop(
   deps: SendAttemptDeps,
   req: RoundRequest,
   round: number,

@@ -45,6 +45,22 @@ export interface AttemptErrorState extends RoundStopState {
 }
 
 /**
+ * Start the attempts of a round again: no recovery tried, and no schema or
+ * unknown-code retry sent. The loop calls it when it goes back to attempt 1 (a
+ * changed target, or a thinking-ladder retry). `runawayRetries` stays: its
+ * budget is for the round, not for one target.
+ *
+ * @param state - The round state. It is changed in place.
+ */
+export function resetAttemptErrors(
+  state: AttemptErrorState & { readonly recoveriesTried: RecoveryAction[] },
+): void {
+  state.recoveriesTried.length = 0
+  state.schemaRetries = 0
+  state.unknownCodeRetries = 0
+}
+
+/**
  * A stop decision after a failed attempt: a stop, a retry or a recovery. A
  * runaway retry (D4) has `addNote`: the loop calls it after the retry wait
  * ends with no abort. It adds the turn note to history and persists it.

@@ -236,9 +236,14 @@ describe("bounded self-healing thinking ladder on one turn", () => {
     )
 
     // Exhausted all 3 ladder steps: 1 initial send + exactly 2 resends = 3 sends total.
+    // One policy save per attempt exit (the unconditional finally): the first two
+    // steps are also saved before the next send, so the duplicate of a save writes nothing.
     expect(result.kind).toBe("error")
     expect(seen.length).toBe(3)
-    expect(persistedSteps).toEqual(["strip", "strip_all", "strip_all"])
+    expect(persistedSteps[0]).toBe("strip")
+    expect(persistedSteps[1]).toBe("strip_all")
+    expect(persistedSteps.slice(2).every((s) => s === "strip_all")).toBe(true)
+    expect(new Set(persistedSteps)).toEqual(new Set(["strip", "strip_all"]))
     expect(state.nextLadderRetryAt).toBeDefined()
     expect(state.ladderRetryCount).toBe(1)
     expect(state.ladderRetryDelayMs).toBe(30_000)

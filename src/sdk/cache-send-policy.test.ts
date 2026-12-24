@@ -19,7 +19,9 @@ import {
   latchStripAfterProviderHeal,
   normalizeResumedMessagesForKeep,
   rollingCacheOptions,
+  syncThinkingPolicy,
 } from "./cache-send-policy.ts"
+import type { SessionPersistence, ThinkingPolicyState } from "./ports.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
 import { emptyRunTemperature } from "./run-temperature.ts"
 import { type SendAttemptDeps, sendAttemptInto } from "./send-attempt.ts"
@@ -605,6 +607,7 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
   it("sendAttemptInto ignores thinkingStripped when the request was already sent stripped", async () => {
     registerModel(entry("keep-msg", true, "keep-all", true))
     const warns: string[] = []
+    const saved: ThinkingPolicyState[] = []
     let policyChanges = 0
     const sendFn: SendAttemptDeps["sendFn"] = async function* () {
       return {
@@ -618,12 +621,27 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
       thinkingHistory: "keep",
       initialThinkingPolicy: { mode: "strip", ladderStep: "strip", reason: "prior" },
     })
+    const persistence: SessionPersistence = {
+      appendUser: () => "u",
+      appendAssistant: () => {},
+      appendToolResult: () => {},
+      appendNote: () => {},
+      appendRewind: () => {},
+      appendThinkingPolicy: (p) => saved.push(p),
+    }
+    // The unconditional exit save calls syncThinkingPolicy; it must write no
+    // new record and must not change the latched state.
     await drain(
       sendAttemptInto(
         {
           ...deps("keep-msg", latchedState, sendFn, warns),
           onPolicyChange: () => {
             policyChanges++
+            syncThinkingPolicy(latchedState, {
+              getModel: () => "keep-msg",
+              getProviderId: () => "test-provider",
+              sessionPersistence: persistence,
+            })
           },
         },
         { sendOpts: {} },
@@ -631,7 +649,9 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
       ),
     )
     expect(warns.length).toBe(0)
-    expect(policyChanges).toBe(0)
+    expect(policyChanges).toBe(1)
+    expect(saved).toEqual([])
+    expect(latchedState.ladderStep).toBe("strip")
     expect(latchedState.lastFailureReason).toBe("prior")
   })
 })

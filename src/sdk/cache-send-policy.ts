@@ -58,6 +58,8 @@ export interface CacheSendState {
   ladderRetryDelayMs?: number
   /** True when the automatic ladder retry budget is spent. */
   ladderRetryLimitReached?: boolean
+  /** In-process wait of the scheduled retry, in ms. Absent after a resume. */
+  ladderWaitMs?: number
   /** Derived from `ladderStep`: true when `"keep"` mode is latched to strip. */
   readonly stripLatched: boolean
 }
@@ -251,32 +253,31 @@ export function createCacheSendState(config: {
     },
   }
   if (initial !== undefined) {
-    persistedPolicies.set(state, {
-      mode: initial.mode,
-      ladderStep: initial.ladderStep,
-      ...(initial.reason !== undefined ? { reason: initial.reason } : {}),
-      ...(initial.reprobeAfterCompactions !== undefined
-        ? { reprobeAfterCompactions: initial.reprobeAfterCompactions }
-        : {}),
-      ...(initial.compactionsSinceLatch !== undefined
-        ? { compactionsSinceLatch: initial.compactionsSinceLatch }
-        : {}),
-      ...(initial.keepFromAssistantIndex !== undefined && initial.keepFromAssistantIndex > 0
-        ? { keepFromAssistantIndex: initial.keepFromAssistantIndex }
-        : {}),
-      ...(initial.ladderRetryCount !== undefined
-        ? { ladderRetryCount: initial.ladderRetryCount }
-        : {}),
-      ...(initial.nextLadderRetryAt !== undefined
-        ? { nextLadderRetryAt: initial.nextLadderRetryAt }
-        : {}),
-      ...(initial.ladderRetryDelayMs !== undefined
-        ? { ladderRetryDelayMs: initial.ladderRetryDelayMs }
-        : {}),
-      ...(initial.ladderRetryLimitReached !== undefined
-        ? { ladderRetryLimitReached: initial.ladderRetryLimitReached }
-        : {}),
-    })
+    // Seed the last-persisted snapshot in the same normalized shape as
+    // `policySnapshot`, so an exit save with no change writes nothing.
+    persistedPolicies.set(
+      state,
+      policySnapshot({
+        mode: initial.mode,
+        ladderStep: initial.ladderStep,
+        ...(initial.reason !== undefined ? { reason: initial.reason } : {}),
+        reprobeAfterCompactions: state.reprobeAfterCompactions,
+        compactionsSinceLatch: state.compactionsSinceLatch,
+        ...(keepFrom !== undefined && keepFrom > 0 ? { keepFromAssistantIndex: keepFrom } : {}),
+        ...(initial.ladderRetryCount !== undefined
+          ? { ladderRetryCount: initial.ladderRetryCount }
+          : {}),
+        ...(initial.nextLadderRetryAt !== undefined
+          ? { nextLadderRetryAt: initial.nextLadderRetryAt }
+          : {}),
+        ...(initial.ladderRetryDelayMs !== undefined
+          ? { ladderRetryDelayMs: initial.ladderRetryDelayMs }
+          : {}),
+        ...(initial.ladderRetryLimitReached !== undefined
+          ? { ladderRetryLimitReached: initial.ladderRetryLimitReached }
+          : {}),
+      }),
+    )
   }
   return state
 }

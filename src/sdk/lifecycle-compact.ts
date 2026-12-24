@@ -10,8 +10,10 @@ import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { Message } from "../llm/messages.ts"
 import type { NetworkClient } from "../network/index.ts"
 
+import { compactOptsArgs } from "./agent-core-helpers.ts"
+import { compactSessionFacts } from "./host-facts.ts"
 import { deniedError, type HookContextEntry, isDenied, type LifecyclePort } from "./lifecycle.ts"
-import type { SyntheticTextResolverLike } from "./ports.ts"
+import type { AgentCoreConfig, SessionPersistence, SyntheticTextResolverLike } from "./ports.ts"
 
 export interface CompactWithLifecycleInput {
   messages: Message[]
@@ -75,6 +77,71 @@ export interface CompactWithLifecycleInput {
     }>
     meta?: Omit<import("../../plugin-api/src/types/compaction.ts").CompactMeta, "at">
   }) => void
+}
+
+/** The public side of the core that a compaction reads. */
+export interface CompactCore {
+  readonly messages: Message[]
+  readonly diagnostics: Diagnostics
+  readonly syntheticText: NonNullable<AgentCoreConfig["syntheticTextResolver"]>
+  readonly sideband: NonNullable<AgentCoreConfig["sideband"]>
+  /** Read again at each append: a host can replace it while the job runs. */
+  readonly sessionPersistence: SessionPersistence | null
+  getModel(): string
+  getProviderId(): string | undefined
+  getCredentialName(): string | undefined
+  addSessionContext(lines: readonly HookContextEntry[]): void
+}
+
+/** The private values of the core that one compact job needs. */
+export interface CompactCoreValues {
+  readonly auth: AuthResult
+  readonly networkClient: NetworkClient | undefined
+  readonly lifecycle: LifecyclePort
+  readonly systemPromptOverrides: CompactWithLifecycleInput["systemPromptOverrides"]
+  readonly sessionFacts: AgentCoreConfig["sessionFacts"]
+  readonly agentMode: string | null | undefined
+  readonly pluginEvents: CompactWithLifecycleInput["pluginEvents"]
+  /** The compact job signal, the only abort of the job. */
+  readonly signal: AbortSignal
+  readonly onWaitStatus: NonNullable<CompactWithLifecycleInput["onWaitStatus"]>
+}
+
+/**
+ * Compact the history of a core: map the core and the caller options to one
+ * {@link compactWithLifecycle} call. Kept out of `agent-core.ts` for its
+ * max-lines budget.
+ *
+ * @param core - The core. Its history is replaced in place on success.
+ * @param opts - The caller options. `opts.signal` is ignored.
+ * @param values - The private values of the core and the job signal.
+ * @returns The stats of the compaction.
+ */
+export function compactCoreHistory(
+  core: CompactCore,
+  opts: CompactRequestOpts | undefined,
+  values: CompactCoreValues,
+): Promise<CompactStats> {
+  const credentialName = core.getCredentialName()
+  const { systemPromptOverrides } = values
+  return compactWithLifecycle({
+    messages: core.messages,
+    model: core.getModel(),
+    providerId: core.getProviderId(),
+    auth: values.auth,
+    ...(credentialName ? { credentialName } : {}),
+    networkClient: values.networkClient,
+    diagnostics: core.diagnostics,
+    lifecycle: values.lifecycle,
+    // The live turn passes no holder (process holder) and these overrides.
+    ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
+    ...compactSessionFacts(values.sessionFacts, values.agentMode, (l) => core.addSessionContext(l)),
+    ...compactOptsArgs(opts, values.pluginEvents, core.syntheticText, core.sideband),
+    signal: values.signal,
+    onWaitStatus: values.onWaitStatus,
+    appendNote: (text) => core.sessionPersistence?.appendNote(text),
+    appendCompact: (rec) => core.sessionPersistence?.appendCompact?.(rec),
+  })
 }
 
 /** Run beforeCompact → runCompact → afterCompact. Throws a `LifecycleDeniedError` on deny. */
