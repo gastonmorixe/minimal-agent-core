@@ -4,13 +4,15 @@ import {
   anthropicReplyComplete,
   assertDecodableEncoding,
   CHAT_REPLY_GRACE_MS,
-  chatHasUsage,
   chatReplyComplete,
+  geminiHasParts,
   geminiHasUsage,
   geminiReplyComplete,
   parseSse,
   responsesReplyComplete,
 } from "./sse-parser.ts"
+
+const chatHasUsage = (chunk: { usage?: unknown }) => chunk.usage != null
 
 function enc(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>
@@ -663,7 +665,46 @@ describe("parseSse after a complete reply (todo 005 review B)", () => {
     }
   })
 
-  it("stops an Anthropic stream at message_stop with no grace, and yields it", async () => {
+  it("starts the grace again for more content, up to one total limit", async () => {
+    const more = {
+      ...CHAT,
+      continuesReply: (c: Chunk) => !!c.choices?.[0]?.delta?.content,
+      continueLimitMs: 600,
+    }
+    const steps = [FINISH, 300, text("a"), 200, text("b"), 20, usage(9)]
+    const out = await collect(parseSse<Chunk>(timed(steps), more))
+    expect(out).toHaveLength(4)
+    expect(out.at(-1)?.usage).toEqual({ completion_tokens: 9 })
+
+    const endless = [FINISH, ...Array.from({ length: 60 }, () => [50, text("x")]).flat()]
+    const t = Date.now()
+    await collect(parseSse<Chunk>(timed(endless), more))
+    expect(Date.now() - t).toBeGreaterThanOrEqual(500)
+    expect(Date.now() - t).toBeLessThan(1500)
+  }, 5_000)
+
+  it("yields message_stop before a short wait for a clean end", async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc(frame({ type: "message_stop" })))
+        setTimeout(() => cancelled || c.close(), 20)
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const it = parseSse<{ type: string }>(body, { stopAfter: anthropicReplyComplete })[
+      Symbol.asyncIterator
+    ]()
+    const t = Date.now()
+    expect((await it.next()).value).toEqual({ type: "message_stop" })
+    expect(Date.now() - t).toBeLessThan(15)
+    expect((await it.next()).done).toBe(true)
+    expect(cancelled).toBe(false)
+  })
+
+  it("stops an Anthropic stream at message_stop on a held socket, and yields it", async () => {
     const body = timed([frame({ type: "message_delta" }), frame({ type: "message_stop" })])
     const t = Date.now()
     const out = await collect(
@@ -682,5 +723,11 @@ describe("parseSse after a complete reply (todo 005 review B)", () => {
     expect(geminiReplyComplete(gemini("MAX_TOKENS"))).toBe(true)
     expect(geminiHasUsage({ response: { usageMetadata: {} } })).toBe(true)
     expect(geminiHasUsage({ response: {} })).toBe(false)
+    const parts = (text: string) => ({
+      response: { candidates: [{ content: { parts: [{ text }] } }], usageMetadata: {} },
+    })
+    expect(geminiHasParts(parts("a"))).toBe(true)
+    expect(geminiHasParts(parts(""))).toBe(false)
+    expect(geminiHasUsage(parts("a"))).toBe(false)
   })
 })

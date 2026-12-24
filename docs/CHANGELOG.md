@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-23T19:58:12-0500"
+updated-at: "2026-12-23T21:48:57-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-23-todo-005-complete-reply-kept"
+    type: fix
+    status: unreleased
+    detail: "Todo 005 review B. After the end event of a reply, a socket reset ends the stream normally, so a complete reply is not sent again. parseSse takes signal (a user abort is still thrown), an EOF wait that keeps HTTP/1.1 connections alive, and stop conditions for Responses, Anthropic and Gemini next to chat. A cancel that never settles no longer holds the turn, and frames that are already queued at the deadline are read. A reply that is cut before its end event still fails and is retried. Open: a watchdog limit that trips in the short grace of chat, Responses or Gemini still sends the request again."
   - id: "2026-12-23-todo-005-gzip-early-stop"
     type: fix
     status: unreleased

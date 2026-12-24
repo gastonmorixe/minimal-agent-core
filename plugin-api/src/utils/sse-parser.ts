@@ -187,24 +187,34 @@ export interface ParseSseOptions<T = unknown> {
   stopAfter?: (chunk: T) => boolean
   /**
    * How long to wait for trailing frames after {@link stopAfter} matched.
-   * Default 0: stop at once. A value below the stream idle timeout.
+   * The minimum (and the default) is a short wait for a clean end of the body,
+   * so that the connection can be used again. The chunk that matched is
+   * yielded before the wait. A value below the stream idle timeout.
    */
   stopGraceMs?: number
   /**
    * A longer wait, after {@link stopGraceMs}, while no trailing chunk has
-   * carried a usage count (`hasUsage`). A provider sends its usage chunk a
-   * little after `finish_reason`; without it the turn cost shows as 0
-   * (todo 005 review B). Default 0: the wait ends at {@link stopGraceMs}.
-   * `[DONE]` still ends the stream at once.
+   * carried the final usage count (`hasUsage`). Without that count the turn
+   * cost shows as 0 (todo 005 review B). Default 0: the wait ends at
+   * {@link stopGraceMs}. `[DONE]` still ends the stream at once. Use it only
+   * for a provider that needs it: the watchdog limits are on in this wait.
    */
   usageGraceMs?: number
   /**
-   * True when a chunk carries a usage count (tokens). With it, the parser
+   * True when a chunk carries the final usage count (tokens). With it, the parser
    * stops waiting for usage after the first such chunk. Only the chunk that
    * completes the reply and later chunks count: a running count that came
    * before it is not the final one.
    */
   hasUsage?: (chunk: T) => boolean
+  /**
+   * True when a chunk after {@link stopAfter} still carries reply content. The
+   * grace then starts again, for at most {@link continueLimitMs} from the
+   * first match.
+   */
+  continuesReply?: (chunk: T) => boolean
+  /** The total limit of the waits that {@link continuesReply} starts again. */
+  continueLimitMs?: number
   /**
    * The abort signal of the request. After a complete reply, an abort of this
    * signal is thrown again, and every other read error ends the stream
@@ -230,17 +240,17 @@ export interface ParseSseOptions<T = unknown> {
 export const CHAT_REPLY_GRACE_MS = 250
 
 /**
- * How long a chat stream waits for a usage chunk after `finish_reason` when
- * none arrived in {@link CHAT_REPLY_GRACE_MS} (todo 005 review B).
+ * How long a Gemini stream waits after `finishReason` for its final usage or
+ * for more parts (todo 005 review B).
  */
-export const CHAT_USAGE_GRACE_MS = 2000
+export const GEMINI_USAGE_GRACE_MS = 2000
 
 /**
- * The usage flag of a chat chunk: true when the chunk carries `usage`.
+ * The total limit of a Gemini reply after its first `finishReason`. A server
+ * can send `STOP` on each frame, so this is long enough for a full reply. It
+ * is below the hard attempt limit of the watchdog (30 min).
  */
-export function chatHasUsage(chunk: { usage?: unknown }): boolean {
-  return chunk.usage != null
-}
+export const GEMINI_CONTINUE_LIMIT_MS = 10 * 60_000
 
 /**
  * The stream watchdog's minimum: a stream that is not finished must stay
@@ -254,6 +264,12 @@ export const STOP_GRACE_LIMIT_MS = 10_000
  * bytes pass through several streams (the network tap, gunzip) first.
  */
 const LATE_READ_WAIT_MS = 10
+
+/**
+ * The shortest wait after the end event, for a clean end of the body. A cancel
+ * closes an HTTP/1.1 connection, and the next request then opens a new one.
+ */
+const EOF_WAIT_MS = 50
 
 /**
  * The most reads after the grace deadline. A server that sends without end
@@ -292,7 +308,7 @@ export function responsesReplyComplete(chunk: { type?: unknown }): boolean {
 /**
  * Stop condition for {@link parseSse} on an Anthropic Messages stream:
  * `message_stop` is the last event, and the usage came before it in
- * `message_delta`. Pass it with no grace (todo 005 review B).
+ * `message_delta`. Pass it with no `stopGraceMs` (todo 005 review B).
  */
 export function anthropicReplyComplete(chunk: { type?: unknown }): boolean {
   return chunk.type === "message_stop"
@@ -303,7 +319,8 @@ export function anthropicReplyComplete(chunk: { type?: unknown }): boolean {
  * frame whose candidate carries `finishReason` completes the reply (todo 005
  * review B). `FINISH_REASON_UNSPECIFIED` is the default value of the enum, not
  * an end. The translator maps the reason and emits `message_stop` at the end
- * of the loop.
+ * of the loop. A server can send `STOP` on more than one frame, so pass it with
+ * {@link geminiHasParts} as `continuesReply`.
  */
 export function geminiReplyComplete(chunk: {
   response?: { candidates?: ReadonlyArray<{ finishReason?: string }> }
@@ -312,12 +329,29 @@ export function geminiReplyComplete(chunk: {
   return fr != null && fr !== "" && fr !== "FINISH_REASON_UNSPECIFIED"
 }
 
+/** The part of a Gemini (antigravity) frame that carries its content. */
+interface GeminiContentFrame {
+  response?: {
+    candidates?: ReadonlyArray<{
+      content?: { parts?: ReadonlyArray<{ text?: string; functionCall?: unknown }> }
+    }>
+    usageMetadata?: unknown
+  }
+}
+
+/** True when a Gemini frame carries a part with content. An empty text has none. */
+export function geminiHasParts(chunk: GeminiContentFrame): boolean {
+  const parts = chunk.response?.candidates?.[0]?.content?.parts
+  return parts?.some((p) => p.functionCall != null || !!p.text) ?? false
+}
+
 /**
  * The usage flag of a Gemini (antigravity) frame: true when it carries
- * `usageMetadata`.
+ * `usageMetadata` and no content. A frame with content has only a running
+ * count, and more frames can follow it.
  */
-export function geminiHasUsage(chunk: { response?: { usageMetadata?: unknown } }): boolean {
-  return chunk.response?.usageMetadata != null
+export function geminiHasUsage(chunk: GeminiContentFrame): boolean {
+  return chunk.response?.usageMetadata != null && !geminiHasParts(chunk)
 }
 
 /**
@@ -386,25 +420,29 @@ export async function* parseSse<T>(
   const reader = await openPlaintextReader()
   let eof = false
   const stopAfter = opts?.stopAfter
-  const stopGraceMs = Math.min(opts?.stopGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
+  const stopGraceMs = Math.min(Math.max(opts?.stopGraceMs ?? 0, EOF_WAIT_MS), STOP_GRACE_LIMIT_MS)
   const usageGraceMs = Math.min(opts?.usageGraceMs ?? 0, STOP_GRACE_LIMIT_MS)
   const hasUsage = opts?.hasUsage
-  // Set once the reply is complete: the start of the two deadlines, and
-  // whether a usage chunk arrived at that chunk or after it.
+  // Set once the reply is complete: the start of the two deadlines, their
+  // total limit, and whether a usage chunk arrived at that chunk or after it.
   let completedAt = 0
+  let continueUntil = 0
   let usageSeen = false
   let lateReads = 0
 
   /**
    * The next read, or `undefined` when the grace deadline passed. The deadline
    * is `usageGraceMs` while no usage arrived (with `hasUsage`), else
-   * `stopGraceMs`. After it, only reads that are ready are taken: a slow
+   * `stopGraceMs`. `continuesReply` moves it, up to `continueUntil`. After the
+   * deadline, only reads that are ready are taken: a slow
    * consumer must not lose a usage chunk that is already here.
    */
   const readWithGrace = async (): Promise<{ done: boolean; value?: Uint8Array } | undefined> => {
     if (completedAt === 0) return reader.read()
     const waitingForUsage = usageGraceMs > stopGraceMs && hasUsage !== undefined && !usageSeen
-    const left = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs) - Date.now()
+    let deadline = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs)
+    if (continueUntil > 0) deadline = Math.min(deadline, continueUntil)
+    const left = deadline - Date.now()
     if (left <= 0 && ++lateReads > MAX_LATE_READS) return undefined
     // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
     const timer = AbortSignal.timeout(Math.max(left, LATE_READ_WAIT_MS))
@@ -475,9 +513,13 @@ export async function* parseSse<T>(
         yield chunk
         // The reply completed: start the grace (a trailing usage chunk or
         // [DONE]). The finally cancels the wire.
-        if (completedAt === 0 && stopAfter?.(chunk)) {
-          if (stopGraceMs <= 0) return
+        if (completedAt === 0) {
+          if (stopAfter?.(chunk)) completedAt = Date.now()
+        } else if (opts?.continuesReply?.(chunk)) {
+          // More content after the end mark: wait again, with one total limit.
+          if (continueUntil === 0) continueUntil = completedAt + (opts.continueLimitMs ?? 0)
           completedAt = Date.now()
+          usageSeen = false
         }
         if (completedAt > 0 && hasUsage?.(chunk)) usageSeen = true
       }
