@@ -536,13 +536,14 @@ describe("delta-proxy envelope, media dedup, checkpoints, and scopeKey", () => {
     expect(envRewind.prefix_hash).toBe("hash-t1")
     expect(envRewind.messages).toHaveLength(1)
 
-    // markDeltaDirty and resetDeltaSession force full resend.
+    // markDeltaDirty keeps the committed prefix. resetDeltaSession forces a full resend.
     markDeltaDirty(sid)
     const envDirty = buildDeltaEnvelope(body2, sid, "turn-4", getDeltaSession(sid))
-    expect(envDirty.prefix_len).toBe(0)
+    expect(envDirty).toMatchObject({ prefix_len: 3, prefix_hash: "hash-t1" })
 
     if (afterT2) {
       resetDeltaSession(afterT2)
+      expect(buildDeltaEnvelope(body2, sid, "turn-5", afterT2).prefix_len).toBe(0)
       expect(afterT2.serverPrefixLen).toBe(0)
       expect(afterT2.sentMedia.size).toBe(0)
     }

@@ -16,7 +16,7 @@ import type { OpenAIChatChunk } from "../openai-chat.ts"
 import { assertDecodableEncoding } from "../../utils/sse-parser.ts"
 
 import { addToolCallDelta, type DeltaDone, type StreamedToolCall } from "./envelope.ts"
-import { deltaFrameError } from "./errors.ts"
+import { deltaFrameError, type PrefixBlame } from "./errors.ts"
 import {
   assertSseBufferLimit,
   cancelAndRelease,
@@ -43,6 +43,12 @@ export interface SplitDeltaSseResult {
   readonly replyComplete: boolean
   /** True when the caller's `signal` aborted due to a user cancel. */
   readonly abortedByUser: boolean
+  /**
+   * Can the stored prefix be the cause of the failure? `none` for a failure with
+   * no SSE `error` frame. Undefined after a complete reply, a user abort, or an
+   * early stop of the reader.
+   */
+  readonly blame: PrefixBlame | undefined
 }
 
 /** Input options for {@link splitDeltaSseStream}. */
@@ -79,7 +85,8 @@ export interface SplitDeltaSseOutput {
  *
  * Canceling `downstreamBody` after `replyComplete` (without a user abort) leaves
  * the upstream proxy socket open so `delta.done` is still captured. Canceling
- * before `replyComplete` or on a user abort cancels upstream immediately.
+ * before `replyComplete` or on a user abort cancels upstream immediately. A time
+ * limit of the stream watchdog before `replyComplete` does the same.
  */
 export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOutput {
   assertDecodableEncoding(input.contentEncoding)
@@ -97,6 +104,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
   let replyComplete = false
   let replyNotified = false
   let abortedByUser = false
+  let readerStopped = false
   let upstreamCancelled = false
   let upstreamReader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
@@ -158,6 +166,8 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
       downstreamClosed = true
       if (!replyComplete || isUserAbort(input.signal)) {
         if (isUserAbort(input.signal)) abortedByUser = true
+        // With an aborted signal and no user abort, a time limit ended the turn.
+        else if (!input.signal?.aborted) readerStopped = true
         cancelUpstreamNow(reason)
       }
     },
@@ -168,6 +178,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
     let streamedText = ""
     const streamedToolCalls = new Map<number, StreamedToolCall>()
     let graceExpired = false
+    let blame: PrefixBlame | undefined
     let eof = false
     let stopLoop = false
     let usageSeen = false
@@ -180,8 +191,9 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
     }
 
     const onSignalAbort = (): void => {
-      if (!isUserAbort(input.signal)) return
-      abortedByUser = true
+      if (isUserAbort(input.signal)) abortedByUser = true
+      // After a complete reply, the pump still waits for `delta.done`.
+      else if (replyComplete) return
       errorDownstream(input.signal?.reason ?? new DOMException("Aborted", "AbortError"))
       cancelUpstreamNow(input.signal?.reason)
     }
@@ -230,7 +242,9 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         }
         if (frame.error) {
           if (!replyComplete) {
-            errorDownstream(deltaFrameError(frame.error, input.providerId))
+            const err = deltaFrameError(frame.error, input.providerId)
+            blame = err.prefixBlame
+            errorDownstream(err)
             cancelUpstreamNow(frame.error)
           }
           stopLoop = true
@@ -311,6 +325,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         if (eof) reader.releaseLock()
         else cancelAndRelease(reader)
       }
+      if (!replyComplete && !abortedByUser && !readerStopped) blame ??= "none"
       const sortedToolCalls = [...streamedToolCalls.values()].sort((a, b) => a.index - b.index)
       input.onComplete({
         deltaDone,
@@ -319,6 +334,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         graceExpired,
         replyComplete,
         abortedByUser,
+        blame,
       })
     }
   })()

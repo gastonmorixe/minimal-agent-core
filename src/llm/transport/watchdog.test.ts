@@ -18,6 +18,7 @@ import {
   isPostStopClose,
   PostStopCloseError,
   type StallInfo,
+  TimeLimitError,
   type WatchdogError,
   type WatchdogPhaseControl,
   withStreamWatchdog,
@@ -395,6 +396,35 @@ describe("withStreamWatchdog", () => {
     expect(got).toEqual(events)
     expect(stall).toBeUndefined()
     expect(Date.now() - t0).toBeLessThan(5000)
+  }, 10_000)
+
+  it("a time limit has a typed reason that is else equal to the default one", async () => {
+    let signal: AbortSignal | undefined
+    const stopped = async (opts: Parameters<typeof withStreamWatchdog>[1]) => {
+      const run = withStreamWatchdog((s) => {
+        signal = s
+        return attempt([START], { stall: true })(s)
+      }, opts)
+      const err = await collect(run).catch((e: unknown) => e as WatchdogError)
+      return [signal?.reason, (err as WatchdogError).streamErrorType] as const
+    }
+    const plain = new AbortController()
+    plain.abort()
+    for (const [opts, code] of [
+      [{ streamIdleTimeoutMs: 20 }, "stream_idle"],
+      [{ attemptHardTimeoutMs: 20 }, "attempt_too_long"],
+    ] as const) {
+      const [reason, streamErrorType] = await stopped(opts)
+      expect(streamErrorType).toBe(code)
+      expect(reason).toBeInstanceOf(TimeLimitError)
+      expect(reason).toBeInstanceOf(DOMException)
+      const { name, message, code: number } = plain.signal.reason
+      expect(reason).toMatchObject({ kind: "time_limit", name, message, code: number })
+    }
+    // A user stop keeps the default reason.
+    const [reason, streamErrorType] = await stopped({ signal: AbortSignal.timeout(5) })
+    expect(reason).toMatchObject({ name: "AbortError" })
+    expect([reason.kind, streamErrorType]).toEqual([undefined, undefined])
   }, 10_000)
 
   it("m2: a post-stop close aborts the wire with a typed reason, not a user abort", async () => {

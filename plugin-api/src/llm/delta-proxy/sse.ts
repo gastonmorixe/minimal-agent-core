@@ -190,13 +190,19 @@ export interface DeltaSseOptions {
 }
 
 /**
- * True when the host or user aborted the request (not a post-stop watchdog
- * close or a `TimeoutError`).
+ * The `kind` of the abort reasons of the stream watchdog: the close after a
+ * complete message, and a time limit.
+ */
+const WATCHDOG_KINDS: ReadonlySet<unknown> = new Set(["post_stop_close", "time_limit"])
+
+/**
+ * True when the host or user aborted the request (not the stream watchdog or a
+ * `TimeoutError`).
  */
 export function isUserAbort(signal: AbortSignal | undefined): boolean {
   if (!signal?.aborted) return false
   const reason = signal.reason as { kind?: unknown; name?: unknown } | null | undefined
-  return reason?.kind !== "post_stop_close" && reason?.name !== "TimeoutError"
+  return !WATCHDOG_KINDS.has(reason?.kind) && reason?.name !== "TimeoutError"
 }
 
 /** Build the `stream_error` canonical event for a terminal-less delta reply. */
