@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-24T11:57:23-0500"
+updated-at: "2026-12-24T12:39:01-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-24-user-rollback-draft-doubling"
+    type: fix
+    status: unreleased
+    detail: "A restored draft no longer doubles after a failed turn and a resume. The failed prompt stayed in the session file, so the next resume joined it with the prompt that was sent again. New session record user_rollback (reason: turn_error, turn_aborted or draft_replaced), written directly before the next user record, so a resume with no new prompt keeps the draft. On restore, draft_replaced removes all trailing user text, and the other two reasons remove one user record. A rollback never removes a tool_result or a message of the last applied compact. AgentCore.rollbackPendingTurn now also removes the failed prompt when it is in the same message as a tool_result, and keeps queued text that was sent with that tool round. New: AgentCore.notePendingDraftExtracted, and the optional port method SessionPersistence.appendUserRollback. Core 0.1.2 opens a session with this record and ignores the record, so it can still show the doubled draft. Text that doubled before this fix stays in the draft."
   - id: "2026-12-24-error-tool-result-media-hoist"
     type: fix
     status: released
