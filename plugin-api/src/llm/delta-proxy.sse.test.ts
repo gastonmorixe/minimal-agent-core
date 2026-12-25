@@ -163,6 +163,75 @@ describe("readDeltaSse: the abort signal", () => {
       expect(seen).toEqual([DONE])
     })
   }
+
+  it("does not keep the chunks of a reply in memory while the signal lives", async () => {
+    const COUNT = 200
+    const chunks: WeakRef<Uint8Array>[] = []
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const last = chunks.length === COUNT
+          const bytes = new TextEncoder().encode(last ? line(DONE) : line(chunk({ content: "a" })))
+          if (!last) chunks.push(new WeakRef(bytes))
+          controller.enqueue(bytes)
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const alive = async () => {
+      for (let i = 0; i < 3; i++) {
+        await Bun.sleep(1)
+        Bun.gc(true)
+      }
+      return chunks.filter((ref) => ref.deref() !== undefined).length
+    }
+    const abort = new AbortController()
+    const reader = readDeltaSse(body, null, () => {}, { signal: abort.signal, timeout: never })
+    for (let i = 0; i < COUNT; i++) await reader.next()
+    // The reply is still open. The collector can miss some chunks, but not most of them.
+    expect(await alive()).toBeLessThan(COUNT / 4)
+    expect(await reader.next()).toEqual({ done: true, value: false })
+    expect(await alive()).toBeLessThan(COUNT / 4)
+    expect(abort.signal.aborted).toBe(false)
+  })
+
+  const END = line(chunk({ content: "a" }, "stop")) + line("[DONE]")
+  for (const [how, tail, finish] of [
+    ["ends", line(DONE), (r) => readAll(r)],
+    ["fails", line({ error: { code: "x", message: "m" } }), (r) => readAll(r)],
+    ["is left by its consumer", "", (r) => r.return(false)],
+    ["gets a user abort", "", (r, abort) => (abort.abort(stop()), readAll(r))],
+    ["gets the idle limit", "", (r, abort) => (abort.abort({ kind: "time_limit" }), readAll(r))],
+    [
+      "gets the post-stop close",
+      END + line(DONE),
+      (r, abort) => (abort.abort({ kind: "post_stop_close" }), readAll(r)),
+    ],
+  ] as [string, string, (r: Reader, abort: AbortController) => Promise<unknown>][]) {
+    it(`leaves no listener on the signal when the reply ${how}`, async () => {
+      const abort = new AbortController()
+      const { signal } = abort
+      const listeners = new Set<unknown>()
+      const add = signal.addEventListener.bind(signal)
+      const remove = signal.removeEventListener.bind(signal)
+      signal.addEventListener = (type: string, fn: never, opts?: never) => {
+        listeners.add(fn)
+        add(type, fn, opts)
+      }
+      signal.removeEventListener = (type: string, fn: never, opts?: never) => {
+        listeners.delete(fn)
+        remove(type, fn, opts)
+      }
+      // With gzip, the wait for the first bytes has a listener too.
+      const { body } = silent([line(chunk({ content: "a" })), tail])
+      const reader = readDeltaSse(body, "gzip", () => {}, { signal, timeout: never })
+      await reader.next()
+      expect(listeners.size).toBe(1)
+      await finish(reader, abort).catch(() => {})
+      expect(await reader.next()).toMatchObject({ done: true })
+      expect(listeners.size).toBe(0)
+    })
+  }
 })
 
 describe("LateContent", () => {

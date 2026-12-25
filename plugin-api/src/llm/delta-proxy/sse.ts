@@ -334,7 +334,18 @@ export async function* readDeltaSse(
   let pending: ReturnType<typeof reader.read> | undefined
   let grace: Promise<"grace"> | undefined
   let settle: Promise<"settle"> | undefined
-  let aborted = opts.signal ? whenAborted(opts.signal, "aborted" as const) : undefined
+  const { signal } = opts
+  let watchAbort = signal !== undefined
+  // One listener for the reply, and one promise for each race. A promise that
+  // lives as long as the signal would keep the result of each race, so each
+  // chunk of the reply.
+  let wakeAbort: (() => void) | undefined
+  const onAbort = (): void => wakeAbort?.()
+  const nextAbort = (): Promise<"aborted"> =>
+    new Promise((resolve) => {
+      wakeAbort = () => resolve("aborted")
+      if (signal?.aborted) wakeAbort()
+    })
   const startGrace = (ms: number) => {
     grace = whenAborted(timeout(ms), "grace")
   }
@@ -343,6 +354,7 @@ export async function* readDeltaSse(
     onDeltaDone(done)
   }
 
+  signal?.addEventListener("abort", onAbort, { once: true })
   try {
     while (!last) {
       pending ??= reader.read()
@@ -350,12 +362,12 @@ export async function* readDeltaSse(
         pending,
         ...(grace ? [grace] : []),
         ...(settle && !endSent ? [settle] : []),
-        ...(aborted ? [aborted] : []),
+        ...(watchAbort ? [nextAbort()] : []),
       ])
       if (out === "aborted") {
-        if (!grace) throw opts.signal?.reason
-        if (isUserAbort(opts.signal)) break
-        aborted = undefined
+        if (!grace) throw signal?.reason
+        if (isUserAbort(signal)) break
+        watchAbort = false
         continue
       }
       if (out === "grace") {
@@ -412,6 +424,7 @@ export async function* readDeltaSse(
   } catch (err) {
     if (!grace) throw err
   } finally {
+    signal?.removeEventListener("abort", onAbort)
     if (eof) reader.releaseLock()
     else cancelAndRelease(reader)
   }

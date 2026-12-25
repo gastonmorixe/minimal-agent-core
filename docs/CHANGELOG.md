@@ -18,7 +18,7 @@ latest-unreleased:
   - id: "2026-12-25-delta-sse-abort-signal"
     type: fix
     status: unreleased
-    detail: "Additive. New optional field signal on DeltaSseOptions, for readDeltaSse only. Before, a reply whose body does not react to the abort of the request stayed open until its next byte, and the session stayed in flight. Now an abort before the reply is complete throws its reason and cancels the body, also in the wait for the first gzip bytes. After a complete reply, a user abort ends the stream, and an abort of the stream watchdog still waits for delta.done. With no signal nothing changes. The generic-endpoint plugin gives the signal of the request."
+    detail: "Additive. New optional field signal on DeltaSseOptions, for readDeltaSse only. Before, a reply whose body does not react to the abort of the request stayed open until its next byte, and the session stayed in flight. Now an abort before the reply is complete throws its reason and cancels the body, also in the wait for the first gzip bytes. After a complete reply, a user abort ends the stream, and an abort of the stream watchdog still waits for delta.done. With no signal nothing changes. The reader keeps no listener on the signal after the reply, and no chunk of the reply in memory. The generic-endpoint plugin gives the signal of the request."
   - id: "2026-12-25-media-hints-repair"
     type: fix
     status: unreleased
