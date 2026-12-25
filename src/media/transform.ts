@@ -19,7 +19,7 @@
  */
 
 import { base64EncodedSize, type MediaLimits } from "./limits.ts"
-import { imageDimensions } from "./probe.ts"
+import { type Dimensions, imageDimensions } from "./probe.ts"
 
 /** The pixel ceiling worth sending to a vision model; larger just burns tokens. */
 export const VISION_LONG_EDGE_PX = 1568
@@ -88,6 +88,37 @@ export interface FitResult {
   strategy: string
   /** Dimensions of the input in pixels, as displayed. */
   source?: { width: number; height: number }
+}
+
+/** The formats that {@link encodeAtSize} can write. */
+export type ImageFormat = "png" | "jpeg"
+
+/**
+ * Encode an image one time at an exact size.
+ *
+ * @param bytes - The source image.
+ * @param size - The output size. Both sides go to `resize`.
+ * @param format - The output format.
+ * @param quality - The JPEG quality. PNG does not use it.
+ * @returns The new bytes, or `null` when this runtime cannot decode the image.
+ */
+export async function encodeAtSize(
+  bytes: Uint8Array,
+  size: Dimensions,
+  format: ImageFormat,
+  quality = 95,
+): Promise<Uint8Array | null> {
+  const Image = bunImage()
+  if (!Image) return null
+  try {
+    const { width, height } = await new Image(bytes).metadata()
+    if (width <= 0 || height <= 0 || width * height > MAX_DECODE_PIXELS) return null
+    const image = new Image(bytes).resize(size.width, size.height, { fit: "fill" })
+    const out = format === "png" ? image.png() : image.jpeg({ quality })
+    return await out.bytes()
+  } catch {
+    return null
+  }
 }
 
 export interface FitOptions {

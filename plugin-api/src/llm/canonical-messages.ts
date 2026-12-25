@@ -184,6 +184,32 @@ export interface ToolResultBlock {
 
 export type ToolResultContentBlock = TextBlock | ImageBlock
 
+/**
+ * Neutral facts and wishes of the producer of an image. The producer does not
+ * choose the size or the format: core does, with the limits of the model.
+ * Core ignores a value that is not valid, and all hints with no valid
+ * `pointSize`.
+ */
+export interface MediaHints {
+  /**
+   * The size of the shown area in points. Core can then make the image
+   * smaller, and it puts the scale (points for each image pixel) in the text
+   * line of the image.
+   */
+  pointSize: { width: number; height: number }
+  /**
+   * The lowest number of image pixels for each point at which the image is
+   * still useful. Default 1.037. A lower limit of the model wins, and core
+   * never enlarges an image.
+   */
+  minPixelsPerPoint?: number
+  /**
+   * `full`: do not make the image smaller than the model can see. This is a
+   * wish: it has no effect for a model with no `MediaLimits.seen`.
+   */
+  detail?: "full"
+}
+
 export interface ImageBlock {
   type: "image"
   source: ImageSource

@@ -1,0 +1,38 @@
+{
+  "png": {
+    "toolBlock": "df84027cd4ba2b35f4d9ec0187dd327537ebe6f722eff2efc06cbee3f317e1f3",
+    "toolText": "[PNG image 48x32 3KB attached below]",
+    "readBlock": "4d3a287ef8e5156cbb110508118936318a8af9faa92f0344897b9596a7369547",
+    "readText": "[PNG image 48x32 3KB attached below]",
+    "user": "90ef2116fc072a3b22df07b5417ad9b0157dcc18d7edac4da45410299f0c235d",
+    "anthropicBody": "ded5654a122b5883dbec6cac48fb06da3aa0916280bffaac61115cfa745500dc",
+    "openaiChatBody": "88cf1dd9c2a0fa618bd72c3ac0fc7f252aa009bd64c4e29c0e06765de17e29a8"
+  },
+  "jpeg": {
+    "toolBlock": "3774436b0c93b7c3152b38f8e8c828a395c0046d3dc80a23e6202162c3ac6ca2",
+    "toolText": "[JPEG image 48x32 922B attached below]",
+    "readBlock": "924ad64d35faaf091b4cc8d5dc90048e993c18acce10e7cdcfbe43f4fd766ea0",
+    "readText": "[JPEG image 48x32 922B attached below]",
+    "user": "c59fc242fcf33aa5866d56dc70ae7b2c63a0f4a9b7db725517f37b9760921324",
+    "anthropicBody": "2a8d6333d34951f36e48d735a44e45472223dbb2c3655ae2d9c18a641440ff89",
+    "openaiChatBody": "56f3a47b83f179350a0761a4da9f44cb13ed18f03f567b872a9b2f6a883a45cb"
+  },
+  "webp": {
+    "toolBlock": "7b4b7abebc722a52497c8877e52421f5f359dab9ff7749eff21e84af17ed76e3",
+    "toolText": "[WEBP image 48x32 214B attached below]",
+    "readBlock": "8756ddbb2881cee3aae7d4464bd1ae2446b9b369d92752b0b58dbf4cfcb8d17e",
+    "readText": "[WEBP image 48x32 214B attached below]",
+    "user": "06b48a4463dc10ea313fb8a1743e076f764a4be25bbda76ff853a269fcb07050",
+    "anthropicBody": "580fcca9da834f4208466fb1559ce50d721616ac3a737a91adb8303381e8952f",
+    "openaiChatBody": "4f666b89b5203a6a245430f7ccd62262b3940b276101f3d78525533f737deab5"
+  },
+  "gif": {
+    "toolBlock": "a285daa93a99a42b68878e7e37c4014fb68f9ee9fa461ddb70b6fcd1204c0cba",
+    "toolText": "[GIF image 48x32 35B attached below]",
+    "readBlock": "b6773e4ff7a85e5b5bef04b1288204aa3087c1c6a9826b62eab98c71f2c53c5a",
+    "readText": "[GIF image 48x32 35B attached below]",
+    "user": "7eac776ab2b55eecb4bcb21daecc5ac433078218fdba97f69c212d8ec67aec7f",
+    "anthropicBody": "9510ea3a9b86d85c352565634a1bb8c9d3e0a87da36701fd19a949954f4d35a7",
+    "openaiChatBody": "c4c55063fc9b9d62e064b30d2d28c361d22f1a9a0062c91bf8e8e96c304218ae"
+  }
+}

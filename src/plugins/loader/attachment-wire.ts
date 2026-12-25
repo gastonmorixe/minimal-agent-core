@@ -36,6 +36,7 @@ import type {
   ToolHandlerResult,
 } from "../../../plugin-api/src/types/plugin.ts"
 import type { Diagnostics } from "../../diagnostics/hub.ts"
+import { cleanMediaHints } from "../../media/hints.ts"
 import { MAX_ATTACHMENT_BYTES } from "../../media/tool-attachment.ts"
 
 /** The maximum number of wire entries in one result. Core drops the entries after it. */
@@ -87,10 +88,12 @@ export function decodeWireEntry(e: Record<string, unknown>): ToolAttachment | Wi
   const buf = Buffer.from(b64, "base64")
   if (buf.byteLength > MAX_ATTACHMENT_BYTES) return "too-large"
   const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+  const hints = cleanMediaHints(e.hints)
   return {
     bytes,
     ...(typeof e.mimeType === "string" ? { mimeType: e.mimeType } : {}),
     ...(typeof e.label === "string" ? { label: e.label } : {}),
+    ...(hints ? { hints } : {}),
   }
 }
 

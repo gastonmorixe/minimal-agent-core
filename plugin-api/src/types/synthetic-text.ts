@@ -98,7 +98,8 @@
  * `mimeType`, `sizeBytes`. `tool_text.Read.unsupported_image_modality`:
  * `modelId`, `mimeType`, `sizeBytes`. `tool_text.Read.image_too_large`:
  * `sizeBytes`, `limitBytes`, `modelId`. `tool_text.Read.image_summary`:
- * `subtype`, `sizeBytes`, `width?`, `height?`, `fittedStrategy?`.
+ * `subtype`, `sizeBytes`, `width?`, `height?`, `fittedStrategy?`, `scale?`
+ * (points for each pixel), `scaleProved?` (only for an image with hints).
  * `tool_text.Write.written`: `path`. `tool_text.Write.error`: `detail`.
  * `tool_text.Write.missing_path`, `tool_text.Write.missing_content`: no
  * facts. `tool_text.Write.arg_not_string`: `key`, `got`.

@@ -5,7 +5,9 @@
  * Each attachment goes through the same media gate as the built-in `Read`
  * tool ({@link decideReadFile}): the type comes from the magic bytes, the
  * active model must accept the modality, and an image too large for the
- * per-item limit is shrunk first. An accepted image becomes an
+ * per-item limit is shrunk first. An image with `hints` gets the size and the
+ * scale for the model. The saved file always has the original bytes. An
+ * accepted image becomes an
  * {@link ImageBlock}. The tool round then sends `[text, image...]`, the same
  * wire shape as a `Read` of a screenshot.
  *
@@ -21,7 +23,7 @@ import type { ToolAttachment, ToolAttachmentWire } from "../../plugin-api/src/ty
 import type { ToolOutcome } from "../../plugin-api/src/types/tool-outcome.ts"
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import type { ImageBlock } from "../llm/canonical-messages.ts"
+import type { ImageBlock, MediaHints } from "../llm/canonical-messages.ts"
 import { joinOutcome } from "../loops/tool-outcome-finalize.ts"
 import { attachmentFileName, type BlobStore, formatBytes } from "../session/blob-store.ts"
 import { renderCoreKind } from "../sideband/core-render.ts"
@@ -30,6 +32,7 @@ import { hasBinaryResultTag, isBinaryOptIn } from "../tools/binary-guard.ts"
 import { scrubEmbeddedPayloads } from "../tools/embedded-payload-scrub.ts"
 import { readTooLargeText } from "../tools/tool-result-text.ts"
 
+import { cleanMediaHints } from "./hints.ts"
 import { mimeToKind, sniffMime } from "./probe.ts"
 import { decideReadFile, type ReadFileMediaContext, unsupportedEmbeddingText } from "./read-file.ts"
 import { resolveToolMediaContext } from "./tool-context.ts"
@@ -130,6 +133,7 @@ interface Entry {
   /** The one MIME type of the texts and the tag: the sniffed type, else the hint. */
   readonly mimeType: string
   readonly label: string | undefined
+  readonly hints: MediaHints | undefined
   readonly tooLarge: boolean
 }
 
@@ -150,6 +154,7 @@ function entriesOf(input: ToolAttachmentInput): Entry[] {
       sniffed,
       mimeType: sniffed === UNKNOWN_MIME && hint !== "" ? hint : sniffed,
       label: label === "" ? undefined : label,
+      hints: cleanMediaHints(att.hints),
       tooLarge: att.bytes.byteLength > max,
     })
   })
@@ -206,7 +211,7 @@ async function gateAttachment(
   if (input.media === undefined) return { line: "" }
   // No slot: do not decode or resize an image that core will not send.
   if (mimeToKind(e.sniffed) === "image" && !slot) return { line: "" }
-  const decision = await decideReadFile(e.bytes, input.media, text)
+  const decision = await decideReadFile(e.bytes, input.media, text, e.hints)
   if (decision.kind === "image") return { line: decision.summary, block: decision.block }
   if (decision.kind === "rejected") return { line: decision.message }
   // Bytes with no known magic: tool output cannot carry them.

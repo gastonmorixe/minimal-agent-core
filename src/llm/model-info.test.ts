@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
 
-import { defaultMediaLimits } from "../media/default-limits.ts"
-
 import { defaultCapabilities } from "./capabilities.ts"
 import { buildModelInfoSnapshot } from "./model-info.ts"
 import {
@@ -9,7 +7,6 @@ import {
   clearProviderRegistry,
   type ModelEntry,
   registerModel,
-  registerProvider,
 } from "./model-registry.ts"
 
 afterEach(() => {
@@ -80,39 +77,6 @@ describe("buildModelInfoSnapshot", () => {
   it("resolves aliases to the canonical entry", () => {
     registerVisionModel({ aliases: ["tv-alias"] })
     expect(buildModelInfoSnapshot("tv-alias").modelId).toBe("test-vision")
-  })
-
-  it("imageSeen is the fact of the current model, and absent when there is none", () => {
-    const small = { maxSide: 1568, maxTokens: 1568, patch: 28 }
-    const large = { maxSide: 2576, maxTokens: 4784, patch: 28 }
-    const facts = new Map([
-      ["m-small", small],
-      ["m-large", large],
-    ])
-    registerProvider({
-      id: "testprov",
-      displayName: "Test",
-      surfaces: ["test-surface-a"],
-      validate: () => ({ ok: true, errors: [] }),
-      run: () => {
-        throw new Error("not used in this test")
-      },
-      mediaLimits: (m) => {
-        const seen = facts.get(m.id)
-        return { ...defaultMediaLimits(), ...(seen ? { seen } : {}) }
-      },
-    })
-    for (const id of ["m-small", "m-large", "m-none"]) registerVisionModel({ id })
-    registerVisionModel({ id: "m-other", providerId: "no-adapter" })
-
-    // The host calls this again after each model switch.
-    expect(buildModelInfoSnapshot("m-small").imageSeen).toEqual(small)
-    expect(buildModelInfoSnapshot("m-large").imageSeen).toEqual(large)
-    // A copy: a plugin cannot change the fact of the provider.
-    expect(buildModelInfoSnapshot("m-large").imageSeen).not.toBe(large)
-    for (const id of ["m-none", "m-other", "not-a-model"]) {
-      expect("imageSeen" in buildModelInfoSnapshot(id), id).toBe(false)
-    }
   })
 
   it("returns a resolved=false default for unknown ids", () => {

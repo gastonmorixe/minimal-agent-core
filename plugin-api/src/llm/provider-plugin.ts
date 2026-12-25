@@ -209,9 +209,10 @@ export interface MediaLimits {
    * a larger image smaller with no message, and the model then gives its
    * coordinates in the smaller image. Over `maxDimension` a request fails.
    *
-   * An image fits when each side, rounded up to a multiple of `patch` px, is
-   * at most `maxSide`, and `ceil(width / patch) * ceil(height / patch)` is at
-   * most `maxTokens`.
+   * An image fits when all the limits that are present apply: no side is over
+   * `maxSide`, and `width * height` is at most `maxPixels`. With `patches`,
+   * each side is first rounded up to a multiple of `size` px for `maxSide`,
+   * and at most `max` squares of `size` px cover the image.
    *
    * This is a constant fact of the model: the number of images in a request
    * does not change it. An image over this size can be made smaller in two
@@ -221,7 +222,7 @@ export interface MediaLimits {
    *
    * Absent: unknown. Do not guess a value.
    */
-  seen?: { maxSide: number; maxTokens: number; patch: number }
+  seen?: { maxSide: number; maxPixels?: number; patches?: { size: number; max: number } }
 }
 
 /**

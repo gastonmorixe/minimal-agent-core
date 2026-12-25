@@ -16,7 +16,7 @@
  * @module types/plugin
  */
 
-import type { MediaLimits } from "../llm/provider-plugin.ts"
+import type { MediaHints } from "../llm/canonical-messages.ts"
 import type { TerminalKit } from "../utils/style-slots.ts"
 import type { ArgSpec, ExampleSpec, ManifestCli } from "./cli-contract.ts"
 import type { PluginHost } from "./host-capabilities.ts"
@@ -220,11 +220,6 @@ export interface ModelInfoSnapshot {
    * the model accepts none of its formats.
    */
   acceptedInput: { images?: string[]; documents?: string[]; audio?: string[]; video?: string[] }
-  /**
-   * The largest image that the model sees at its own size, see
-   * {@link MediaLimits.seen}. Absent: unknown.
-   */
-  imageSeen?: MediaLimits["seen"]
   /** Reasoning support. */
   thinking: { adaptive: boolean; extended: boolean; visible: boolean; interleaved: boolean }
   /** Effort levels the model accepts + the default. */
@@ -595,6 +590,12 @@ export type ToolAttachment = {
    * codec drops it, and the result is the same.
    */
   label?: string
+  /**
+   * Neutral facts about an image, for example the size of the shown area in
+   * points. Core chooses the size and the format. With no hints, the image
+   * does not change. The saved file never changes.
+   */
+  hints?: MediaHints
 }
 
 /**
@@ -624,6 +625,8 @@ export type ToolAttachmentWire = {
   mimeType?: string
   /** A short name of the file. Same as {@link ToolAttachment.label}. */
   label?: string
+  /** Neutral facts about an image. Same as {@link ToolAttachment.hints}. */
+  hints?: MediaHints
 }
 
 /**

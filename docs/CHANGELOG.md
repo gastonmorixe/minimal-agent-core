@@ -4,13 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T08:37:02-0500"
+updated-at: "2026-12-25T08:55:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
-  - id: "2026-12-25-image-seen"
+  - id: "2026-12-25-media-hints-fit"
     type: feat
     status: unreleased
-    detail: "Additive. New optional field MediaLimits.seen { maxSide, maxTokens, patch }: the largest image that a model sees at its own size. A provider makes a larger image smaller with no message, and the model then gives its coordinates in the smaller image. A plugin reads it as queryModelInfo()?.imageSeen (new optional field ModelInfoSnapshot.imageSeen). The key is absent when the provider gives no value: unknown. It is a constant fact of the model and does not change with the number of images. This step only adds the fact: core does not use it, and no request changes. Pictures that are larger than the seen size, as the computer use plugin sends today, still have wrong coordinates until that plugin reads the field (a later change)."
+    detail: "Additive. (1) New optional field MediaLimits.seen { maxSide, maxPixels?, patches? { size, max } }: the largest image that a model sees at its own size. A provider makes a larger image smaller with no message, and the model then gives its coordinates in the smaller image. Absent: unknown. (2) A plugin tool can put neutral hints on an image attachment: ToolAttachment.hints and ToolAttachmentWire.hints, type MediaHints { pointSize { width, height }, minPixelsPerPoint?, detail? 'full' }. Core then fits the image to the model (src/media/fit-for-model.ts), reads the size again from the bytes that it sends, and gives one scale, in points for each pixel. The general long edge is 1568 px, or more when the scale would be less than minPixelsPerPoint (default 1.037) pixels for each point. With detail 'full' the image is as large as the model can see. An image that has the correct size keeps its bytes. A PNG stays PNG up to 2,000,000 bytes at the final size, and always up to 1.1 million pixels. Else it becomes a JPEG of quality 95. Over the byte limit of the provider, core uses a lower quality (90, 80) and then a smaller size. (3) tool_text.Read.image_summary gets the optional facts scale and scaleProved, only for an image with hints. A model with no seen fact gets a small general size and scaleProved false. An image that core cannot encode and that is too large for the model gets no scale. An image with no hints has the same bytes, text and request body: golden tests src/media/no-hints-golden.test.ts and plugin-api/src/llm/tool-image-wire.test.ts. Not done: a later change of the image in the request (a learned limit, a model switch) does not update the scale."
   - id: "2026-12-24-many-image-limit"
     type: fix
     status: unreleased

@@ -32,9 +32,11 @@
  */
 
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synthetic-text.ts"
-import type { ImageBlock, ImageSource } from "../llm/canonical-messages.ts"
+import type { ImageBlock, ImageSource, MediaHints } from "../llm/canonical-messages.ts"
 import type { ModalitySupport } from "../llm/capabilities.ts"
 
+import { fitImageForModel } from "./fit-for-model.ts"
+import { type ScaleFacts, scaleFacts } from "./hints.ts"
 import { base64EncodedSize, checkMedia, ingestLimits, type MediaLimits } from "./limits.ts"
 import { imageDimensions, mimeToKind, sniffMime } from "./probe.ts"
 import { type FitOptions, type FitResult, fitImageToBudget, fitOptionsFor } from "./transform.ts"
@@ -99,11 +101,16 @@ function imageBlock(mimeType: string, bytes: Uint8Array): ImageBlock {
  * The decision is content-addressed: the real mime is sniffed from magic bytes,
  * never the file extension, so a `.png` that actually holds text stays on the
  * text path and a screenshot with no extension is still recognized as an image.
+ *
+ * `hints` come only from a plugin attachment. With hints, core fits the image
+ * to the model, and the summary has a true scale or says that there is none.
+ * With no hints, the result is the same as before the hints.
  */
 export async function decideReadFile(
   bytes: Uint8Array,
   ctx: ReadFileMediaContext,
   text: SyntheticTextResolver = EMPTY_SYNTHETIC_TEXT,
+  hints?: MediaHints,
 ): Promise<ReadFileDecision> {
   const mimeType = sniffMime(bytes)
 
@@ -116,7 +123,7 @@ export async function decideReadFile(
   const modelId = ctx.modelId ?? "this model"
 
   if (kind === "image") {
-    return decideImage(bytes, mimeType, ctx, modelId, text)
+    return decideImage(bytes, mimeType, ctx, modelId, text, hints)
   }
 
   // Recognized non-image binary (PDF today). Tool outputs can carry text +
@@ -146,6 +153,7 @@ async function decideImage(
   ctx: ReadFileMediaContext,
   modelId: string,
   text: SyntheticTextResolver,
+  hints: MediaHints | undefined,
 ): Promise<ReadFileDecision> {
   if (!ctx.modalities.image) {
     const facts = { modelId, mimeType, sizeBytes: bytes.length }
@@ -155,6 +163,22 @@ async function decideImage(
       message: unsupportedImageModalityText(text, facts),
     }
   }
+
+  const small = hints && (await fitImageForModel(bytes, hints, ctx.limits))
+  if (small) {
+    const size = { width: small.width, height: small.height }
+    return {
+      kind: "image",
+      block: imageBlock(small.mimeType, small.bytes),
+      summary: imageSummary(small.mimeType, small.bytes.length, size, null, text, small),
+      fitted: null,
+      bytesSent: small.bytes.length,
+      mimeType: small.mimeType,
+      dimensions: size,
+    }
+  }
+  const scaleAt = (size: { width: number; height: number } | null): ScaleFacts | undefined =>
+    hints && scaleFacts(size, hints, ctx.limits)
 
   const dimensions = imageDimensions(bytes, mimeType)
   const limits = ingestLimits(ctx.limits)
@@ -169,7 +193,7 @@ async function decideImage(
   const unchanged = (): ReadFileDecision => ({
     kind: "image",
     block: imageBlock(mimeType, bytes),
-    summary: imageSummary(mimeType, bytes.length, dimensions, null, text),
+    summary: imageSummary(mimeType, bytes.length, dimensions, null, text, scaleAt(dimensions)),
     fitted: null,
     bytesSent: bytes.length,
     mimeType,
@@ -208,7 +232,14 @@ async function decideImage(
   return {
     kind: "image",
     block: imageBlock(fitted.mimeType, fitted.bytes),
-    summary: imageSummary(fitted.mimeType, fitted.bytes.length, fittedDims, fitted.strategy, text),
+    summary: imageSummary(
+      fitted.mimeType,
+      fitted.bytes.length,
+      fittedDims,
+      fitted.strategy,
+      text,
+      scaleAt(fittedDims),
+    ),
     fitted: fitted.strategy,
     bytesSent: fitted.bytes.length,
     mimeType: fitted.mimeType,
@@ -223,9 +254,10 @@ export function imageSummary(
   dimensions: { width: number; height: number } | null,
   fittedStrategy: string | null,
   text: SyntheticTextResolver = EMPTY_SYNTHETIC_TEXT,
+  scale?: ScaleFacts,
 ): string {
   const sub = mimeType.split("/")[1]?.toUpperCase() ?? "IMAGE"
-  return imageSummaryText(text, { subtype: sub, sizeBytes, dimensions, fittedStrategy })
+  return imageSummaryText(text, { subtype: sub, sizeBytes, dimensions, fittedStrategy, scale })
 }
 
 /** `tool_text.Read.binary_rejected`. Facts `mimeType`, `sizeBytes`. */
@@ -262,7 +294,7 @@ export function imageTooLargeText(
 
 /**
  * `tool_text.Read.image_summary`. Facts `subtype`, `sizeBytes`, `width?`,
- * `height?`, `fittedStrategy?`.
+ * `height?`, `fittedStrategy?`, `scale?`, `scaleProved?` (only with hints).
  */
 export function imageSummaryText(
   text: SyntheticTextResolver,
@@ -271,14 +303,17 @@ export function imageSummaryText(
     sizeBytes: number
     dimensions: { width: number; height: number } | null
     fittedStrategy: string | null
+    scale?: ScaleFacts | undefined
   },
 ): string {
-  const { subtype, sizeBytes, dimensions, fittedStrategy } = args
+  const { subtype, sizeBytes, dimensions, fittedStrategy, scale } = args
   const facts = {
     subtype,
     sizeBytes,
     ...(dimensions ? { width: dimensions.width, height: dimensions.height } : {}),
     ...(fittedStrategy ? { fittedStrategy } : {}),
+    ...(scale?.scale === undefined ? {} : { scale: scale.scale }),
+    ...(scale ? { scaleProved: scale.proved } : {}),
   }
   return text.resolve("tool_text.Read.image_summary", facts)
 }
