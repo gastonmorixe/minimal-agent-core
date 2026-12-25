@@ -71,14 +71,22 @@ function rgbaRows(png: Uint8Array): { rows: Uint8Array; width: number; height: n
   return rows.length === height * (width * 4 + 1) ? { rows, width, height } : null
 }
 
+/** An image on a white ground. */
+export interface WhiteGround {
+  /** An RGB PNG with no compression, for the next encoder. */
+  png: Uint8Array
+  /** The part of the pixels that were not opaque, from 0 to 1. */
+  share: number
+}
+
 /**
  * Blend an image with white.
  *
  * @param png - A PNG that `Bun.Image` made.
- * @returns An RGB PNG with no compression, for the next encoder. `null` when
- *   each pixel is opaque, or when the PNG does not have the form above.
+ * @returns `null` when each pixel is opaque, or when the PNG does not have the
+ *   form above.
  */
-export function onWhite(png: Uint8Array): Uint8Array | null {
+export function onWhite(png: Uint8Array): WhiteGround | null {
   try {
     const image = rgbaRows(png)
     if (!image) return null
@@ -86,27 +94,28 @@ export function onWhite(png: Uint8Array): Uint8Array | null {
     const stride = width * 4 + 1
     undoFilters(rows, stride)
     const out = Buffer.alloc(height * (width * 3 + 1))
-    let opaque = true
+    let clear = 0
     let to = 0
     for (let row = 0; row < rows.length; row += stride) {
       to++ // The filter byte 0.
       for (let i = row + 1; i < row + stride; i += 4) {
         const alpha = rows[i + 3]!
-        if (alpha !== 255) opaque = false
+        if (alpha !== 255) clear++
         const white = 255 * (255 - alpha)
         out[to++] = Math.round((rows[i]! * alpha + white) / 255)
         out[to++] = Math.round((rows[i + 1]! * alpha + white) / 255)
         out[to++] = Math.round((rows[i + 2]! * alpha + white) / 255)
       }
     }
-    if (opaque) return null
+    if (clear === 0) return null
     const head = Buffer.alloc(13)
     head.writeUInt32BE(width, 0)
     head.writeUInt32BE(height, 4)
     head[8] = 8
     head[9] = 2
     const body = chunk("IDAT", deflateSync(out, { level: 0 }))
-    return Buffer.concat([SIGNATURE, chunk("IHDR", head), body, chunk("IEND", Buffer.alloc(0))])
+    const parts = [SIGNATURE, chunk("IHDR", head), body, chunk("IEND", Buffer.alloc(0))]
+    return { png: Buffer.concat(parts), share: clear / (width * height) }
   } catch {
     return null
   }

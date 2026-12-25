@@ -99,7 +99,9 @@ describe.skipIf(!canTransformImages())("onWhite", () => {
       size,
       "png",
     )
-    expect(firstPixels(onWhite(made ?? new Uint8Array()), 4)).toEqual([
+    const ground = onWhite(made ?? new Uint8Array())
+    expect(ground?.share).toBe(0.75)
+    expect(firstPixels(ground?.png ?? null, 4)).toEqual([
       255, 255, 255, 127, 127, 127, 200, 100, 50, 255, 204, 204,
     ])
 
@@ -116,7 +118,7 @@ describe.skipIf(!canTransformImages())("onWhite", () => {
       return pixel
     })
     const again = await encodeAtSize(noisy, large, "png")
-    const flat = Buffer.from(onWhite(again ?? new Uint8Array()) ?? [])
+    const flat = Buffer.from(onWhite(again ?? new Uint8Array())?.png ?? [])
     const rows = inflateSync(flat.subarray(41, 41 + flat.readUInt32BE(33)))
     const got = [...rows].filter((_, i) => i % (large.width * 3 + 1) !== 0)
     expect(got).toEqual(values)
@@ -164,6 +166,35 @@ describe.skipIf(!canTransformImages())("transparency over the byte limit", () =>
       const seen = await pixelOf(r?.bytes ?? bytes)
       expect(Math.abs(seen - color)).toBeLessThan(6)
     }
+  })
+
+  /** Opaque noise, and clear pixels in the first `share` of the rows, as in window corners. */
+  function corners(share: number): Uint8Array {
+    let n = 1
+    return png(size, (_x, y) => {
+      n = (Math.imul(n, 1664525) + 1013904223) >>> 0
+      const v = 100 + (n >>> 25)
+      return y < size.height * share ? [0, 0, 0, 0] : [v, v, v, 255]
+    })
+  }
+
+  it("only some clear pixels, as in round window corners: a JPEG at the full size on white", async () => {
+    const bytes = corners(0.005)
+    const limits = limitsOf(Math.floor(base64EncodedSize(bytes.length) * 0.7))
+    const r = await fitImageForModel(bytes, full(800, 700), limits)
+    expect(r).toMatchObject({ mimeType: "image/jpeg", ...size, scale: 0.5, proved: true })
+    const again = await encodeAtSize(r?.bytes ?? bytes, { width: 1, height: 700 }, "png")
+    const raw = Buffer.from(again ?? [])
+    const rows = inflateSync(raw.subarray(41, 41 + raw.readUInt32BE(33)))
+    expect(rows[1]).toBeGreaterThan(245)
+  })
+
+  it("a larger clear part: a smaller PNG", async () => {
+    const bytes = corners(0.015)
+    const limits = limitsOf(Math.floor(base64EncodedSize(bytes.length) * 0.7))
+    const r = await fitImageForModel(bytes, full(800, 700), limits)
+    expect(r?.mimeType).toBe("image/png")
+    expect(r?.width).toBeLessThan(1600)
   })
 
   it("an RGBA image with only opaque pixels: a JPEG at the full size, as before", async () => {

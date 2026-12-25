@@ -33,6 +33,14 @@ const ALWAYS_PNG_PIXELS = 1_100_000
 const SMALLER_PNGS = 2
 
 /**
+ * With fewer pixels that are not opaque, an image does not need its transparency:
+ * for example the round corners of a window. Then a JPEG on white keeps more
+ * pixels than a smaller PNG. Start value: 4 corners with a radius of 52 pixels are
+ * 1% of a picture with 232,000 pixels, and less of a larger one.
+ */
+const MIN_CLEAR_SHARE = 0.01
+
+/**
  * The steps when the image is not sent as PNG. The first one inside the byte
  * limit wins: first a lower quality, then a smaller part of the target size.
  */
@@ -130,8 +138,8 @@ export function hasNoScale(bytes: Uint8Array, mimeType = sniffMime(bytes)): bool
  * 2. Else core encodes the source at the size of `sizeForModel`, in the format
  *    of {@link formatFor}. Over the byte limit, core goes down {@link STEPS}.
  *    A JPEG source becomes JPEG: it has losses already. An image with
- *    transparent pixels first becomes a smaller PNG, while small text stays
- *    readable. Else its JPEG has a white ground.
+ *    more than some transparent pixels first becomes a smaller PNG, while small
+ *    text stays readable. Else its JPEG has a white ground.
  * 3. When core cannot encode it, the source goes out if the limits permit it.
  *    Then there is a scale only if the model sees the source at its own size.
  * 4. A JPEG that its EXIF tag turns or mirrors is always encoded again: the
@@ -191,13 +199,13 @@ export async function fitImageForModel(
       const own = png === bytes ? await encodeAtSize(bytes, size, "png") : png
       const ground = own && onWhite(own)
       if (ground) {
-        if (limits.acceptedMimeTypes.has("image/png")) {
+        if (limits.acceptedMimeTypes.has("image/png") && ground.share >= MIN_CLEAR_SHARE) {
           const first = { ...size, sizeBytes: png.length }
           const small = await smallerPng(bytes, source, first, readableEdge(hints), limits)
           const fitted = small && checked(small)
           if (fitted) return fitted
         }
-        picture = ground
+        picture = ground.png
       }
     }
   }
