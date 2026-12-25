@@ -3,7 +3,11 @@ import { describe, expect, it } from "bun:test"
 import type { Message as LegacyMessage } from "../../client/types.ts"
 import type { CanonicalMessage } from "../canonical-messages.ts"
 
-import { messageFromCanonical, messageToCanonical } from "./message-codec.ts"
+import {
+  messageFromCanonical,
+  messageToCanonical,
+  messageToMarkedCanonical,
+} from "./message-codec.ts"
 
 describe("canonical media block -> legacy wire", () => {
   it("encodes a base64 image to the captured wire shape", () => {
@@ -148,6 +152,32 @@ describe("tool_result image content round-trips (legacy <-> canonical)", () => {
     const tr = messageToCanonical(legacy).content[0]
     if (tr?.type !== "tool_result") throw new Error("expected tool_result")
     expect(tr.content).toEqual([{ type: "text", text: "plain output" }])
+  })
+})
+
+describe("the metadata marks of an image", () => {
+  // `later` is a mark that this codec does not know.
+  const marks = { pointSize: { width: 600, height: 500 }, scaleProved: true, later: "x" }
+  const image = {
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: "image/png", data: "QUJD" },
+    cache_control: { type: "ephemeral" as const },
+    ...marks,
+  }
+  const { cache_control: _cache, ...inner } = image
+  const stored: LegacyMessage = {
+    role: "user",
+    content: [image, { type: "tool_result", tool_use_id: "t", is_error: false, content: [inner] }],
+  }
+
+  it("each mark stays through the preflight copy, alone and in a tool result", () => {
+    expect(messageFromCanonical(messageToMarkedCanonical(stored))).toEqual(stored)
+  })
+
+  it("the copy for a request has no mark", () => {
+    const request = JSON.stringify(messageToCanonical(stored))
+    for (const key of Object.keys(marks)) expect(request).not.toContain(key)
+    expect(request.split("QUJD").length).toBe(3)
   })
 })
 

@@ -13,6 +13,7 @@
 
 import type {
   CanonicalBlock,
+  ImageBlock as CanonicalImageBlock,
   CanonicalMessage,
   FileSource,
   ImageSource,
@@ -142,6 +143,18 @@ function markOf(mark: { kind: string; origin?: string }): { kind: string; origin
   return mark.origin === undefined ? { kind: mark.kind } : { kind: mark.kind, origin: mark.origin }
 }
 
+/** The metadata marks of an image. Both shapes have the same names for them. */
+type ImageMarks = Omit<ImageBlock, "type" | "source" | "cache_control">
+
+/**
+ * Each key of an image that is not a wire key. There is no list of the marks,
+ * so a new mark cannot get lost on the way through the preflight.
+ */
+function imageMarks(image: ImageBlock | CanonicalImageBlock): ImageMarks {
+  const wire = new Set(["type", "source", "cache", "cache_control"])
+  return Object.fromEntries(Object.entries(image).filter(([key]) => !wire.has(key)))
+}
+
 function blockFromCanonical(block: CanonicalBlock): ContentBlock | null {
   switch (block.type) {
     case "text":
@@ -188,9 +201,9 @@ function blockFromCanonical(block: CanonicalBlock): ContentBlock | null {
         type: "image",
         source: mediaSourceFromCanonical(block.source),
         ...withCacheControl(block),
-        // One way only: `blockToCanonical` makes the request, which has no mark.
-        ...(block.pointSize && { pointSize: block.pointSize }),
-        ...(block.scaleProved && { scaleProved: true }),
+        // One way only: a request has no mark. The preflight copy keeps them
+        // (`messageToMarkedCanonical`), because it comes back as the history.
+        ...imageMarks(block),
       }
     case "file":
       return {
@@ -255,11 +268,17 @@ export function messageFromCanonical(msg: CanonicalMessage): Message {
  * returns a screenshot inside a tool_result). Other block types are not valid
  * tool_result content and are dropped.
  */
-function toolResultContentToCanonical(content: string | ContentBlock[]): ToolResultContentBlock[] {
+function toolResultContentToCanonical(
+  content: string | ContentBlock[],
+  marks: boolean,
+): ToolResultContentBlock[] {
   if (typeof content === "string") return [{ type: "text", text: content }]
   return content.flatMap((b): ToolResultContentBlock[] => {
     if (b.type === "text") return [{ type: "text", text: b.text }]
-    if (b.type === "image") return [{ type: "image", source: mediaSourceToCanonical(b.source) }]
+    if (b.type === "image") {
+      const source = mediaSourceToCanonical(b.source)
+      return [{ type: "image", source, ...(marks ? imageMarks(b) : {}) }]
+    }
     return []
   })
 }
@@ -296,8 +315,8 @@ function documentToCanonical(block: DocumentBlock): CanonicalBlock {
   )
 }
 
-/** Stored block to canonical block. */
-function blockToCanonical(block: ContentBlock): CanonicalBlock {
+/** Stored block to canonical block. With `marks`, an image keeps its metadata marks. */
+function blockToCanonical(block: ContentBlock, marks: boolean): CanonicalBlock {
   switch (block.type) {
     case "text": {
       const out: CanonicalBlock = { type: "text", text: block.text }
@@ -317,7 +336,7 @@ function blockToCanonical(block: ContentBlock): CanonicalBlock {
         block.cache_control,
       )
     case "tool_result": {
-      const content = toolResultContentToCanonical(block.content)
+      const content = toolResultContentToCanonical(block.content, marks)
       // Each request passes here, also one from an old saved record.
       const blank = content.every((c) => c.type === "text" && c.text.trim() === "")
       const out: CanonicalBlock = {
@@ -335,7 +354,11 @@ function blockToCanonical(block: ContentBlock): CanonicalBlock {
     }
     case "image":
       return setCacheHint(
-        { type: "image", source: mediaSourceToCanonical(block.source) },
+        {
+          type: "image",
+          source: mediaSourceToCanonical(block.source),
+          ...(marks ? imageMarks(block) : {}),
+        },
         block.cache_control,
       )
     case "document":
@@ -345,12 +368,25 @@ function blockToCanonical(block: ContentBlock): CanonicalBlock {
   }
 }
 
-/** Stored {@link Message} to canonical message. */
+/** Stored {@link Message} to canonical message, for a request. An image has no metadata mark. */
 export function messageToCanonical(msg: Message): CanonicalMessage {
+  return toCanonical(msg, false)
+}
+
+/**
+ * The same as {@link messageToCanonical}, but an image keeps its metadata marks
+ * (for example `pointSize`). Only for a copy that comes back as the history (preflight).
+ * Do not send it: use {@link messageToCanonical} for a request.
+ */
+export function messageToMarkedCanonical(msg: Message): CanonicalMessage {
+  return toCanonical(msg, true)
+}
+
+function toCanonical(msg: Message, marks: boolean): CanonicalMessage {
   const content: CanonicalBlock[] =
     typeof msg.content === "string"
       ? [{ type: "text", text: msg.content }]
-      : msg.content.map(blockToCanonical)
+      : msg.content.map((block) => blockToCanonical(block, marks))
   const out: CanonicalMessage = { role: msg.role, content }
   // Metadata for adapters (e.g. Anthropic `diagnostics.previous_message_id`).
   // Adapters build wire messages field by field, so it never reaches the wire.
