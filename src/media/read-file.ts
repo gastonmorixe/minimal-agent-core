@@ -10,8 +10,9 @@
  * is the single, pure decision point that closes that gap:
  *
  *   - recognized image + model accepts images  → embed it as an
- *     {@link ImageBlock} (auto-shrunk under the per-item byte cap first, because
- *     a 4K screenshot base64-encodes past Anthropic's 5 MB wall);
+ *     {@link ImageBlock} (auto-shrunk under the per-item byte cap and the side
+ *     limit first, because a 4K screenshot base64-encodes past Anthropic's 5 MB
+ *     wall);
  *   - recognized image the model/limits reject → an honest, actionable message
  *     (modality off, or too large to fit) instead of bytes;
  *   - recognized non-image binary (PDF, …)     → a message: tool outputs can
@@ -34,16 +35,13 @@ import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synth
 import type { ImageBlock, ImageSource } from "../llm/canonical-messages.ts"
 import type { ModalitySupport } from "../llm/capabilities.ts"
 
-import { base64EncodedSize, checkMedia, type MediaLimits } from "./limits.ts"
+import { base64EncodedSize, checkMedia, ingestLimits, type MediaLimits } from "./limits.ts"
 import { imageDimensions, mimeToKind, sniffMime } from "./probe.ts"
-import { type FitResult, fitImageToBudget } from "./transform.ts"
+import { type FitOptions, type FitResult, fitImageToBudget, fitOptionsFor } from "./transform.ts"
 import type { MediaKind } from "./types.ts"
 
 /** Image fitter signature (so tests can inject a deterministic stub). */
-export type ImageFitter = (
-  bytes: Uint8Array,
-  opts: { maxEncodedBytes: number; maxLongEdge?: number },
-) => Promise<FitResult | null>
+export type ImageFitter = (bytes: Uint8Array, opts: FitOptions) => Promise<FitResult | null>
 
 /** Inputs to {@link decideReadFile}. */
 export interface ReadFileMediaContext {
@@ -159,46 +157,44 @@ async function decideImage(
   }
 
   const dimensions = imageDimensions(bytes, mimeType)
+  const limits = ingestLimits(ctx.limits)
   const verdict = checkMedia(
     { kind: "image", mimeType, sizeBytes: bytes.length, dimensions },
-    ctx.limits,
+    limits,
     ctx.modalities,
     modelId,
     text,
   )
 
-  if (verdict.ok) {
-    return {
-      kind: "image",
-      block: imageBlock(mimeType, bytes),
-      summary: imageSummary(mimeType, bytes.length, dimensions, null, text),
-      fitted: null,
-      bytesSent: bytes.length,
-      mimeType,
-      dimensions,
-    }
-  }
+  const unchanged = (): ReadFileDecision => ({
+    kind: "image",
+    block: imageBlock(mimeType, bytes),
+    summary: imageSummary(mimeType, bytes.length, dimensions, null, text),
+    fitted: null,
+    bytesSent: bytes.length,
+    mimeType,
+    dimensions,
+  })
+  if (verdict.ok) return unchanged()
 
-  // A "dimensions" rejection means the cheap header parse (imageDimensions,
-  // above) already proved the image is over the pixel-count cap. Resizing it
-  // would mean fully DECODING an image we already know is enormous — and a
-  // tiny, highly-compressed file can declare e.g. 60000x60000 px, so that
-  // decode is a multi-GB / OOM decompression bomb. Bail without ever decoding,
-  // exactly like the unsupported-type early return. The cap is in the message.
-  if (verdict.code === "dimensions") {
-    return { kind: "rejected", code: "unsupported-type", message: verdict.message }
-  }
-
-  // The only image rejection worth trying to repair is byte size: a 4K
-  // screenshot shrinks to ~1568px with no loss the model would notice, and
-  // fitImageToBudget caps the decode by long edge. Unsupported-type (e.g. a
-  // future heic) can't be fixed by resizing.
-  if (verdict.code !== "too-large") {
+  // A resize can repair the byte size and the sides. Unsupported-type (e.g. a
+  // future heic) can't be fixed by resizing. A tiny, highly-compressed file can
+  // declare e.g. 60000x60000 px: fitImageToBudget reads the size from the
+  // header and refuses it before a decode (MAX_DECODE_PIXELS).
+  if (verdict.code !== "too-large" && verdict.code !== "dimensions") {
     return { kind: "rejected", code: "unsupported-type", message: verdict.message }
   }
 
   const fit = ctx.fit ?? fitImageToBudget
-  const fitted = await fit(bytes, { maxEncodedBytes: ctx.limits.maxBytesPerItem })
+  const fitted = await fit(bytes, fitOptionsFor(limits, verdict.code))
+  if (!fitted && verdict.code === "dimensions") {
+    // No resize is possible (no image backend, or too many pixels to decode).
+    // An image inside the limit of a request with few images still goes in.
+    const item = { kind: "image" as const, mimeType, sizeBytes: bytes.length, dimensions }
+    const few = checkMedia(item, ctx.limits, ctx.modalities, modelId, text)
+    if (few.ok) return unchanged()
+    return { kind: "rejected", code: "unsupported-type", message: few.message }
+  }
   if (!fitted) {
     const facts = { sizeBytes: bytes.length, limitBytes: ctx.limits.maxBytesPerItem, modelId }
     return {

@@ -6,6 +6,8 @@ import { defaultCapabilities } from "../llm/capabilities.ts"
 import type { Message } from "../llm/messages.ts"
 import { clearModelRegistry, type ModelEntry, registerModel } from "../llm/model-registry.ts"
 import type { SendOptions, StreamedResponse } from "../llm/transport/types.ts"
+import { ImageGuard } from "../media/image-guard.ts"
+import { canTransformImages } from "../media/transform.ts"
 
 import { createCacheSendState } from "./cache-send-policy.ts"
 import type { AgentEvent } from "./events.ts"
@@ -369,5 +371,73 @@ describe("sendAttemptInto media step inside the thinking ladder", () => {
     expect(seen.length).toBe(1)
     expect(calls).toBe(0)
     expect(events.filter((e) => e.type === "notice").length).toBe(0)
+  })
+})
+
+describe("sendAttemptInto image steps inside the thinking ladder", () => {
+  afterEach(() => clearModelRegistry())
+
+  const SIDE_400 = "Provider API 400: image dimensions exceed the maximum of 3000 pixels"
+
+  /** The ladder history with one real 3600x2338 image at its end. */
+  async function imageDeps(sendFn: SendAttemptDeps["sendFn"], events: AgentEvent[]) {
+    interface TestImage {
+      resize(w: number, h: number, o: { fit: "fill" }): TestImage
+      jpeg(): TestImage
+      bytes(): Promise<Uint8Array>
+    }
+    const Image = (Bun as unknown as { Image: new (b: Uint8Array) => TestImage }).Image
+    const seed =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const bytes = await new Image(Buffer.from(seed, "base64"))
+      .resize(3600, 2338, { fit: "fill" })
+      .jpeg()
+      .bytes()
+    const data = Buffer.from(bytes).toString("base64")
+    const messages = keepHistory()
+    messages[4] = {
+      role: "user",
+      content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }],
+    }
+    return ladderDeps(sendFn, events, () => 0, {
+      messages,
+      images: new ImageGuard({ warn: () => {} }),
+    })
+  }
+  const hasImage = (o: SendOptions) => JSON.stringify(o.messages).includes('"type":"image"')
+
+  it.skipIf(!canTransformImages())(
+    "thinking and image errors in turn: 6 sends at most, each one different",
+    async () => {
+      registerModel(keepModel("keep-msg"))
+      const order = [SIDE_400, THINKING_400, SIDE_400, THINKING_400, SIDE_400]
+      const { seen, sendFn } = fakeSend(order.map((text) => new Error(text)))
+      const d = await imageDeps(sendFn, [])
+      const result = (await drain(sendAttemptInto(d, { sendOpts: {} }, 1))) as { kind: string }
+      expect(result.kind).toBe("response")
+      expect(seen.length).toBe(6)
+      expect(new Set(seen.map((o) => JSON.stringify(o.messages))).size).toBe(6)
+      expect(seen.map(policyOf)).toEqual([
+        "keep",
+        "keep",
+        "strip",
+        "strip",
+        "strip_all",
+        "strip_all",
+      ])
+      expect(seen.map(hasImage)).toEqual([true, true, true, true, true, false])
+    },
+  )
+
+  it.skipIf(!canTransformImages())("the errors never end: the sends stop at 6", async () => {
+    registerModel(keepModel("keep-msg"))
+    const order = [SIDE_400, SIDE_400, SIDE_400, THINKING_400, THINKING_400]
+    const { seen, sendFn } = fakeSend(
+      [...order, ...Array<string>(10).fill(SIDE_400)].map((text) => new Error(text)),
+    )
+    const d = await imageDeps(sendFn, [])
+    const result = (await drain(sendAttemptInto(d, { sendOpts: {} }, 1))) as { kind: string }
+    expect(result.kind).toBe("error")
+    expect(seen.length).toBe(6)
   })
 })

@@ -197,6 +197,13 @@ export interface MediaLimits {
   maxItemsPerRequest: number
   /** Longest edge in px; `null` to skip the check. */
   maxDimension: number | null
+  /**
+   * A stricter side limit for a request with many images. A request with more
+   * than `threshold` image blocks (also in tool results) must have no image
+   * with a side over `maxDimension` px. Absent: the provider has no such rule.
+   * When it is set, the host also checks the full history before each send.
+   */
+  manyImages?: { threshold: number; maxDimension: number }
 }
 
 /**

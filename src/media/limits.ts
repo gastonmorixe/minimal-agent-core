@@ -27,6 +27,21 @@ import type { MediaItem, MediaKind, MediaRejection } from "./types.ts"
  */
 export type { MediaLimits }
 
+/**
+ * The limits for an image that enters the history. The side limit is the
+ * smallest one that can apply later, so also the many-image limit. An image
+ * inside it never changes when the request gets more images, and the prompt
+ * cache stays valid.
+ *
+ * @param limits - The limits of the model.
+ * @returns The same limits, with the smallest side limit in `maxDimension`.
+ */
+export function ingestLimits(limits: MediaLimits): MediaLimits {
+  if (!limits.manyImages) return limits
+  const maxDimension = Math.min(limits.maxDimension ?? Infinity, limits.manyImages.maxDimension)
+  return { ...limits, maxDimension }
+}
+
 // ---------------------------------------------------------------------------
 // Verdict
 // ---------------------------------------------------------------------------

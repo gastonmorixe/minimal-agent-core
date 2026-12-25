@@ -37,6 +37,7 @@ import {
   SYSTEM_CLOCK,
 } from "../llm/transport/retry-policy.ts"
 import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
+import { ImageGuard } from "../media/image-guard.ts"
 
 import {
   adoptModel,
@@ -198,6 +199,7 @@ export class AgentCore {
   private cacheTtl: CacheTtl = DEFAULT_CACHE_TTL
   private readonly cacheSend: cachePolicy.CacheSendState
   private readonly stripMedia = makeStripMedia(this)
+  private readonly images: ImageGuard
   private systemPromptOverrides: SystemPromptOverrides | undefined
   private readonly turnContentProviders: NonNullable<AgentCoreConfig["turnContentProviders"]>
   /** One-shot runtime marker for the next attachments-only continuation turn. */
@@ -257,6 +259,7 @@ export class AgentCore {
     this.maxConcurrentToolCalls = config.maxConcurrentToolCalls
     this.sessionFacts = config.sessionFacts
     this.diagnostics = config.diagnostics ?? processDiagnostics()
+    this.images = new ImageGuard(this.diagnostics)
     // The session sideband API rides each send to the provider RunContext.
     const chain = liveSendChain(config.sendFn, config.sideband, this.lifecycle, this.liveSnapshot)
     this.sendFn = this.turnFacts.wrapSend(chain)
@@ -679,6 +682,7 @@ export class AgentCore {
         targetChanged: () => this.targetChange.version !== version,
         now: () => (this.retryPolicy.clock ?? SYSTEM_CLOCK).now(),
         stripMedia: this.stripMedia,
+        images: this.images,
         auth: this.auth,
         sendFn: this.sendFn,
         emit: (event) => this.emit(event),

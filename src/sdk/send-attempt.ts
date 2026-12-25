@@ -105,10 +105,26 @@ export interface SendAttemptDeps {
    * media recovery.
    */
   stripMedia?: () => number
+  /**
+   * Keeps the images of the request inside the limits of the target
+   * (`media/image-guard.ts`). `recover` gives the step that ran after an image
+   * limit error, or 0. Absent: the history is sent as it is.
+   */
+  images?: {
+    prepare(target: ImageGuardTarget, messages: Message[]): Promise<Message[]>
+    recover(
+      target: ImageGuardTarget,
+      messages: Message[],
+      err: unknown,
+      done: number,
+    ): Promise<number>
+  }
   auth: AuthResult
   sendFn: TransportFn
   emit: (event: AgentEvent) => void
 }
+
+type ImageGuardTarget = Pick<SendAttemptDeps, "model" | "providerId">
 
 /** Wrap `onThinkingDelta` for the realtime path (deltas + transport callback). */
 export function wrapThinkingDelta(
@@ -193,9 +209,12 @@ async function* sendAttemptLoop(
   let last: AttemptSend | undefined
   // One media strip for each call: it adds one send to the bound, no more.
   let mediaStripped = false
+  // The last image recovery step, and the number of sends that the steps added.
+  let imageStep = 0
+  let imageSends = 0
   for (
     let attempt = 0;
-    attempt < MAX_THINKING_LADDER_ATTEMPTS + (mediaStripped ? 1 : 0);
+    attempt < MAX_THINKING_LADDER_ATTEMPTS + (mediaStripped ? 1 : 0) + imageSends;
     attempt++
   ) {
     const res = yield* sendOnce(deps, req, round, policy)
@@ -251,6 +270,17 @@ async function* sendAttemptLoop(
         continue
       }
     }
+    // Image limit error: learn the limit and send again with smaller images,
+    // then with none. Each step changes the request, so the steps are bounded.
+    if (!res.yielded && deps.images) {
+      const step = await deps.images.recover(deps, deps.messages, res.err, imageStep)
+      if (signal?.aborted || deps.targetChanged?.()) return res
+      if (step > 0) {
+        imageStep = step
+        imageSends++
+        continue
+      }
+    }
     if (
       !res.yielded &&
       state !== undefined &&
@@ -274,9 +304,10 @@ async function* sendOnce(
   thinkingPolicy: ThinkingLadderStep,
 ): AsyncGenerator<string, AttemptSend, undefined> {
   const schema = deps.runOutputSchema ?? deps.outputSchema
+  const messages = deps.images ? await deps.images.prepare(deps, deps.messages) : deps.messages
   // R2/R4. The session bridges the once-per-run strict warn into a `ch: "diag"` entry.
   const strict = deps.strict.forRequest(schema, deps.model, deps.providerId, deps.diagnostics)
-  const maxOutputTokens = resolveMaxOutputTokens(deps.model, deps.providerId, deps.messages, {
+  const maxOutputTokens = resolveMaxOutputTokens(deps.model, deps.providerId, messages, {
     budget: {
       state: deps.runTemp,
       onReduced: (modelMax, maxTokens) =>
@@ -306,7 +337,7 @@ async function* sendOnce(
     const gen = deps.sendFn({
       auth: deps.auth,
       messages: withRollingCacheBreakpoint(
-        deps.messages,
+        messages,
         deps.cacheTtl,
         rollingCacheOptions(deps.cacheSend, thinkingPolicy, req.system),
       ),

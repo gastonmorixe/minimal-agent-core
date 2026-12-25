@@ -20,10 +20,10 @@ import type {
 import type { ModalitySupport } from "../llm/capabilities.ts"
 import { audioFormatOf } from "../llm/codec/message-codec.ts"
 
-import { checkMedia, checkMediaSet, type MediaLimits } from "./limits.ts"
+import { checkMedia, checkMediaSet, ingestLimits, type MediaLimits } from "./limits.ts"
 import type { MediaRegistry } from "./registry.ts"
 import { parseMediaTokens, replaceMediaTokens } from "./token.ts"
-import { fitImageToBudget } from "./transform.ts"
+import { fitImageToBudget, fitOptionsFor } from "./transform.ts"
 import type { MediaItem, MediaRejection, PreparedMedia } from "./types.ts"
 
 /** Turn one prepared item into its embeddable canonical source. */
@@ -124,7 +124,8 @@ export interface ResolveOptions {
  * mutations it stamps on items it touches.
  */
 export async function resolveMediaTurn(opts: ResolveOptions): Promise<ResolvedTurn> {
-  const { text, registry, limits, modalities, modelId, prepare = inlineBase64Preparer } = opts
+  const { text, registry, modalities, modelId, prepare = inlineBase64Preparer } = opts
+  const limits = ingestLimits(opts.limits)
   const say = opts.syntheticText ?? EMPTY_SYNTHETIC_TEXT
 
   // Ordered, de-duplicated ids referenced by the prompt.
@@ -162,8 +163,19 @@ export async function resolveMediaTurn(opts: ResolveOptions): Promise<ResolvedTu
       refit.item.state = "validated"
       candidates.push(refit.item)
       fitted.push({ item: refit.item, strategy: refit.strategy })
+      continue
+    }
+    // No resize is possible: an image inside the limit of a request with few
+    // images still goes in.
+    const few =
+      v.code === "dimensions" && opts.limits.manyImages
+        ? checkMedia(item, opts.limits, modalities, modelId, say)
+        : v
+    if (few.ok) {
+      item.state = "validated"
+      candidates.push(item)
     } else {
-      reject(item, rejectionOf(v), rejected)
+      reject(item, rejectionOf(few), rejected)
     }
   }
 
@@ -221,7 +233,7 @@ async function maybeFit(
   } catch {
     return null
   }
-  const fit = await fitImageToBudget(original, { maxEncodedBytes: limits.maxBytesPerItem })
+  const fit = await fitImageToBudget(original, fitOptionsFor(limits, code))
   if (!fit) return null
   const bytes = fit.bytes
   const derived: MediaItem = {

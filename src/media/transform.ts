@@ -18,7 +18,8 @@
  * @module media/transform
  */
 
-import { base64EncodedSize } from "./limits.ts"
+import { base64EncodedSize, type MediaLimits } from "./limits.ts"
+import { imageDimensions } from "./probe.ts"
 
 /** The pixel ceiling worth sending to a vision model; larger just burns tokens. */
 export const VISION_LONG_EDGE_PX = 1568
@@ -80,8 +81,13 @@ export interface FitResult {
   /** Output dimensions in pixels. */
   width: number
   height: number
-  /** Human-readable summary of what was done, e.g. `"3600×2338→1568×1018 jpeg q75"`. */
+  /**
+   * Human-readable summary of what was done, with the size factor, e.g.
+   * `"3600×2338→1568×1018 jpeg q75, factor 0.4356"`.
+   */
   strategy: string
+  /** Dimensions of the input in pixels, as displayed. */
+  source?: { width: number; height: number }
 }
 
 export interface FitOptions {
@@ -89,6 +95,32 @@ export interface FitOptions {
   maxEncodedBytes: number
   /** Longest-edge ceiling in px. Default {@link VISION_LONG_EDGE_PX}. */
   maxLongEdge?: number
+  /**
+   * Keep a PNG as PNG when the resized PNG fits the budget. This keeps sharp
+   * text and transparency (JPEG makes transparent pixels black).
+   */
+  keepPng?: boolean
+}
+
+/**
+ * The fit options for an image that broke a limit of {@link MediaLimits}.
+ *
+ * An image that is only over the side limit of a provider with a many-image
+ * rule keeps the largest permitted size and its PNG format. Each other image
+ * goes down to {@link VISION_LONG_EDGE_PX}, or to a smaller side limit.
+ *
+ * @param limits - The limits from `ingestLimits`.
+ * @param code - The rejection code of `checkMedia`.
+ * @returns The options for {@link fitImageToBudget}.
+ */
+export function fitOptionsFor(limits: MediaLimits, code: string): FitOptions {
+  const maxEncodedBytes = limits.maxBytesPerItem
+  const side = limits.maxDimension
+  if (side === null) return { maxEncodedBytes }
+  if (code === "dimensions" && limits.manyImages) {
+    return { maxEncodedBytes, maxLongEdge: side, keepPng: true }
+  }
+  return side < VISION_LONG_EDGE_PX ? { maxEncodedBytes, maxLongEdge: side } : { maxEncodedBytes }
 }
 
 /**
@@ -97,7 +129,7 @@ export interface FitOptions {
  * image backend).
  *
  * Strategy, cheapest-effective first:
- *   1. Cap the long edge at `maxLongEdge` (a 4K screenshot → 1568px is a huge
+ *   1. Cap both sides at `maxLongEdge` (a 4K screenshot → 1568px is a huge
  *      win on its own and costs the model nothing).
  *   2. Re-encode as JPEG, walking the quality ladder down.
  *   3. If quality alone won't fit, step the dimensions down too.
@@ -120,10 +152,12 @@ export async function fitImageToBudget(
 
   let srcW: number
   let srcH: number
+  let isPng: boolean
   try {
     const meta = await new Image(bytes).metadata()
     srcW = meta.width
     srcH = meta.height
+    isPng = meta.format === "png"
   } catch {
     return null // undecodable / unsupported format
   }
@@ -142,28 +176,47 @@ export async function fitImageToBudget(
   // The first target never enlarges: min(source, ceiling).
   const baseTarget = Math.min(longEdge, maxLongEdge)
 
+  const resized = (target: number): BunImageLike =>
+    // Both sides: with a width only, a portrait image keeps its height.
+    new Image(bytes).resize(target, target, { fit: "inside", withoutEnlargement: true })
+  const result = (out: Uint8Array, mimeType: string, how: string, target: number): FitResult => {
+    const factor = Math.min(1, target / longEdge)
+    const { width, height } = imageDimensions(out, mimeType) ?? {
+      width: Math.max(1, Math.round(srcW * factor)),
+      height: Math.max(1, Math.round(srcH * factor)),
+    }
+    return {
+      bytes: out,
+      mimeType,
+      width,
+      height,
+      strategy: `${srcW}×${srcH}→${width}×${height} ${how}, factor ${Number(factor.toFixed(4))}`,
+      source: { width: srcW, height: srcH },
+    }
+  }
+
+  if (opts.keepPng === true && isPng) {
+    try {
+      const out = await resized(baseTarget).png().bytes()
+      if (base64EncodedSize(out.length) <= opts.maxEncodedBytes) {
+        return result(out, "image/png", "png", baseTarget)
+      }
+    } catch {
+      return null // backend rejected the op (e.g. unsupported decode)
+    }
+  }
+
   for (const scale of SCALE_LADDER) {
     const target = Math.max(1, Math.round(baseTarget * scale))
     for (const quality of QUALITY_LADDER) {
       let out: Uint8Array
       try {
-        out = await new Image(bytes)
-          .resize(target, undefined, { fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality })
-          .bytes()
+        out = await resized(target).jpeg({ quality }).bytes()
       } catch {
         return null // backend rejected the op (e.g. unsupported decode)
       }
       if (base64EncodedSize(out.length) <= opts.maxEncodedBytes) {
-        const scaledW = Math.round(srcW * Math.min(1, target / longEdge))
-        const scaledH = Math.round(srcH * Math.min(1, target / longEdge))
-        return {
-          bytes: out,
-          mimeType: "image/jpeg",
-          width: scaledW,
-          height: scaledH,
-          strategy: `${srcW}×${srcH}→${scaledW}×${scaledH} jpeg q${quality}`,
-        }
+        return result(out, "image/jpeg", `jpeg q${quality}`, target)
       }
     }
   }
