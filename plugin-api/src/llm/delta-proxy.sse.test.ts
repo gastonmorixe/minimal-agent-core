@@ -93,6 +93,78 @@ describe("readDeltaSse", () => {
   })
 })
 
+describe("readDeltaSse: the abort signal", () => {
+  const stop = () => new DOMException("stop", "AbortError")
+  /** A body that stays open and does not react to the abort. */
+  function silent(parts: readonly string[]) {
+    const state = { canceled: false }
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(new TextEncoder().encode(part))
+      },
+      cancel() {
+        state.canceled = true
+      },
+    })
+    return { body, state }
+  }
+  const never = () => new AbortController().signal
+
+  for (const [name, encoding, parts] of [
+    ["before the first byte", null, []],
+    ["in the wait for the gzip mark", "gzip", ["\x1f"]],
+    ["in the middle of the reply", null, [line(chunk({ content: "a" }))]],
+  ] as const) {
+    it(`throws its reason and cancels the body ${name}`, async () => {
+      const { body, state } = silent(parts)
+      const abort = new AbortController()
+      const all = readAll(
+        readDeltaSse(body, encoding, () => {}, { signal: abort.signal, timeout: never }),
+      )
+      await Bun.sleep(1)
+      abort.abort(stop())
+      await expect(all).rejects.toThrow("stop")
+      expect(state.canceled).toBe(true)
+    })
+  }
+
+  it("ends a complete reply on a user abort, and does not call it expired", async () => {
+    const { body, state } = silent([line(chunk({ content: "a" }, "stop")), line("[DONE]")])
+    const abort = new AbortController()
+    const all = readAll(
+      readDeltaSse(body, null, () => {}, { signal: abort.signal, timeout: never }),
+    )
+    await Bun.sleep(1)
+    abort.abort(stop())
+    expect(await all).toMatchObject({ expired: false })
+    expect(state.canceled).toBe(true)
+  })
+
+  for (const kind of ["post_stop_close", "time_limit"]) {
+    it(`still waits for delta.done after a ${kind} of the watchdog`, async () => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c
+        },
+      })
+      const send = (part: string) => controller.enqueue(new TextEncoder().encode(part))
+      const abort = new AbortController()
+      const seen: DeltaDone[] = []
+      const all = readAll(
+        readDeltaSse(body, null, (d) => seen.push(d), { signal: abort.signal, timeout: never }),
+      )
+      send(line(chunk({ content: "a" }, "stop")) + line("[DONE]"))
+      await Bun.sleep(1)
+      abort.abort(Object.assign(new Error("watchdog"), { kind }))
+      await Bun.sleep(1)
+      send(line(DONE))
+      expect(await all).toMatchObject({ expired: false })
+      expect(seen).toEqual([DONE])
+    })
+  }
+})
+
 describe("LateContent", () => {
   const call = (index: number, args: string): [number, StreamedToolCall] => [
     index,

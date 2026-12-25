@@ -15,6 +15,10 @@ latest-unreleased:
     type: feat
     status: unreleased
     detail: "Additive. The default thinking history stays strip (todo 010 is rejected). New method AgentCore.getThinkingHistoryStatus() gives the mode, the effective policy, modelAllowsKeep and fallbackLatched for the current target. A host uses it to decide if it shows a reminder about keep. CacheSummaryPayload has two new optional fields: strategy (keep_thinking_history or inspected_by_owner, after 3 fixable misses) and modelSupportsKeepThinking. The payload version stays 1."
+  - id: "2026-12-25-delta-sse-abort-signal"
+    type: fix
+    status: unreleased
+    detail: "Additive. New optional field signal on DeltaSseOptions, for readDeltaSse only. Before, a reply whose body does not react to the abort of the request stayed open until its next byte, and the session stayed in flight. Now an abort before the reply is complete throws its reason and cancels the body, also in the wait for the first gzip bytes. After a complete reply, a user abort ends the stream, and an abort of the stream watchdog still waits for delta.done. With no signal nothing changes. The generic-endpoint plugin gives the signal of the request."
   - id: "2026-12-25-media-hints-repair"
     type: fix
     status: unreleased

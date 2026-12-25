@@ -233,6 +233,13 @@ export interface DeltaSseOptions {
   doneGraceMs?: number
   /** A signal factory that aborts after `ms`. Tests inject a fast one. */
   timeout?: (ms: number) => AbortSignal
+  /**
+   * The abort signal of the request, for {@link readDeltaSse} only. A body does
+   * not always react to it. An abort before the reply is complete throws its
+   * reason. After that, a user abort ends the stream, and an abort of the stream
+   * watchdog does not: the reader still waits for `delta.done`.
+   */
+  signal?: AbortSignal
 }
 
 /**
@@ -297,12 +304,13 @@ export function assertSseBufferLimit(buffer: string): void {
  * Read a delta-proxy SSE stream. Yields chat chunks and {@link REPLY_END} at
  * `[DONE]` or shortly after `finish_reason`.
  *
- * The stream ends at `delta.done`, at EOF, or when the grace expires.
+ * The stream ends at `delta.done`, at EOF, when the grace expires, or on an
+ * abort (see {@link DeltaSseOptions.signal}).
  *
  * @param body - Raw response body stream.
  * @param contentEncoding - Response `content-encoding` header value.
  * @param onDeltaDone - Callback invoked when the trailing `delta.done` frame arrives.
- * @param opts - Grace and timeout options.
+ * @param opts - Grace, timeout and abort options.
  * @yields Chat completion chunks and {@link REPLY_END}.
  * @returns True when the grace timer ended the stream.
  */
@@ -312,7 +320,7 @@ export async function* readDeltaSse(
   onDeltaDone: (done: DeltaDone) => void,
   opts: DeltaSseOptions = {},
 ): AsyncGenerator<OpenAIChatChunk | typeof REPLY_END, boolean, undefined> {
-  const reader = await openPlaintextDeltaReader(body, contentEncoding)
+  const reader = await openPlaintextDeltaReader(body, contentEncoding, opts.signal)
   const graceMs = opts.graceMs ?? DELTA_DONE_GRACE_MS
   const timeout = opts.timeout ?? ((ms: number) => AbortSignal.timeout(ms))
   const decoder = new TextDecoder()
@@ -326,6 +334,7 @@ export async function* readDeltaSse(
   let pending: ReturnType<typeof reader.read> | undefined
   let grace: Promise<"grace"> | undefined
   let settle: Promise<"settle"> | undefined
+  let aborted = opts.signal ? whenAborted(opts.signal, "aborted" as const) : undefined
   const startGrace = (ms: number) => {
     grace = whenAborted(timeout(ms), "grace")
   }
@@ -341,7 +350,14 @@ export async function* readDeltaSse(
         pending,
         ...(grace ? [grace] : []),
         ...(settle && !endSent ? [settle] : []),
+        ...(aborted ? [aborted] : []),
       ])
+      if (out === "aborted") {
+        if (!grace) throw opts.signal?.reason
+        if (isUserAbort(opts.signal)) break
+        aborted = undefined
+        continue
+      }
       if (out === "grace") {
         expired = true
         break
