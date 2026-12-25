@@ -83,14 +83,7 @@ function installCleanupHooks(): void {
   cleanupHooksInstalled = true
 
   const releaseAll = (): void => {
-    for (const path of HELD_LOCKS) {
-      try {
-        unlinkSync(path)
-      } catch {
-        // best-effort
-      }
-    }
-    HELD_LOCKS.clear()
+    for (const path of HELD_LOCKS) releaseHeld(path)
   }
 
   // `exit` runs synchronously — no `await` allowed but `unlinkSync` is fine.

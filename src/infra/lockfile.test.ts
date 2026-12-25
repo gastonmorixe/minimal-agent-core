@@ -354,3 +354,48 @@ process.kill(process.pid, "SIGTERM")
     expect(await sigterm("")).toEqual({ code: 143, out: "", lockLeft: false })
   })
 })
+
+describe("exit cleanup after a peer reclaimed the lock by age", () => {
+  for (const [how, code] of [
+    ["exit", 0],
+    ["SIGTERM", 143],
+  ] as const) {
+    it(`leaves the lock of the peer (${how})`, async () => {
+      const path = join(tmpDir, "peer.lock")
+      const script = join(tmpDir, "holder.ts")
+      writeFileSync(
+        script,
+        `import { acquireLock } from ${JSON.stringify(join(import.meta.dir, "lockfile.ts"))}
+await acquireLock(${JSON.stringify(path)})
+process.stdout.write("READY")
+for await (const _ of Bun.stdin.stream()) break
+process.exit(0)
+`,
+      )
+      const child = Bun.spawn([process.execPath, script], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+      })
+      try {
+        await child.stdout.getReader().read()
+        expect(readFileSync(path, "utf-8")).toBe(String(child.pid))
+        const old = new Date(Date.now() - 60_000)
+        utimesSync(path, old, old)
+        const peer = await acquireLock(path, { timeoutMs: 1_000, staleAfterMs: 30_000 })
+        expect(peer).not.toBeNull()
+
+        if (how === "exit") await child.stdin.end()
+        else child.kill("SIGTERM")
+        expect(await child.exited).toBe(code)
+
+        expect(existsSync(path)).toBe(true)
+        expect(readFileSync(path, "utf-8")).toBe(String(process.pid))
+        peer!.release()
+        expect(existsSync(path)).toBe(false)
+      } finally {
+        child.kill("SIGKILL")
+      }
+    })
+  }
+})
