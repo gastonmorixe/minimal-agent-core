@@ -319,6 +319,14 @@ export class AgentCore {
   }
 
   /**
+   * Read-only snapshot of the active thinking-history policy for the current
+   * target (mode, effective policy, model capability, and 400 fallback latch).
+   */
+  getThinkingHistoryStatus(): cachePolicy.ThinkingHistoryStatus {
+    return cachePolicy.thinkingHistoryStatusOf(this.cacheSend, this.model, this.providerId)
+  }
+
+  /**
    * Switch the model for every request from the NEXT model request onward
    * (that can be inside the same turn, after a tool round — an in-flight
    * request keeps its model and effort). The same checked step as

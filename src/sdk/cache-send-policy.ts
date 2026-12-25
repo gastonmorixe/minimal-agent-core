@@ -511,6 +511,35 @@ export function keepsThinkingHistory(
 }
 
 /**
+ * Read-only snapshot of the thinking-history policy for the active target.
+ * Frontends use it to decide whether an opt-in `keep` reminder applies.
+ */
+export interface ThinkingHistoryStatus {
+  /** Configured thinking-history mode (`"strip"` or `"keep"`). */
+  readonly mode: ThinkingHistoryMode
+  /** Effective policy sent on the wire for the current target. */
+  readonly effectivePolicy: ThinkingLadderStep
+  /** True when the current target's model capabilities allow `keep`. */
+  readonly modelAllowsKeep: boolean
+  /** True when a 400 fallback or provider-heal latch stepped off `"keep"`. */
+  readonly fallbackLatched: boolean
+}
+
+/** Build a read-only {@link ThinkingHistoryStatus} for one target. */
+export function thinkingHistoryStatusOf(
+  state: CacheSendState | undefined,
+  model: string,
+  providerId: string | undefined,
+): ThinkingHistoryStatus {
+  return {
+    mode: state?.thinkingHistory === "keep" ? "keep" : "strip",
+    effectivePolicy: effectiveThinkingPolicy(state, model, providerId),
+    modelAllowsKeep: modelAllowsKeepThinking(model, providerId),
+    fallbackLatched: state !== undefined && state.ladderStep !== "keep",
+  }
+}
+
+/**
  * Anthropic accepts at most 4 `cache_control` breakpoints in one request.
  * Keep it equal to `MAX_CACHE_MARKERS` in `plugin-api/src/llm/cache-marker-cap.ts`.
  * That wire cap is the final guard. This send-policy cap makes `SendOptions`,

@@ -20,6 +20,7 @@ import {
   normalizeResumedMessagesForKeep,
   rollingCacheOptions,
   syncThinkingPolicy,
+  thinkingHistoryStatusOf,
 } from "./cache-send-policy.ts"
 import type { SessionPersistence, ThinkingPolicyState } from "./ports.ts"
 import { RunOutputStrict } from "./run-output-strict.ts"
@@ -654,5 +655,54 @@ describe("initialThinkingPolicy hydration and strip-to-keep normalization", () =
     expect(saved).toEqual([])
     expect(latchedState.ladderStep).toBe("strip")
     expect(latchedState.lastFailureReason).toBe("prior")
+  })
+
+  it("thinkingHistoryStatusOf reports mode, capability, effective policy, and fallback latch", () => {
+    registerModel(entry("keep-msg", true, "keep-all", true))
+    registerModel(entry("no-keep-msg", true, "keep-all", false))
+
+    const stripFresh = createCacheSendState({ thinkingHistory: "strip" })
+    expect(thinkingHistoryStatusOf(stripFresh, "keep-msg", "test-provider")).toEqual({
+      mode: "strip",
+      effectivePolicy: "strip",
+      modelAllowsKeep: true,
+      fallbackLatched: false,
+    })
+    expect(thinkingHistoryStatusOf(stripFresh, "no-keep-msg", "test-provider")).toEqual({
+      mode: "strip",
+      effectivePolicy: "strip",
+      modelAllowsKeep: false,
+      fallbackLatched: false,
+    })
+
+    const keepFresh = createCacheSendState({ thinkingHistory: "keep" })
+    expect(thinkingHistoryStatusOf(keepFresh, "keep-msg", "test-provider")).toEqual({
+      mode: "keep",
+      effectivePolicy: "keep",
+      modelAllowsKeep: true,
+      fallbackLatched: false,
+    })
+
+    const keepLatched = createCacheSendState({
+      thinkingHistory: "keep",
+      initialThinkingPolicy: { mode: "keep", ladderStep: "strip", reason: "400 rejected" },
+    })
+    expect(thinkingHistoryStatusOf(keepLatched, "keep-msg", "test-provider")).toEqual({
+      mode: "keep",
+      effectivePolicy: "strip",
+      modelAllowsKeep: true,
+      fallbackLatched: true,
+    })
+
+    const stripAfterLatch = createCacheSendState({
+      thinkingHistory: "strip",
+      initialThinkingPolicy: { mode: "keep", ladderStep: "strip_all", reason: "400 rejected" },
+    })
+    expect(thinkingHistoryStatusOf(stripAfterLatch, "keep-msg", "test-provider")).toEqual({
+      mode: "strip",
+      effectivePolicy: "strip",
+      modelAllowsKeep: true,
+      fallbackLatched: true,
+    })
   })
 })

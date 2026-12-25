@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T10:29:21-0500"
+updated-at: "2026-12-25T15:10:59-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-thinking-history-status"
+    type: feat
+    status: unreleased
+    detail: "Additive. The default thinking history stays strip (todo 010 is rejected). New method AgentCore.getThinkingHistoryStatus() gives the mode, the effective policy, modelAllowsKeep and fallbackLatched for the current target. A host uses it to decide if it shows a reminder about keep. CacheSummaryPayload has two new optional fields: strategy (keep_thinking_history or inspected_by_owner, after 3 fixable misses) and modelSupportsKeepThinking. The payload version stays 1."
   - id: "2026-12-25-media-hints-repair"
     type: fix
     status: unreleased

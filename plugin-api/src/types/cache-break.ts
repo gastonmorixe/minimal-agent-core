@@ -165,6 +165,14 @@ export interface CacheSummaryMiss {
   at: number
 }
 
+/**
+ * Intended strategy after repeated fixable misses with the same cause:
+ * `keep_thinking_history` for repeated thinking-strip misses
+ * (`thinking_older_entry` / `thinking_lookback`), or `inspected_by_owner` for
+ * other fixable causes.
+ */
+export type CacheSummaryStrategy = "keep_thinking_history" | "inspected_by_owner"
+
 /** Payload of {@link CACHE_DID_SUMMARY}: the one summary of a session. */
 export interface CacheSummaryPayload {
   /** Payload version. */
@@ -193,4 +201,14 @@ export interface CacheSummaryPayload {
   message: string
   /** Epoch ms of the newest miss in this summary. */
   at: number
+  /**
+   * Intended strategy once repeated fixable misses reach the threshold
+   * (at least 3). Optional for v1 compatibility.
+   */
+  strategy?: CacheSummaryStrategy
+  /**
+   * True when the model registry marks the newest miss's model as supporting
+   * `keep` (`capabilities.thinkingHistoryKeep === true`). Omitted when unknown.
+   */
+  modelSupportsKeepThinking?: boolean
 }
