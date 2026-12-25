@@ -99,7 +99,7 @@ describe("processToolAttachments", () => {
     expect(r.media).toHaveLength(1)
     expect(r.media[0]?.source).toMatchObject({ kind: "base64", mediaType: "image/png" })
     expect(r.textLines).toHaveLength(1)
-    expect(r.textLines[0]).toContain("shown to the model")
+    expect(r.textLines[0]).toContain("attached below")
   })
 
   it("writes the file with the extension of the sniffed type", async () => {
@@ -130,7 +130,7 @@ describe("processToolAttachments", () => {
     const inp = input([{ bytes: png(8, 8) }], { media: undefined })
     const r = await processToolAttachments(inp)
     expect(r.media).toEqual([])
-    expect(r.textLines.join("\n")).not.toContain("shown to the model")
+    expect(r.textLines.join("\n")).not.toContain("attached below")
     expect(existsSync(join(dirOf(inp), "toolu_1-1.png"))).toBe(true)
     // With the codec, the one line is the path tag. Without it, no line.
     expect(r.textLines).toHaveLength(sidebandFixturePresent() ? 1 : 0)

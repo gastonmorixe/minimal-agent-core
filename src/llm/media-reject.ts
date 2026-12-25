@@ -75,9 +75,14 @@ export function isMediaRejection(err: unknown): boolean {
   )
 }
 
-/** The text block that replaces one stripped media block. */
+/**
+ * The text block that replaces one stripped media block. The caption of the
+ * tool result stays in the history, so this text must say that the model
+ * cannot see the media, and what it can do.
+ */
 function placeholderText(kind: string, modelId: string): string {
-  return `${kind} attachment not sent: ${modelId} does not accept media`
+  const sense = kind === "audio" ? "hear" : "see"
+  return `${kind} attachment not sent: ${modelId} does not accept media. You cannot ${sense} this ${kind}. Get the data as text if a tool can give it. If not, tell the user.`
 }
 
 /** Block types that carry media. `audio` and `video` come from the canonical

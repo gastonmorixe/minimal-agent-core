@@ -82,7 +82,18 @@ describe("isMediaRejection", () => {
   })
 })
 
+const notSent = (kind: string, sense = "see") => ({
+  type: "text" as const,
+  text: `${kind} attachment not sent: text-model does not accept media. You cannot ${sense} this ${kind}. Get the data as text if a tool can give it. If not, tell the user.`,
+})
+
 describe("stripAllMedia", () => {
+  it("names the correct sense for audio", () => {
+    const audio = { type: "audio", source: {} } as unknown as typeof image
+    const out = stripAllMedia([{ role: "user", content: [audio] }], "text-model")
+    expect(out.messages[0].content).toEqual([notSent("audio", "hear")])
+  })
+
   it("replaces image, document and inner tool_result media with a text placeholder", () => {
     const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: "look" }, image] },
@@ -98,17 +109,11 @@ describe("stripAllMedia", () => {
     const first = out.messages[0].content
     expect(Array.isArray(first)).toBe(true)
     if (Array.isArray(first)) {
-      expect(first[1]).toEqual({
-        type: "text",
-        text: "image attachment not sent: text-model does not accept media",
-      })
+      expect(first[1]).toEqual(notSent("image"))
     }
     const toolResult = (out.messages[2].content as Array<{ type: string; content?: unknown }>)[0]
     expect(toolResult.type).toBe("tool_result")
-    expect(toolResult.content).toEqual([
-      { type: "text", text: "image attachment not sent: text-model does not accept media" },
-      { type: "text", text: "document attachment not sent: text-model does not accept media" },
-    ])
+    expect(toolResult.content).toEqual([notSent("image"), notSent("document")])
   })
 
   it("returns count 0 and the same array when nothing is stripped", () => {

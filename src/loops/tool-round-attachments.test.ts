@@ -107,7 +107,7 @@ describe.skipIf(!textFixturesPresent())("plugin tool attachments in the tool rou
     const parts = block.content as ContentBlock[]
     expect(parts[0]?.type).toBe("text")
     expect((parts[0] as { text: string }).text.startsWith("Screenshot taken.")).toBe(true)
-    expect((parts[0] as { text: string }).text).toContain("shown to the model")
+    expect((parts[0] as { text: string }).text).toContain("attached below")
     expect(parts[1]).toMatchObject({
       type: "image",
       source: { type: "base64", media_type: "image/png" },

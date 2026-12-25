@@ -66,7 +66,7 @@ describe.skipIf(!textFixturesPresent())("Read — media-aware (image embedding)"
       type: "image",
       source: { kind: "base64", mediaType: "image/png" },
     })
-    expect(r.content).toContain("shown to the model")
+    expect(r.content).toContain("attached below")
     // No cat -n line numbering for the image path.
     expect(r.content).not.toMatch(/^1\t/)
   })

@@ -68,7 +68,7 @@ describe("decideReadFile", () => {
     expect(d.block.source).toMatchObject({ kind: "base64", mediaType: "image/png" })
     expect(d.fitted).toBeNull()
     expect(d.dimensions).toEqual({ width: 8, height: 8 })
-    expect(d.summary).toContain("shown to the model")
+    expect(d.summary).toContain("attached below")
   })
 
   withText("rejects an image when the model lacks the image modality", async () => {
