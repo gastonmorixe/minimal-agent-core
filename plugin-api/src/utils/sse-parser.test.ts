@@ -669,19 +669,19 @@ describe("parseSse after a complete reply (todo 005 review B)", () => {
     const more = {
       ...CHAT,
       continuesReply: (c: Chunk) => !!c.choices?.[0]?.delta?.content,
-      continueLimitMs: 600,
+      continueLimitMs: 1500,
     }
     const steps = [FINISH, 300, text("a"), 200, text("b"), 20, usage(9)]
     const out = await collect(parseSse<Chunk>(timed(steps), more))
     expect(out).toHaveLength(4)
     expect(out.at(-1)?.usage).toEqual({ completion_tokens: 9 })
 
-    const endless = [FINISH, ...Array.from({ length: 60 }, () => [50, text("x")]).flat()]
+    const endless = [FINISH, ...Array.from({ length: 80 }, () => [50, text("x")]).flat()]
     const t = Date.now()
     await collect(parseSse<Chunk>(timed(endless), more))
-    expect(Date.now() - t).toBeGreaterThanOrEqual(500)
-    expect(Date.now() - t).toBeLessThan(1500)
-  }, 5_000)
+    expect(Date.now() - t).toBeGreaterThanOrEqual(1400)
+    expect(Date.now() - t).toBeLessThan(2800)
+  }, 10_000)
 
   it("yields message_stop before a short wait for a clean end", async () => {
     let cancelled = false
