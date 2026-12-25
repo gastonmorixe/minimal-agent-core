@@ -28,7 +28,27 @@ import type { AgentEvent } from "./events.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 
-/** Let all queued jobs run. */
+/** Below the 5 s limit of `bun test`, so a failure shows the diff of the values. */
+const SOON_LIMIT_MS = 4000
+
+/**
+ * Wait until `read()` equals `want`, then assert it. The end of a call
+ * includes a real blob write, and a busy computer can delay it for longer
+ * than any fixed number of timer ticks.
+ */
+async function expectSoon<T>(read: () => T, want: T): Promise<void> {
+  const deadline = performance.now() + SOON_LIMIT_MS
+  while (!Bun.deepEquals(read(), want) && performance.now() < deadline) {
+    await new Promise<void>((res) => setTimeout(res, 1))
+  }
+  expect(read()).toEqual(want)
+}
+
+/**
+ * Let the queued promise jobs run, before a check that something did NOT
+ * start. Use it only after `expectSoon` showed that the call is at its wait:
+ * from there to a wrong start there are only promise jobs, no file work.
+ */
 async function flush(rounds = 5): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise<void>((res) => setTimeout(res, 0))
 }
@@ -46,6 +66,8 @@ interface Rig {
   events: AgentEvent[]
   view: string[]
   starts: string[]
+  /** For each call that started: the results that were saved at that time. */
+  savedAtStart: Record<string, string[]>
   blobWrites: string[]
   blobPeak: { value: number }
   release(id: string): void
@@ -88,6 +110,12 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
       save(block, ...rest)
     }
   }
+  const saved: string[] = []
+  const append = store.appendToolResult.bind(store)
+  store.appendToolResult = (block, ...rest) => {
+    append(block, ...rest)
+    saved.push(block.tool_use_id)
+  }
   const blobDir = join(dir, `${sid}.blobs`)
   const blobStore = new BlobStore({
     sid,
@@ -124,6 +152,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
     return g
   }
   const starts: string[] = []
+  const savedAtStart: Record<string, string[]> = {}
   const body = "x".repeat(opts.bodyBytes ?? 8)
   const loader = {
     hasTool: (name: string) => name === "Look",
@@ -138,6 +167,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
       signal?: AbortSignal,
     ) => {
       starts.push(trigger.tool_use_id)
+      savedAtStart[trigger.tool_use_id] = [...saved]
       await Promise.race([
         gateOf(trigger.tool_use_id).promise,
         new Promise<void>((res) => signal?.addEventListener("abort", () => res())),
@@ -189,6 +219,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
     events,
     view,
     starts,
+    savedAtStart,
     blobWrites,
     blobPeak,
     release: (id) => gateOf(id).open(),
@@ -210,16 +241,27 @@ function resultIds(events: AgentEvent[]): string[] {
   return events.flatMap((e) => (e.type === "tool_result" ? [e.id] : []))
 }
 
+/** The ids of the announced calls (`tool_call` events), in order. */
+function announced(r: Rig): string[] {
+  return r.events.flatMap((e) => (e.type === "tool_call" ? [e.callId] : []))
+}
+
+/** The ids of the calls whose outcome is in the view, in end order. */
+function outcomes(r: Rig): string[] {
+  return r.view.flatMap((v) => (v.startsWith("outcome:") ? [v.slice("outcome:".length)] : []))
+}
+
 describe("wave scheduler with the real tool round", () => {
   test("call 1 ends last: records on disk and SDK events in call order, view in end order", async () => {
     const calls = [look("a"), look("b"), look("c")]
     const r = rig(calls)
     const done = runToolCalls(r.host, calls, undefined)
-    await flush()
-    expect(r.starts).toEqual(["a", "b", "c"])
+    await expectSoon(() => r.starts, ["a", "b", "c"])
     r.release("c")
-    await flush()
+    await expectSoon(() => outcomes(r), ["c"])
     r.release("b")
+    // b gets the post-run section after c left it: c now waits only for a.
+    await expectSoon(() => outcomes(r), ["c", "b"])
     await flush()
     expect(savedIds(r)).toEqual([])
     r.release("a")
@@ -244,11 +286,9 @@ describe("wave scheduler with the real tool round", () => {
     const calls = [look("a"), look("b"), look("c"), look("d")]
     const r = rig(calls, { bodyBytes: 64, maxBlobs: 2 })
     const done = runToolCalls(r.host, calls, undefined)
-    await flush()
-    for (const id of ["d", "c", "b", "a"]) {
-      r.release(id)
-      await flush()
-    }
+    await expectSoon(() => r.starts, ["a", "b", "c", "d"])
+    // No wait between the ends: the writes would overlap without the section.
+    for (const id of ["d", "c", "b", "a"]) r.release(id)
     await done
     // The blob write is in the post-run section: one at a time, in end
     // order. A running call has no blob yet, so each eviction sees all
@@ -267,6 +307,8 @@ describe("wave scheduler with the real tool round", () => {
     const r = rig(calls, { cap: 2 })
     const ac = new AbortController()
     const done = runToolCalls(r.host, calls, ac.signal)
+    // c is announced and waits for a slot.
+    await expectSoon(() => announced(r), ["a", "b", "c"])
     await flush()
     expect(r.starts).toEqual(["a", "b"])
     ac.abort()
@@ -319,13 +361,13 @@ describe("wave scheduler with the real tool round", () => {
     const r = rig(calls, { lifecycle })
     r.releaseAll()
     const done = runToolCalls(r.host, calls, undefined)
+    await expectSoon(() => prompts, ["a"])
     await flush()
     expect(prompts).toEqual(["a"])
     // b is announced only after a is admitted (announce before ask).
-    expect(r.events.filter((e) => e.type === "tool_call").length).toBe(1)
+    expect(announced(r)).toEqual(["a"])
     answers.get("a")?.()
-    await flush()
-    expect(prompts).toEqual(["a", "b"])
+    await expectSoon(() => prompts, ["a", "b"])
     answers.get("b")?.()
     await done
     expect(peak).toBe(1)
@@ -339,7 +381,7 @@ describe("wave scheduler with the real tool round", () => {
       () => null,
       (error: unknown) => error,
     )
-    await flush()
+    await expectSoon(() => r.starts, ["a", "b", "c", "d"])
     r.release("a")
     r.release("b")
     expect(String(await failed)).toContain("disk full")
@@ -355,11 +397,13 @@ describe("wave scheduler with the real tool round", () => {
       () => null,
       (error: unknown) => error,
     )
-    await flush()
+    await expectSoon(() => r.starts, ["t1", "t2", "t3", "t4"])
     // t4 and t3 end first; t1 and t2 end later.
+    const ended: string[] = []
     for (const id of ["t4", "t3", "t2", "t1"]) {
       r.release(id)
-      await flush()
+      ended.push(id)
+      await expectSoon(() => outcomes(r), ended)
     }
     expect(String(await failed)).toContain("disk full")
     expect(savedIds(r)).toEqual(["t1", "t2"])
@@ -390,17 +434,22 @@ describe("wave scheduler with the real tool round", () => {
     const policy = (r.host.executor as ToolExecutorAdapter).concurrency
     expect(policy.isCallConcurrencySafe("Look", { serial: true })).toBe(false)
     const done = runToolCalls(r.host, calls, undefined)
+    // b is announced and waits until a is delivered.
+    await expectSoon(() => announced(r), ["a", "b"])
     await flush()
     expect(r.starts).toEqual(["a"])
     r.release("a")
+    await expectSoon(() => r.starts, ["a", "b"])
+    // c is not announced while the serial call b runs.
     await flush()
-    expect(r.starts).toEqual(["a", "b"])
+    expect(announced(r)).toEqual(["a", "b"])
     r.release("b")
-    await flush()
-    expect(r.starts).toEqual(["a", "b", "c"])
+    await expectSoon(() => r.starts, ["a", "b", "c"])
     r.release("c")
     await done
     expect(savedIds(r)).toEqual(["a", "b", "c"])
+    // Each start came after the save of all earlier calls.
+    expect(r.savedAtStart).toEqual({ a: [], b: ["a"], c: ["a", "b"] })
   })
 })
 
@@ -437,6 +486,7 @@ describe("wave hooks: tool.willInvoke only for a call that can start (BUG 9)", (
     const r = rig(calls, { cap: 2, lifecycle: approval.lifecycle })
     const ac = new AbortController()
     const done = runToolCalls(r.host, calls, ac.signal)
+    await expectSoon(() => announced(r), ["a", "b", "c"])
     await flush()
     expect(r.starts).toEqual(["a", "b"])
     // c waits for a slot BEFORE its admission: no tool.willInvoke for it.
@@ -458,31 +508,33 @@ describe("wave hooks: tool.willInvoke only for a call that can start (BUG 9)", (
     const held = rig(calls, { cap: 2, lifecycle: approval.lifecycle })
     const release = held.release
     const done = runToolCalls(held.host, calls, undefined)
+    await expectSoon(() => approval.asked, ["a"])
     await flush()
     expect(approval.asked).toEqual(["a"])
     approval.answer("a")
-    await flush()
-    expect(held.starts).toEqual(["a"])
     // b is in admission: it holds the second slot while the human answers.
-    expect(approval.asked).toEqual(["a", "b"])
+    await expectSoon(() => approval.asked, ["a", "b"])
+    await expectSoon(() => held.starts, ["a"])
     approval.answer("b")
+    await expectSoon(() => held.starts, ["a", "b"])
+    await expectSoon(() => announced(held), ["a", "b", "c"])
     await flush()
-    expect(held.starts).toEqual(["a", "b"])
     // No slot is free: c is announced but not asked, d is not announced.
     expect(approval.asked).toEqual(["a", "b"])
-    expect(held.events.filter((e) => e.type === "tool_call").length).toBe(3)
+    expect(announced(held)).toEqual(["a", "b", "c"])
     release("a")
-    await flush()
     // a ended: c gets the slot, then its admission starts.
-    expect(approval.asked).toEqual(["a", "b", "c"])
+    await expectSoon(() => approval.asked, ["a", "b", "c"])
     approval.answer("c")
+    await expectSoon(() => held.starts, ["a", "b", "c"])
+    // d is announced and waits for a slot.
+    await expectSoon(() => announced(held), ["a", "b", "c", "d"])
     await flush()
-    expect(held.starts).toEqual(["a", "b", "c"])
     expect(approval.asked).toEqual(["a", "b", "c"])
     release("b")
-    await flush()
+    await expectSoon(() => approval.asked, ["a", "b", "c", "d"])
     approval.answer("d")
-    await flush()
+    await expectSoon(() => held.starts, ["a", "b", "c", "d"])
     release("c")
     release("d")
     await done
@@ -496,12 +548,11 @@ describe("wave hooks: tool.willInvoke only for a call that can start (BUG 9)", (
     const r = rig(calls, { cap: 2, lifecycle: approval.lifecycle })
     const ac = new AbortController()
     const done = runToolCalls(r.host, calls, ac.signal)
-    await flush()
+    await expectSoon(() => approval.asked, ["a"])
     approval.answer("a")
-    await flush()
     // a runs with slot 1; b is in admission with slot 2; c and d wait.
-    expect(r.starts).toEqual(["a"])
-    expect(approval.asked).toEqual(["a", "b"])
+    await expectSoon(() => r.starts, ["a"])
+    await expectSoon(() => approval.asked, ["a", "b"])
     ac.abort()
     await flush()
     // The approval has no abort signal: c and d still wait for it.
@@ -522,19 +573,21 @@ describe("wave hooks: tool.willInvoke only for a call that can start (BUG 9)", (
     const approval = countingApproval(true)
     const r = rig(calls, { cap: 2, lifecycle: approval.lifecycle })
     const done = runToolCalls(r.host, calls, undefined)
+    // b passed tool.willInvoke and waits for a (X2). This test shows the order
+    // only. It cannot show that b gave its slot back: a has its slot already,
+    // and c does not ask for one until b is delivered.
+    await expectSoon(() => approval.asked, ["a", "b"])
     await flush()
-    // b passed tool.willInvoke and waits for a (X2): it holds no slot.
-    expect(approval.asked).toEqual(["a", "b"])
     expect(r.starts).toEqual(["a"])
     r.release("a")
-    await flush()
-    expect(r.starts).toEqual(["a", "b"])
+    await expectSoon(() => r.starts, ["a", "b"])
     r.release("b")
-    await flush()
-    expect(r.starts).toEqual(["a", "b", "c"])
+    await expectSoon(() => r.starts, ["a", "b", "c"])
     r.release("c")
     await done
     expect(savedIds(r)).toEqual(["a", "b", "c"])
+    // Each start came after the save of all earlier calls.
+    expect(r.savedAtStart).toEqual({ a: [], b: ["a"], c: ["a", "b"] })
   })
 })
 
