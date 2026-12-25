@@ -87,21 +87,33 @@
  * 0600 bit, not encryption, is the protection. A future encrypted backend
  * can slot in behind the same API.
  *
- * This store does NOT lock across processes — that is the caller's job where
- * it matters. `auth.ts` already serializes token refreshes through a
- * `withLock(~/.minimal-agent/.refresh-<id>.lock)` advisory lock and re-reads
- * the store under it, which is exactly the mutation that races between
- * concurrent agents. All other mutations (login, logout) are interactive and
- * single-process.
+ * Each write method reads the full file, changes one entry and writes the full
+ * file. It does this under a short lock (`<file>.lock`), because sessions that
+ * refresh different credentials write the same file and must not remove each
+ * other's new token (todo 018). Reads take no lock. An older build takes no
+ * lock, so the protection is complete only when all sessions have this one.
+ *
+ * The store lock does NOT cover a token refresh, which is read, network request
+ * and write. `auth-strategies.ts` holds a second lock for that, one for each
+ * credential: see `credential-refresh-lock.ts`.
  *
  * @module auth-store
  */
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
+import { acquireLockSync, type LockHandle } from "../infra/lockfile.ts"
 import { parseJsonc } from "../utils/jsonc.ts"
 
 // ---------------------------------------------------------------------------
@@ -141,6 +153,9 @@ interface AuthFileV1 {
 }
 
 const SCHEMA_VERSION = 1 as const
+
+/** One write takes some ms. The wait blocks the thread, so it is short. */
+const WRITE_LOCK = { timeoutMs: 2_000, staleAfterMs: 10_000 } as const
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -383,6 +398,10 @@ export class AuthStore {
    * differ. Returns the stored entry.
    */
   set(providerId: string, name: string, secrets: SecretBag): AuthEntry {
+    return this.locked(() => this.upsert(providerId, name, secrets))
+  }
+
+  private upsert(providerId: string, name: string, secrets: SecretBag): AuthEntry {
     const id = normalizeProviderId(providerId)
     const displayName = normalizeName(name)
     const bag = cloneSecrets(secrets)
@@ -412,9 +431,11 @@ export class AuthStore {
    * account ids, etc.
    */
   patch(providerId: string, name: string, partial: SecretBag): AuthEntry {
-    const existing = this.get(providerId, name)
-    const merged: SecretBag = { ...(existing?.secrets ?? {}), ...cloneSecrets(partial) }
-    return this.set(providerId, name, merged)
+    return this.locked(() => {
+      const existing = this.get(providerId, name)
+      const merged: SecretBag = { ...(existing?.secrets ?? {}), ...cloneSecrets(partial) }
+      return this.upsert(providerId, name, merged)
+    })
   }
 
   /**
@@ -423,6 +444,10 @@ export class AuthStore {
    * was removed, `false` if there was nothing to remove (idempotent).
    */
   remove(providerId: string, name?: string): boolean {
+    return this.locked(() => this.removeEntry(providerId, name))
+  }
+
+  private removeEntry(providerId: string, name?: string): boolean {
     const id = normalizeProviderId(providerId)
     const file = this.load()
     const before = file.entries.length
@@ -451,14 +476,38 @@ export class AuthStore {
    * sign-out / reset; use {@link remove} to drop a single provider entry.
    */
   clear(): void {
-    try {
-      rmSync(this.path)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err
-    }
+    this.locked(() => {
+      try {
+        rmSync(this.path)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err
+      }
+    })
   }
 
   // ── persistence ──────────────────────────────────────────────────────
+
+  /**
+   * Run one read + write of the file under the store lock. It is not
+   * re-entrant: `fn` must not call a public write method.
+   *
+   * With no lock after the time limit, or with a lock file that cannot be
+   * made, `fn` still runs: a lost login is worse than a small race.
+   */
+  private locked<T>(fn: () => T): T {
+    let lock: LockHandle | null = null
+    try {
+      // With no directory there is no store yet. `save` makes it with mode 0700.
+      if (existsSync(dirname(this.path))) lock = acquireLockSync(`${this.path}.lock`, WRITE_LOCK)
+    } catch {
+      // For example a read-only directory: `fn` gives the clear error.
+    }
+    try {
+      return fn()
+    } finally {
+      lock?.release()
+    }
+  }
 
   /**
    * Read + parse the file. A missing file is an empty store. A present but

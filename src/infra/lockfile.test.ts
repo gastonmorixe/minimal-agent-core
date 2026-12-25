@@ -14,13 +14,19 @@
  * test runs don't collide on the same lockfile path.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
-import { _resetLocksForTest, acquireLock, isProcessAlive, withLock } from "./lockfile.ts"
+import {
+  _resetLocksForTest,
+  acquireLock,
+  acquireLockSync,
+  isProcessAlive,
+  withLock,
+} from "./lockfile.ts"
 
 let tmpDir: string
 
@@ -270,5 +276,81 @@ describe("acquireLock — cross-process simulation", () => {
       expect(rel.endsWith("-released")).toBe(true)
       expect(acq.split("-")[0]).toBe(rel.split("-")[0])
     }
+  })
+})
+
+describe("staleAfterMs", () => {
+  /** A lock whose PID is alive (ours), made `ageMs` ago. */
+  function oldLock(ageMs: number): string {
+    const path = join(tmpDir, "aged.lock")
+    writeFileSync(path, String(process.pid))
+    const at = new Date(Date.now() - ageMs)
+    utimesSync(path, at, at)
+    return path
+  }
+
+  it("reclaims a lock older than the limit although its PID is alive", async () => {
+    const lock = await acquireLock(oldLock(60_000), { timeoutMs: 1_000, staleAfterMs: 30_000 })
+    expect(lock).not.toBeNull()
+    lock!.release()
+  })
+
+  it("keeps a younger lock, and a lock of any age with no limit", async () => {
+    expect(await acquireLock(oldLock(10_000), { timeoutMs: 60, staleAfterMs: 30_000 })).toBeNull()
+    expect(await acquireLock(oldLock(60_000), { timeoutMs: 60 })).toBeNull()
+  })
+
+  it("release leaves a lock that a peer reclaimed", async () => {
+    const path = join(tmpDir, "reclaimed.lock")
+    const lock = await acquireLock(path)
+    writeFileSync(path, "1")
+    lock!.release()
+    expect(readFileSync(path, "utf-8")).toBe("1")
+  })
+})
+
+describe("acquireLockSync", () => {
+  it("excludes a second holder, and gives null after the time limit", () => {
+    const path = join(tmpDir, "sync.lock")
+    const lock = acquireLockSync(path)
+    expect(lock).not.toBeNull()
+    const t = Date.now()
+    expect(acquireLockSync(path, { timeoutMs: 50 })).toBeNull()
+    expect(Date.now() - t).toBeGreaterThanOrEqual(50)
+    lock!.release()
+    expect(existsSync(path)).toBe(false)
+    acquireLockSync(path, { timeoutMs: 50 })!.release()
+  })
+})
+
+describe("signals", () => {
+  /** A child that holds a lock, then gets SIGTERM. `setup` runs after the lock. */
+  async function sigterm(setup: string) {
+    const path = join(tmpDir, "signal.lock")
+    const script = join(tmpDir, "child.ts")
+    writeFileSync(
+      script,
+      `import { acquireLock } from ${JSON.stringify(join(import.meta.dir, "lockfile.ts"))}
+await acquireLock(${JSON.stringify(path)})
+${setup}
+setInterval(() => {}, 1000)
+process.kill(process.pid, "SIGTERM")
+`,
+    )
+    const child = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" })
+    const out = await new Response(child.stdout).text()
+    return { code: await child.exited, out, lockLeft: existsSync(path) }
+  }
+
+  it("the host's own SIGTERM listener completes its work and sets the exit code", async () => {
+    const owner = `process.on("SIGTERM", () => setTimeout(() => {
+  process.stdout.write("wrapped up")
+  process.exit(7)
+}, 100))`
+    expect(await sigterm(owner)).toEqual({ code: 7, out: "wrapped up", lockLeft: false })
+  })
+
+  it("with no other listener, SIGTERM releases the lock and exits with 143", async () => {
+    expect(await sigterm("")).toEqual({ code: 143, out: "", lockLeft: false })
   })
 })

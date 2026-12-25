@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T15:10:59-0500"
+updated-at: "2026-12-25T15:27:55-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-oauth-refresh-lock"
+    type: fix
+    status: unreleased
+    detail: "Two sessions that get a 401 at the same time no longer both send the same OAuth refresh token (todo 018). (1) The stored refresh holds a lock for that one credential (<auth file>.refresh-<service>-<hash>.lock) around read, request and write. After the wait it reads the store again, and uses a token that a different session wrote. (2) On invalid_grant it reads the store one more time before the login message. (3) AuthStore set, patch, remove and clear hold a short lock (<auth file>.lock), so two sessions that write different credentials do not lose each other's change. (4) infra/lockfile.ts: the signal listeners are fan-outs now. Before, they ended the process at once, also when the host had its own SIGINT or SIGTERM listener. New option staleAfterMs and new function acquireLockSync. A lock of a dead process is removed. When a live process keeps a lock too long (30 s for a refresh, 2 s for a store write), the session continues without it. Known limit: an older build takes no lock."
   - id: "2026-12-25-thinking-history-status"
     type: feat
     status: unreleased

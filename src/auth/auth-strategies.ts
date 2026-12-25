@@ -23,6 +23,7 @@ import { defaultNetworkClient } from "../network/index.ts"
 import type { AuthStore } from "./auth-store.ts"
 import { defaultAuthStore } from "./auth-store.ts"
 import { mergeCredentialMetadata } from "./credential-metadata.ts"
+import { withCredentialRefreshLock } from "./credential-refresh-lock.ts"
 import type { StoredProviderFact } from "./errors.ts"
 
 /** Summary of a provider the host can authenticate against. */
@@ -463,6 +464,19 @@ export function clearAllCredentials(store: AuthStore = defaultAuthStore()): bool
 
 type RefreshedCredential = Awaited<ReturnType<NonNullable<OAuthLoginProvider["refreshCredential"]>>>
 
+/**
+ * Build the refresh closure of one stored credential.
+ *
+ * Each call holds the lock of that credential around read, request and write
+ * (todo 018). When the stored token changed during the wait for the lock, a
+ * different session did the refresh: use its token and send no request.
+ *
+ * The first read must stay before the first `await`. The 401 recovery compares
+ * the stored token with the rejected one and calls this closure in one step,
+ * so `before` is the rejected token. One exception: a peer token that was
+ * adopted and then rejected too. If the store changed again since then, the
+ * refresh is not necessary, but it is safe.
+ */
 function buildStoredOAuthRefresh(opts: {
   providerId: string
   provider: OAuthLoginProvider
@@ -475,24 +489,51 @@ function buildStoredOAuthRefresh(opts: {
   let lastSecrets = opts.initialSecrets
   return async () => {
     const store = defaultAuthStore()
-    const currentSecrets = store.getSecrets(provider.serviceId, credentialName) ?? lastSecrets
-    let refreshed: RefreshedCredential | undefined
-    try {
-      refreshed = await provider.refreshCredential?.(currentSecrets, {
-        networkClient: defaultNetworkClient,
-      })
-    } catch (err) {
-      throw withReloginHint(err, opts.providerId, credentialName)
+    const read = (): AuthSecretBag =>
+      store.getSecrets(provider.serviceId, credentialName) ?? lastSecrets
+    const tokenOf = (secrets: AuthSecretBag): string | undefined => {
+      const auth = provider.readAuth?.(secrets)
+      return auth?.kind === "oauth" && auth.token ? auth.token : undefined
     }
-    if (!refreshed) throw new Error(`provider "${provider.serviceId}" does not support refresh`)
-    store.set(refreshed.credential.serviceId, credentialName, refreshed.credential.secrets)
-    lastSecrets = refreshed.credential.secrets
-    const nextAuth = provider.readAuth?.(lastSecrets)
-    if (!nextAuth || nextAuth.kind !== "oauth" || !nextAuth.token) {
-      throw new Error(`provider "${provider.serviceId}" refreshed credential is not usable`)
+    /** The stored token, when it is not `old`. */
+    const changedToken = (old: string | undefined): { token: string } | undefined => {
+      const secrets = read()
+      const token = tokenOf(secrets)
+      if (token === undefined || token === old) return undefined
+      lastSecrets = secrets
+      return { token }
     }
-    return { token: nextAuth.token }
+
+    const before = tokenOf(read())
+    return withCredentialRefreshLock(store.path, provider.serviceId, credentialName, async () => {
+      const peer = changedToken(before)
+      if (peer) return peer
+      let refreshed: RefreshedCredential | undefined
+      try {
+        refreshed = await provider.refreshCredential?.(read(), {
+          networkClient: defaultNetworkClient,
+        })
+      } catch (err) {
+        // A session with no lock (an older build, or a wait that was too long)
+        // can use the refresh token first. Then the store has a good token.
+        const late = isInvalidGrant(err) ? changedToken(before) : undefined
+        if (late) return late
+        throw withReloginHint(err, opts.providerId, credentialName)
+      }
+      if (!refreshed) throw new Error(`provider "${provider.serviceId}" does not support refresh`)
+      store.set(refreshed.credential.serviceId, credentialName, refreshed.credential.secrets)
+      lastSecrets = refreshed.credential.secrets
+      const token = tokenOf(lastSecrets)
+      if (token === undefined) {
+        throw new Error(`provider "${provider.serviceId}" refreshed credential is not usable`)
+      }
+      return { token }
+    })
   }
+}
+
+function isInvalidGrant(err: unknown): boolean {
+  return (err instanceof Error ? err.message : String(err)).includes("invalid_grant")
 }
 
 /**
@@ -503,8 +544,8 @@ function buildStoredOAuthRefresh(opts: {
  * pass through unchanged.
  */
 function withReloginHint(err: unknown, providerId: string, credentialName: string): unknown {
+  if (!isInvalidGrant(err)) return err
   const msg = err instanceof Error ? err.message : String(err)
-  if (!msg.includes("invalid_grant")) return err
   return new Error(
     `${msg}\nThe stored refresh token for "${credentialName}" was rejected. ` +
       `Run \`minimal-agent provider ${providerId} login --name ${credentialName}\` to sign in again.`,

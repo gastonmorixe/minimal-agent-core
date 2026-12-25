@@ -27,7 +27,9 @@
  *      `EPERM` ("exists but we can't signal") still counts as alive.
  *   3. Release by `unlinkSync(path)`. The cleanup hook below also runs
  *      on `exit` / `SIGINT` / `SIGTERM` / `SIGHUP` so a Ctrl-C never
- *      leaves a stale lock for the next agent to clean up.
+ *      leaves a stale lock for the next agent to clean up. The signal
+ *      listeners are fan-outs (`SIGNAL_FANOUT` in `file-lock.ts`): when
+ *      the host has its own listener, that listener ends the process.
  *
  * Hard timeout: callers specify `timeoutMs` (default 5000). If we can't
  * acquire within that window — typical worst case: the lock holder is
@@ -38,9 +40,9 @@
  * Caveats:
  *   - PID-reuse aliasing: if the original lock holder dies and the OS
  *     recycles its PID before we probe, we'll read the lockfile and
- *     conclude the (different) process is alive. In practice the
- *     window is small enough to ignore, but it's documented here so
- *     future readers don't think it's a bug.
+ *     conclude the (different) process is alive. After a restart of the
+ *     computer or a container this is not rare. A caller that knows how
+ *     long its work takes sets `staleAfterMs` to reclaim such a lock.
  *   - NFS / network filesystems do not honor `O_EXCL` reliably across
  *     hosts. We assume a local filesystem (`~/.minimal-agent/`) which
  *     is always macOS APFS or Linux ext4 / btrfs in practice.
@@ -54,10 +56,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs"
 import { dirname } from "node:path"
+
+import { SIGNAL_FANOUT, signalOwnerCount } from "./file-lock.ts"
 
 // ---------------------------------------------------------------------------
 // Cleanup tracking
@@ -91,18 +96,21 @@ function installCleanupHooks(): void {
   // `exit` runs synchronously — no `await` allowed but `unlinkSync` is fine.
   process.on("exit", releaseAll)
 
-  // Signals: release THEN exit with the conventional code so parent shells
-  // see the right termination status. `process.kill(0, sig)` to ourselves
-  // would also work but we prefer explicit `exit(128 + n)` for clarity.
+  // Signals: with an untagged listener (the TUI, a headless wrap-up), that
+  // listener owns the signal and the `exit` hook above releases. Else
+  // release THEN exit with the conventional code so parent shells see the
+  // right termination status.
   for (const [signal, code] of [
     ["SIGINT", 130],
     ["SIGTERM", 143],
     ["SIGHUP", 129],
   ] as const) {
-    process.on(signal, () => {
+    const listener = (): void => {
+      if (signalOwnerCount(signal) > 0) return
       releaseAll()
       process.exit(code)
-    })
+    }
+    process.on(signal, Object.assign(listener, { [SIGNAL_FANOUT]: true as const }))
   }
 }
 
@@ -144,6 +152,12 @@ export interface LockOptions {
   timeoutMs?: number
   /** Mean poll interval between acquire attempts. Jitter ±50% applied. Default 30ms. */
   pollMs?: number
+  /**
+   * Reclaim a lock older than this, also when its PID is alive: the PID can
+   * be a different process now. Must be longer than the work under the lock.
+   * Default: no age limit.
+   */
+  staleAfterMs?: number
 }
 
 export interface LockHandle {
@@ -187,7 +201,7 @@ interface LockingDeps {
  * something corrupted it on a non-link-using lockfile implementation —
  * we treat that as stale too (better to reclaim than block forever).
  */
-function tryAcquire(path: string, deps: LockingDeps): boolean {
+function tryAcquire(path: string, deps: LockingDeps, staleAfterMs = Infinity): boolean {
   // Step a: write our PID into a uniquely-named temp file. We pick a
   // name that's monotonic-ish (`Date.now()`) plus random suffix so
   // concurrent acquirers from the same process (rare in practice but
@@ -243,9 +257,11 @@ function tryAcquire(path: string, deps: LockingDeps): boolean {
 
   // EEXIST path: probe the holder's liveness.
   let holderPid = Number.NaN
+  let ageMs = 0
   try {
     const raw = readFileSync(path, "utf-8").trim()
     holderPid = Number.parseInt(raw, 10)
+    ageMs = Date.now() - statSync(path).mtimeMs
   } catch {
     // The lock file disappeared between linkSync and readFileSync — the
     // holder must have just released. Treat as still-held; next poll
@@ -253,8 +269,8 @@ function tryAcquire(path: string, deps: LockingDeps): boolean {
     return false
   }
   const alive = (deps.isAlive ?? isProcessAlive)(holderPid)
-  if (!alive) {
-    // Stale (PID dead OR malformed PID, both reachable here): remove
+  if (!alive || ageMs > staleAfterMs) {
+    // Stale (PID dead, malformed PID, or too old): remove
     // and let the next poll claim it. Best-effort unlink — another
     // process may already be cleaning up.
     try {
@@ -264,6 +280,16 @@ function tryAcquire(path: string, deps: LockingDeps): boolean {
     }
   }
   return false
+}
+
+/** Remove a lock that this process holds. A lock that a peer reclaimed stays. */
+function releaseHeld(path: string): void {
+  if (!HELD_LOCKS.delete(path)) return
+  try {
+    if (readFileSync(path, "utf-8").trim() === String(process.pid)) unlinkSync(path)
+  } catch {
+    // already gone
+  }
 }
 
 /**
@@ -295,19 +321,7 @@ export async function acquireLock(
 
   const deadline = now() + timeoutMs
   while (true) {
-    if (tryAcquire(path, deps)) {
-      return {
-        release(): void {
-          if (!HELD_LOCKS.has(path)) return
-          try {
-            unlinkSync(path)
-          } catch {
-            // already gone
-          }
-          HELD_LOCKS.delete(path)
-        },
-      }
-    }
+    if (tryAcquire(path, deps, opts.staleAfterMs)) return { release: () => releaseHeld(path) }
     if (now() >= deadline) return null
     // Jittered poll: 50%-150% of pollMs. Reduces thundering-herd when
     // many processes wake at the same tick.
@@ -339,6 +353,23 @@ export async function withLock<T>(
     return { ok: true, value }
   } finally {
     handle.release()
+  }
+}
+
+/**
+ * Synchronous {@link acquireLock}, for a short read + write that has a
+ * synchronous API. It blocks the thread while it waits, so keep `timeoutMs`
+ * small. The parent directory must exist.
+ */
+export function acquireLockSync(path: string, opts: LockOptions = {}): LockHandle | null {
+  installCleanupHooks()
+  const pollMs = opts.pollMs ?? 5
+  const deadline = Date.now() + (opts.timeoutMs ?? 5000)
+  const cell = new Int32Array(new SharedArrayBuffer(4))
+  while (true) {
+    if (tryAcquire(path, {}, opts.staleAfterMs)) return { release: () => releaseHeld(path) }
+    if (Date.now() >= deadline) return null
+    Atomics.wait(cell, 0, 0, pollMs * (0.5 + Math.random()))
   }
 }
 
