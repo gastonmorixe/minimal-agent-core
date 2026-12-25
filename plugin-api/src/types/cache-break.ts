@@ -202,8 +202,10 @@ export interface CacheSummaryPayload {
   /** Epoch ms of the newest miss in this summary. */
   at: number
   /**
-   * Intended strategy once repeated fixable misses reach the threshold
-   * (at least 3). Optional for v1 compatibility.
+   * Intended strategy after 3 or more fixable misses. `keep_thinking_history`
+   * counts only misses of a model that supports keep, and it is absent when no
+   * new miss of this type came after the last summary that had it. Optional
+   * for v1 compatibility: a reader must accept an unknown value.
    */
   strategy?: CacheSummaryStrategy
   /**
