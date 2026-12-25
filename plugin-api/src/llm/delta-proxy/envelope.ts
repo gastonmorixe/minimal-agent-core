@@ -100,6 +100,8 @@ export interface DeltaSessionState {
   sentMedia: Map<string, string>
   /** True while a turn is currently in flight for this session. */
   inFlight: boolean
+  /** Owner id of the turn that currently holds `inFlight`. */
+  inFlightOwner?: string
   /** True after the reply finished (`finish_reason` or `[DONE]`) while `delta.done` pump still runs. */
   replyComplete?: boolean
   /** Resolves when the background `delta.done` pump finishes (commit, EOF, or grace expiry). */
@@ -153,6 +155,8 @@ export interface CommitDeltaTurnOptions {
   expectedAssistantText?: string
   /** Streamed assistant tool calls observed during the stream. */
   expectedToolCalls?: StreamedToolCall[]
+  /** Owner id of the turn that acquired `inFlight`. A stale owner is ignored. */
+  ownerId?: string
 }
 
 /** What {@link markDeltaDirty} must know about the failed turn. */
@@ -168,6 +172,8 @@ export interface FailedDeltaTurn {
   blame?: PrefixBlame
   /** The server is not a delta proxy, so it stores no prefix. */
   notProxy?: boolean
+  /** Owner id of the turn that acquired `inFlight`. A stale owner is ignored. */
+  ownerId?: string
 }
 
 const sessions = new Map<string, DeltaSessionState>()
@@ -521,6 +527,9 @@ export function commitDeltaTurn(
   opts: CommitDeltaTurnOptions = {},
 ): void {
   const prev = sessions.get(sessionId)
+  if (opts.ownerId !== undefined && (!prev || prev.inFlightOwner !== opts.ownerId)) {
+    return
+  }
   if (!done) {
     markDeltaDirty(sessionId, opts)
     return
@@ -529,6 +538,7 @@ export function commitDeltaTurn(
     if (prev) {
       resetDeltaSession(prev)
       prev.inFlight = false
+      prev.inFlightOwner = undefined
       prev.replyComplete = false
       prev.pendingCommit = undefined
       prev.cacheDurable = done.cache_durable
@@ -595,8 +605,10 @@ export function commitDeltaTurn(
 export function markDeltaDirty(sessionId: string, turn: FailedDeltaTurn = {}): void {
   const s = sessions.get(sessionId)
   if (!s) return
+  if (turn.ownerId !== undefined && s.inFlightOwner !== turn.ownerId) return
   s.dirty = true
   s.inFlight = false
+  s.inFlightOwner = undefined
   s.replyComplete = false
   s.pendingCommit = undefined
   // Also an earlier upload of the same bytes: an older proxy can now have

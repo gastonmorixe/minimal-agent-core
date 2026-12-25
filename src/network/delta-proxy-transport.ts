@@ -262,15 +262,28 @@ export function withDeltaProxyTransport(
     }
 
     const existing = getDeltaSession(storeKey)
-    const isFork = Boolean(opts.isFork || existing?.inFlight)
+    // A reply with no reader yet can be a live one, so it is never canceled here.
+    // The new turn also cannot use the same wire session: the proxy lets it wait
+    // for the open turn (up to 10 s), and then stores nothing for it.
+    const forkedDueToInFlight = !opts.isFork && existing?.inFlight === true
+    const isFork = opts.isFork === true || forkedDueToInFlight
+    if (forkedDueToInFlight) {
+      opts.diagnostics?.debug(
+        "delta-proxy.fork-in-flight",
+        `sending turn as fork with full history because another turn is in flight (${input.label})`,
+      )
+    }
+
     const forkTurnId = isFork ? randomUUID() : undefined
     const wireSessionId = isFork ? `${opts.sessionId}:fork:${forkTurnId}` : opts.sessionId
+    const ownerId = isFork ? undefined : randomUUID()
 
     let state: DeltaSessionState | undefined
     let acquiredLock = false
     if (!isFork) {
       state = openDeltaSession(storeKey, scopeKey)
       state.inFlight = true
+      state.inFlightOwner = ownerId
       state.replyComplete = false
       state.pendingCommit = undefined
       acquiredLock = true
@@ -333,11 +346,11 @@ export function withDeltaProxyTransport(
               continue
             }
           } else if (rawRes.status === 422 && conflict.code === "media_missing" && attempt === 0) {
-            state?.sentMedia.clear()
+            if (state && state.inFlightOwner === ownerId) state.sentMedia.clear()
             envelopeOpts = { forceFull: false, forceResendMedia: true }
             continue
           } else {
-            if (!isFork && state) resetDeltaSession(state)
+            if (!isFork && state && state.inFlightOwner === ownerId) resetDeltaSession(state)
             envelopeOpts = { forceFull: true, forceResendMedia: true }
             continue
           }
@@ -352,7 +365,7 @@ export function withDeltaProxyTransport(
         if (acquiredLock) {
           const fromProvider = isMarkedUpstreamError(bodyText, rawRes.headers)
           const blame = prefixBlame(rawRes.status, [conflict.code], fromProvider)
-          markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame })
+          markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame, ownerId })
           acquiredLock = false
         }
         const errHeaders = new Headers(rawRes.headers)
@@ -385,16 +398,23 @@ export function withDeltaProxyTransport(
         graceOpts,
         providerId: opts.providerId,
         onReplyComplete: () => {
-          if (!isFork && state) state.replyComplete = true
+          if (isFork) return
+          const current = getDeltaSession(storeKey)
+          if (current && current.inFlightOwner === ownerId) {
+            current.replyComplete = true
+          }
         },
         onComplete: (result) => {
           if (isFork) return
+          const current = getDeltaSession(storeKey)
+          if (!current || current.inFlightOwner !== ownerId) return
           if (result.deltaDone) {
             commitDeltaTurn(storeKey, fullMessages, result.deltaDone, {
               uploadedMedia,
               matchedPrefixLen,
               expectedAssistantText: result.streamedText,
               expectedToolCalls: result.streamedToolCalls,
+              ownerId,
             })
           } else {
             markDeltaDirty(storeKey, {
@@ -402,23 +422,20 @@ export function withDeltaProxyTransport(
               uploadedMedia,
               blame: result.blame,
               notProxy: !isProxyResponse,
+              ownerId,
             })
-            const current = getDeltaSession(storeKey)
-            if (current && isProxyResponse && result.graceExpired) {
-              current.noDeltaDone = true
+            const after = getDeltaSession(storeKey)
+            if (after && isProxyResponse && result.graceExpired) {
+              after.noDeltaDone = true
             }
-          }
-          const latest = getDeltaSession(storeKey)
-          if (latest) {
-            latest.replyComplete = false
-            latest.pendingCommit = undefined
           }
         },
       })
 
       handedToStream = true
-      if (!isFork && state && state.inFlight) {
-        state.pendingCommit = split.done
+      const live = getDeltaSession(storeKey)
+      if (!isFork && live && live.inFlight && live.inFlightOwner === ownerId) {
+        live.pendingCommit = split.done
       }
 
       const outHeaders = new Headers(rawRes.headers)
@@ -434,7 +451,7 @@ export function withDeltaProxyTransport(
       // No answer of the provider: a network error, a stop, or a refused proxy key.
       if (acquiredLock && !handedToStream) {
         const blame = isUserAbort(input.signal) ? undefined : "none"
-        markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame })
+        markDeltaDirty(storeKey, { matchedPrefixLen, uploadedMedia, blame, ownerId })
       }
       throw err
     }

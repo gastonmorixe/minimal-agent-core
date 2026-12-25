@@ -85,21 +85,60 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
  * Accepts absent, `identity`, or `gzip` `contentEncoding` (rejecting
  * unsupported encodings such as `br` or `zstd`). Sniffs the `0x1f 0x8b` gzip
  * magic prefix so already-inflated bodies pass straight through without double
- * decompression.
+ * decompression. When `signal` aborts during the gzip magic sniff, the source
+ * reader is canceled and released immediately.
  */
 export async function openPlaintextDeltaReader(
   body: ReadableStream<Uint8Array>,
   contentEncoding: string | null | undefined,
+  signal?: AbortSignal,
 ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
   assertDecodableEncoding(contentEncoding)
+  const abortError = (): unknown => signal?.reason ?? new DOMException("Aborted", "AbortError")
+  if (signal?.aborted) {
+    if (!body.locked) void body.cancel(signal.reason).catch(() => {})
+    throw abortError()
+  }
   const source = body.getReader()
   const encoding = (contentEncoding ?? "").trim().toLowerCase()
   if (PLAINTEXT_ENCODINGS.has(encoding)) return source
+
+  let onAbort: (() => void) | undefined
+  const abortWait = signal
+    ? new Promise<"aborted">((resolve) => {
+        if (signal.aborted) {
+          resolve("aborted")
+          return
+        }
+        onAbort = () => resolve("aborted")
+        signal.addEventListener("abort", onAbort, { once: true })
+      })
+    : undefined
+
+  let released = false
+  const cancelSource = (reason: unknown): void => {
+    if (released) return
+    released = true
+    cancelAndRelease(source, reason)
+  }
+
   let head: Uint8Array | undefined
   try {
     while (true) {
-      const { done, value } = await source.read()
+      if (signal?.aborted) {
+        cancelSource(signal.reason)
+        throw abortError()
+      }
+      const readPromise = source.read()
+      const step = abortWait ? await Promise.race([readPromise, abortWait]) : await readPromise
+      if (step === "aborted") {
+        void readPromise.catch(() => {})
+        cancelSource(signal?.reason)
+        throw abortError()
+      }
+      const { done, value } = step
       if (done) {
+        released = true
         source.releaseLock()
         return new ReadableStream<Uint8Array>({
           start(controller) {
@@ -111,14 +150,21 @@ export async function openPlaintextDeltaReader(
       head = head === undefined ? value : concatBytes(head, value)
       // A 1-byte first chunk may be the gzip magic prefix: wait for 2 bytes.
       if (head.length < 2) continue
+      if (signal?.aborted) {
+        cancelSource(signal.reason)
+        throw abortError()
+      }
+      released = true
       if (looksGzipped(head)) {
         return inflateGzip(replayStream(head, source)).getReader()
       }
       return replayStream(head, source).getReader()
     }
   } catch (err) {
-    cancelAndRelease(source, err)
+    cancelSource(err)
     throw err
+  } finally {
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort)
   }
 }
 

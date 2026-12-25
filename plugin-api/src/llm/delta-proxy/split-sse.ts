@@ -107,7 +107,9 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
   let abortedByUser = false
   let readerStopped = false
   let upstreamCancelled = false
+  let cancelReason: unknown
   let upstreamReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  const upstreamAbort = new AbortController()
 
   let resolveCancelWake!: () => void
   const cancelWake = new Promise<"cancel">((resolve) => {
@@ -152,10 +154,12 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
   const cancelUpstreamNow = (reason?: unknown): void => {
     if (upstreamCancelled) return
     upstreamCancelled = true
+    cancelReason = reason
     if (upstreamReader) {
       cancelAndRelease(upstreamReader, reason)
       upstreamReader = undefined
     }
+    upstreamAbort.abort(reason)
     resolveCancelWake()
   }
 
@@ -275,10 +279,17 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
     }
 
     try {
-      if (upstreamCancelled) return
-      const reader = await openPlaintextDeltaReader(input.rawBody, input.contentEncoding)
       if (upstreamCancelled) {
-        cancelAndRelease(reader)
+        if (!input.rawBody.locked) void input.rawBody.cancel(cancelReason).catch(() => {})
+        return
+      }
+      const reader = await openPlaintextDeltaReader(
+        input.rawBody,
+        input.contentEncoding,
+        upstreamAbort.signal,
+      )
+      if (upstreamCancelled) {
+        cancelAndRelease(reader, cancelReason)
         return
       }
       upstreamReader = reader
@@ -287,8 +298,12 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
       while (!stopLoop && !upstreamCancelled) {
         pending ??= reader.read()
         const out = await Promise.race([pending, cancelWake, ...(grace ? [grace] : [])])
-        if (out === "cancel") break
+        if (out === "cancel") {
+          void pending.catch(() => {})
+          break
+        }
         if (out === "grace") {
+          void pending.catch(() => {})
           graceExpired = true
           break
         }
@@ -316,7 +331,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         }
       }
     } catch (err) {
-      if (!replyComplete) {
+      if (!replyComplete && !upstreamCancelled) {
         errorDownstream(err)
       }
     } finally {
@@ -326,7 +341,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
       upstreamReader = undefined
       if (reader) {
         if (eof) reader.releaseLock()
-        else cancelAndRelease(reader)
+        else cancelAndRelease(reader, cancelReason)
       }
       const stopped = abortedByUser || readerStopped || isPostStopClose(input.signal)
       if (!replyComplete && !stopped) blame ??= "none"
