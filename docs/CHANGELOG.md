@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T08:55:00-0500"
+updated-at: "2026-12-25T10:29:21-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-media-hints-repair"
+    type: fix
+    status: unreleased
+    detail: "Only an image with hints changes. No tool gives hints yet. (1) A PNG or WebP that its EXIF tag turns or mirrors gets no scale and no pointSize mark, also when the tag cannot be read, because Bun.Image does not read the tag of these formats. A JPEG with orientation 2 to 8 is always encoded again, upright and with no tag. (2) The preflight copy of the history (messageToMarkedCanonical) keeps each metadata mark of an image. Before, an answered preflight issue removed pointSize and scaleProved, and an old scale then counted after a switch to a smaller model. The request copy (messageToCanonical) has no mark, as before. (3) An image with transparent pixels over the byte limit first becomes a smaller PNG, while it keeps minPixelsPerPoint. Else it becomes a JPEG on a white ground (src/media/white-ground.ts). Before, a soft shadow became black and dark text on it was lost. (4) Each text with a scale says that pixel positions and points start at the top left corner of the image. (5) The text of an image that is not sent says that the number above it does not count. When the old fitter makes the image smaller, the line has the scale only, not the size factor too. Known limit: a version of core with no marks that opens a new session ignores pointSize and scaleProved. After a switch to a smaller model there, the scale in the text can be wrong."
   - id: "2026-12-25-media-hints-fit"
     type: feat
     status: unreleased
@@ -1710,7 +1714,7 @@ id: "2026-08-10-escape-picker-interactions"
 type: fix
 status: landed
 created-at: "2026-08-10T08:31:42-0400"
-updated-at: "2026-08-10T08:31:42-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Double Escape now permits a human-paced 500ms interval while preserving the
@@ -1725,7 +1729,7 @@ type: fix
 status: landed
 commits: ["7cf4357"]
 created-at: "2026-08-09T17:01:24-0400"
-updated-at: "2026-08-09T17:03:59-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Raw-mode stdin clears `ONLCR`, so mdstream's bare `\n` left the cursor mid-row
@@ -1745,7 +1749,7 @@ id: "2026-08-09-session-dump-artifact-paths"
 type: feat
 status: landed
 created-at: "2026-08-09T20:34:40-0400"
-updated-at: "2026-08-09T20:34:40-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 `--dump-paths` reports the computed transcript, session sidecar, blob, index, and
@@ -1760,7 +1764,7 @@ type: feat
 status: landed
 commits: ["9596da8", "0bf68cc"]
 created-at: "2026-08-07T13:45:26-0400"
-updated-at: "2026-08-07T13:45:26-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Repointed production imports off the legacy `agent.ts` barrel onto SDK owners
@@ -1781,7 +1785,7 @@ id: "2026-08-05-husky-commitlint-ci"
 type: chore
 status: landed
 created-at: "2026-08-05T11:30:00-0400"
-updated-at: "2026-08-05T11:30:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Conventional Commits enforced locally via Husky `commit-msg` → Commitlint
@@ -1799,7 +1803,7 @@ id: "2026-08-05-tool-output-mega-line-caps"
 type: fix
 status: landed
 created-at: "2026-08-05T11:00:00-0400"
-updated-at: "2026-08-05T11:00:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Hardens buffer, model, blob, and TUI layers against single mega-lines
@@ -1814,7 +1818,7 @@ id: "2026-08-01-resume-credential-pin-provider-scope"
 type: fix
 status: landed
 created-at: "2026-08-01T15:25:00-0400"
-updated-at: "2026-08-01T15:35:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 `--resume` no longer applies `meta.credentialName` when the effective
@@ -1835,7 +1839,7 @@ id: "2026-08-01-lifecycle-policy-seams"
 type: feat
 status: landed
 created-at: "2026-08-01T12:00:00-0400"
-updated-at: "2026-08-01T12:00:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 detail: "docs/hooks.md"
 ---
 
@@ -1853,7 +1857,7 @@ id: "2026-07-30-openai-chat-thinking-stop-before-text"
 type: fix
 status: landed
 created-at: "2026-07-30T18:11:00-0400"
-updated-at: "2026-07-30T18:11:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 DeepSeek Chat Completions transition chunks carry both the first visible token
@@ -1875,7 +1879,7 @@ id: "2026-07-24-stream-idle-billing-isolation"
 type: fix
 status: shipped
 created-at: "2026-07-24T02:50:00-0400"
-updated-at: "2026-07-24T02:55:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 commits: ["ff4a1ab", "7c91bc7", "bf35061"]
 ---
 
@@ -1898,7 +1902,7 @@ id: "2026-07-24-explicit-h2-network-routing"
 type: fix
 status: shipped
 created-at: "2026-07-24T02:30:00-0400"
-updated-at: "2026-07-24T02:35:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 `NetworkClient.request({ protocol: "h2" })` always selects a registered
@@ -1922,7 +1926,7 @@ id: "2026-07-23-embedded-payload-scrub"
 type: fix
 status: shipped
 created-at: "2026-07-23T16:41:00-0400"
-updated-at: "2026-07-23T16:55:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Whole-body binary-guard does not catch base64 **inside** otherwise-valid UTF-8
@@ -1959,7 +1963,7 @@ id: "2026-07-15-editor-buffer-styles-turn-will-start"
 type: feat
 status: in-progress
 created-at: "2026-07-15T01:45:31-0400"
-updated-at: "2026-07-15T01:45:31-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 ---
 
 Host support for live input highlights and dual-representation user text
@@ -1985,7 +1989,7 @@ id: "2026-07-12-never-give-up-terminal-less-thinking-idle"
 type: fix
 status: shipped
 created-at: "2026-07-12T13:34:39-0400"
-updated-at: "2026-07-12T16:40:00-0400"
+updated-at: "2026-12-25T10:29:21-0500"
 incidents: ["1a142f42", "37b74c04"]
 commits: ["15c295c", "cbcf119", "dc020a2"]
 research: "private/retry-fix/PROGRESS.md"

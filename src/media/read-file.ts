@@ -35,7 +35,7 @@ import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synth
 import type { ImageBlock, ImageSource, MediaHints } from "../llm/canonical-messages.ts"
 import type { ModalitySupport } from "../llm/capabilities.ts"
 
-import { fitImageForModel } from "./fit-for-model.ts"
+import { fitImageForModel, hasNoScale } from "./fit-for-model.ts"
 import { type ScaleFacts, scaleFacts } from "./hints.ts"
 import { base64EncodedSize, checkMedia, ingestLimits, type MediaLimits } from "./limits.ts"
 import { imageDimensions, mimeToKind, sniffMime } from "./probe.ts"
@@ -177,12 +177,14 @@ async function decideImage(
     }
   }
 
+  // With no mark, a later resize of this image gives no scale.
+  const marks = hints && !hasNoScale(bytes, mimeType) ? hints : undefined
   const small = hints && (await fitImageForModel(bytes, hints, ctx.limits))
   if (small) {
     const size = { width: small.width, height: small.height }
     return {
       kind: "image",
-      block: imageBlock(small.mimeType, small.bytes, hints, small),
+      block: imageBlock(small.mimeType, small.bytes, marks, small),
       summary: imageSummary(small.mimeType, small.bytes.length, size, null, text, small),
       fitted: null,
       bytesSent: small.bytes.length,
@@ -203,7 +205,7 @@ async function decideImage(
   const noScale: ScaleFacts | undefined = hints && { proved: false }
   const unchanged = (): ReadFileDecision => ({
     kind: "image",
-    block: imageBlock(mimeType, bytes, hints),
+    block: imageBlock(mimeType, bytes, marks),
     // `fitImageForModel` refused these bytes, so the header size proves no scale.
     summary: imageSummary(mimeType, bytes.length, dimensions, null, text, noScale),
     fitted: null,
@@ -245,15 +247,16 @@ async function decideImage(
   }
 
   const fittedDims = { width: fitted.width, height: fitted.height }
-  const scale = hints && scaleFacts(fittedDims, hints, ctx.limits)
+  const scale = marks ? scaleFacts(fittedDims, marks, ctx.limits) : noScale
   return {
     kind: "image",
-    block: imageBlock(fitted.mimeType, fitted.bytes, hints, scale),
+    block: imageBlock(fitted.mimeType, fitted.bytes, marks, scale),
     summary: imageSummary(
       fitted.mimeType,
       fitted.bytes.length,
       fittedDims,
-      fitted.strategy,
+      // The strategy has a factor. With hints, the scale is the only number.
+      hints ? null : fitted.strategy,
       text,
       scale,
     ),

@@ -148,10 +148,11 @@ describe.skipIf(!canTransformImages())("transparency", () => {
     expect(same?.bytes).toBe(bytes)
     const small = await fitImageForModel(bytes, full(800, 700), limitsOf(STANDARD))
     expect(small?.mimeType).toBe("image/png")
-    // Over the byte limit of the provider, JPEG is the only way out.
-    const maxBytesPerItem = 2_000_000
-    const over = await fitImageForModel(bytes, full(800, 700), limitsOf(HIGH, { maxBytesPerItem }))
-    expect(over?.mimeType).toBe("image/jpeg")
+    // Over the byte limit of the provider: a smaller PNG. JPEG is the last way out.
+    const over = (maxBytesPerItem: number) =>
+      fitImageForModel(bytes, full(800, 700), limitsOf(HIGH, { maxBytesPerItem }))
+    expect((await over(2_000_000))?.mimeType).toBe("image/png")
+    expect((await over(1_000_000))?.mimeType).toBe("image/jpeg")
   })
 
   it("formatFor: alpha wins over the 2,000,000 bytes, not over the provider", () => {

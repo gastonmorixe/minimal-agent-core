@@ -255,6 +255,8 @@ const u24le = (b: Uint8Array, o: number): number => b[o]! | (b[o + 1]! << 8) | (
 const u32be = (b: Uint8Array, o: number): number =>
   (b[o]! * 0x1000000 + (b[o + 1]! << 16) + (b[o + 2]! << 8) + b[o + 3]!) >>> 0
 
+const u32le = (b: Uint8Array, o: number): number => (u24le(b, o) + b[o + 3]! * 0x1000000) >>> 0
+
 function pngDimensions(b: Uint8Array): Dimensions | null {
   // IHDR width/height are the first chunk: width at byte 16, height at 20 (BE).
   if (b.length < 24) return null
@@ -330,4 +332,70 @@ export function imageDimensions(b: Uint8Array, mime = sniffMime(b)): Dimensions 
     default:
       return null
   }
+}
+
+// ---------------------------------------------------------------------------
+// EXIF orientation
+// ---------------------------------------------------------------------------
+
+/** The EXIF blocks of a PNG (`eXIf`), a WebP (`EXIF`) or a JPEG (APP1). */
+function exifBlocks(b: Uint8Array, mime: string): Uint8Array[] {
+  const out: Uint8Array[] = []
+  if (mime === "image/png") {
+    for (let at = 8; at + 8 <= b.length; at += u32be(b, at) + 12) {
+      if (ascii(b, at + 4, "eXIf")) out.push(b.subarray(at + 8, at + 8 + u32be(b, at)))
+    }
+  } else if (mime === "image/webp") {
+    for (let at = 12; at + 8 <= b.length; ) {
+      const size = u32le(b, at + 4)
+      if (ascii(b, at, "EXIF")) out.push(b.subarray(at + 8, at + 8 + size))
+      at += 8 + size + (size % 2)
+    }
+  } else if (mime === "image/jpeg") {
+    let at = 2
+    while (at + 4 <= b.length) {
+      const marker = b[at + 1]!
+      if (b[at] !== 0xff || marker === 0xff) {
+        at++
+        continue
+      }
+      if (marker === 0xda) break // The pixels start: no tag comes after this.
+      const end = at + 2 + u16be(b, at + 2)
+      if (marker === 0xe1 && ascii(b, at + 4, "Exif")) out.push(b.subarray(at + 4, end))
+      at = Math.max(end, at + 2)
+    }
+  }
+  return out
+}
+
+/** The orientation in an EXIF block. 1: no such tag. 0: the block cannot be read. */
+function exifOrientation(block: Uint8Array): number {
+  const tiff = ascii(block, 0, "Exif\0\0") ? block.subarray(6) : block
+  const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength)
+  try {
+    const little = view.getUint16(0) === 0x4949
+    if ((!little && view.getUint16(0) !== 0x4d4d) || view.getUint16(2, little) !== 42) return 0
+    const directory = view.getUint32(4, little)
+    const count = view.getUint16(directory, little)
+    for (let i = 0; i < count; i++) {
+      const entry = directory + 2 + i * 12
+      if (view.getUint16(entry, little) !== 0x0112) continue
+      // Type 3 is a 16-bit number.
+      return view.getUint16(entry + 2, little) === 3 ? view.getUint16(entry + 8, little) : 0
+    }
+    return 1
+  } catch {
+    return 0 // An offset is outside the block.
+  }
+}
+
+/**
+ * True when an EXIF tag says that the image is shown turned or mirrored, or
+ * when a tag cannot be read. Never throws.
+ *
+ * @param b - The image.
+ * @param mime - Its type.
+ */
+export function isTurnedByExif(b: Uint8Array, mime = sniffMime(b)): boolean {
+  return exifBlocks(b, mime).some((block) => exifOrientation(block) !== 1)
 }

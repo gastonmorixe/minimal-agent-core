@@ -112,6 +112,12 @@ function limitsFor(limits: MediaLimits): SeenLimits[] {
   return [limits.seen ?? GENERAL_SIZE, ...(side === null ? [] : [{ maxSide: side }])]
 }
 
+/** The long side in pixels below which small text in the image can be lost. */
+export function readableEdge({ pointSize, minPixelsPerPoint }: MediaHints): number {
+  const density = minPixelsPerPoint ?? DEFAULT_MIN_PIXELS_PER_POINT
+  return Math.ceil(density * Math.max(pointSize.width, pointSize.height))
+}
+
 /**
  * The size to send. With `detail: "full"` and a known limit, it is the largest
  * size that the model sees. Else the long edge is 1,568 px, or more when small
@@ -128,9 +134,7 @@ export function sizeForModel(
 ): Dimensions {
   const largest = largestFit(source, ...limitsFor(limits))
   if (limits.seen && hints.detail === "full") return largest
-  const { pointSize, minPixelsPerPoint = DEFAULT_MIN_PIXELS_PER_POINT } = hints
-  const readable = Math.ceil(minPixelsPerPoint * Math.max(pointSize.width, pointSize.height))
-  const edge = Math.max(VISION_LONG_EDGE_PX, readable)
+  const edge = Math.max(VISION_LONG_EDGE_PX, readableEdge(hints))
   return Math.max(largest.width, largest.height) <= edge
     ? largest
     : largestFit(source, { maxSide: edge })

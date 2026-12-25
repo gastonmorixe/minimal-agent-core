@@ -286,7 +286,7 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const r = await read(png(1920, 1080), limitsOf(STANDARD), points(960, 540))
       expect(r.size).toEqual({ width: 1456, height: 819 })
       expect(r.summary).toEndWith(
-        " attached below. To get points, multiply each pixel position by 0.65934.]",
+        " attached below. To get points, multiply each pixel position by 0.65934. Pixel positions and points start at the top left corner of this image.]",
       )
     })
 
@@ -294,7 +294,7 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const r = await read(png(3600, 2338), limitsOf(), points(1800, 1169))
       expect(r.size).toEqual({ width: 1372, height: 891 })
       expect(r.summary).toEndWith(
-        ". To get points, multiply each pixel position by 1.312 (can be wrong for this model: check the first click).]",
+        ". To get points, multiply each pixel position by 1.312 (can be wrong for this model: check the first click). Pixel positions and points start at the top left corner of this image.]",
       )
     })
 
@@ -304,7 +304,9 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const width = r.size?.width ?? 0
       expect(width).toBeLessThan(1456)
       expect(r.sent.length).toBeLessThan(150_000)
-      const scale = Number(/multiply each pixel position by (\d+\.\d+)\.\]$/.exec(r.summary)?.[1])
+      const scale = Number(
+        /multiply each pixel position by (\d+\.\d+)\. Pixel/.exec(r.summary)?.[1],
+      )
       expect(Math.abs(width * scale - 960)).toBeLessThan(1)
       expect(Math.abs((r.size?.height ?? 0) * scale - 540)).toBeLessThan(1)
     })
@@ -315,7 +317,7 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const small = broken(800, 600)
       const a = await read(small, limitsOf(STANDARD), points(400, 300))
       expect(Buffer.from(a.sent).equals(Buffer.from(small))).toBe(true)
-      expect(a.summary).toContain("multiply each pixel position by 0.5.]")
+      expect(a.summary).toContain("multiply each pixel position by 0.5. Pixel")
       for (const seen of [STANDARD, undefined]) {
         const b = await read(broken(3024, 1964), limitsOf(seen), points(1512, 982))
         expect(b.size).toEqual({ width: 3024, height: 1964 })
@@ -328,6 +330,29 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const many = limitsOf(HIGH, { manyImages: { threshold: 20, maxDimension: 3000 } })
       const c = await read(broken(3024, 1964), many, points(1512, 982))
       expect(c.summary).toEndWith(". No scale: do not calculate click positions from this image.]")
+    })
+
+    it("the old fitter sends the image: one number, the scale", async () => {
+      const small = await encodeAtSize(png(1920, 1080), { width: 960, height: 540 }, "jpeg")
+      if (!small) throw new Error("no encoder")
+      const strategy = "1920x1080 to 960x540 jpeg q85, factor 0.5"
+      const fit = async () => ({
+        bytes: small,
+        mimeType: "image/jpeg",
+        width: 960,
+        height: 540,
+        strategy,
+      })
+      const limits = limitsOf(STANDARD, { maxBytesPerItem: 100 })
+      const ctx = { modalities: MODALITIES, limits, fit }
+      const source = png(1920, 1080)
+      const hinted = await decideReadFile(source, ctx, text, points(960, 540))
+      expect(hinted).toMatchObject({ kind: "image", fitted: strategy })
+      const line = hinted.kind === "image" ? hinted.summary : ""
+      expect(line).toContain("attached below. To get points, multiply each pixel position by 1.")
+      expect(line).not.toContain("factor")
+      const plain = await decideReadFile(source, ctx, text)
+      expect(plain.kind === "image" && plain.summary).toContain(strategy)
     })
 
     it("no hints: the source bytes and no word about a scale", async () => {

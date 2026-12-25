@@ -12,8 +12,11 @@ import { deflateSync } from "node:zlib"
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test"
 
+import { stringifyWireBlock } from "@minimal-agent/core/plugin-api/llm/canonical-messages"
+
 import type { AuthResult } from "../auth/auth.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
+import type { CanonicalRequest } from "../llm/canonical-request.ts"
 import { defaultCapabilities } from "../llm/capabilities.ts"
 import { messageToCanonical } from "../llm/codec/message-codec.ts"
 import type { ContentBlock, ImageBlock, Message, ToolResultBlock } from "../llm/messages.ts"
@@ -208,8 +211,8 @@ async function session(
       },
     }),
   })
-  const run = async (): Promise<void> => {
-    const gen = core.run("go")
+  const run = async (opts?: Parameters<typeof core.run>[1]): Promise<void> => {
+    const gen = core.run("go", opts)
     while (!(await gen.next()).done) {
       // Drain the stream.
     }
@@ -240,7 +243,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(sizeOf(imagesOf(t.seen[1])[0]).width).toBe(2000)
     expectTrueScale(t.seen[1])
     expect(textOf(t.seen[1])).toContain(
-      "Image resized for this model to 2000x1299 px. To get points, multiply each pixel position by 0.756. Use this number for the image before this text, not the one above.",
+      "Image resized for this model to 2000x1299 px. To get points, multiply each pixel position by 0.756. Pixel positions and points start at the top left corner of this image. Use this number for the image before this text, not the one above.",
     )
     expect(textOf(t.seen[1])).not.toContain("factor")
     expect(partsOf(t.core.messages)).toEqual(result.content as ContentBlock[])
@@ -270,7 +273,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(sizeOf(imagesOf(t.seen[1])[0]).width).toBe(1000)
     expectTrueScale(t.seen[1])
     expect(textOf(t.seen[1])).toContain(
-      " (can be wrong for this model: check the first click). Use this number",
+      " (can be wrong for this model: check the first click). Pixel positions and points start at the top left corner of this image. Use this number",
     )
   })
 
@@ -290,6 +293,56 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     t.core.switchTarget({ ...A, auth: AUTH })
     await t.run()
     expect(partsOf(t.seen[2])).toEqual(result.content as ContentBlock[])
+  })
+
+  it("an answered preflight issue keeps the marks in the history", async () => {
+    register("high", "a", { seen: HIGH })
+    register("standard", "b", { seen: STANDARD })
+    const result = await shoot(A)
+    const plain = await session(historyOf(result), B)
+    await plain.run()
+
+    // The same provider with one issue. The answer changes nothing in the request.
+    let issues = 1
+    const asked: CanonicalRequest[] = []
+    registerProvider({
+      id: "b",
+      displayName: "b",
+      surfaces: ["test"],
+      validate: () => ({ ok: true, errors: [] }),
+      run: () => {
+        throw new Error("not used in this test")
+      },
+      mediaLimits: () => ({ ...defaultMediaLimits(), seen: STANDARD }),
+      preflight: (request) => {
+        asked.push(request)
+        if (issues-- <= 0) return []
+        const options = [{ id: "go", label: "Go" }]
+        return [{ code: "c", title: "t", detail: "d", options }]
+      },
+      applyResolution: (request) => ({ kind: "modify-request", request }),
+    })
+    const t = await session(historyOf(result), B)
+    await t.run({ askUser: async () => "go" })
+    expect(issues).toBe(0)
+    // Also a provider that sends the request of the hook sends no mark. The test
+    // `plugin-api/src/llm/tool-image-wire.test.ts` does this with real bodies.
+    const body = (request: CanonicalRequest) =>
+      request.messages.map((m) => m.content.map(stringifyWireBlock))
+    const [first] = asked
+    if (!first) throw new Error("no preflight")
+    expect(JSON.stringify(first.messages)).toContain("scaleProved")
+    expect(JSON.stringify(body(first))).not.toMatch(/pointSize|scaleProved/)
+    const sent = (messages: readonly Message[]) =>
+      JSON.stringify(body({ modelId: "standard", messages: messages.map(messageToCanonical) }))
+    expect(sent(t.seen[0] ?? [])).toBe(sent(plain.seen[0] ?? []))
+    expect(sent(t.seen[0] ?? [])).not.toMatch(/pointSize|scaleProved/)
+    expectTrueScale(t.seen[0])
+    expect(partsOf(t.seen[0])).toEqual(partsOf(plain.seen[0]))
+    expect(partsOf(t.core.messages)).toEqual(result.content as ContentBlock[])
+    t.core.switchTarget({ ...A, auth: AUTH })
+    await t.run()
+    expect(partsOf(t.seen[1])).toEqual(result.content as ContentBlock[])
   })
 
   it("a switch to a model with no seen fact: the text says that the scale can be wrong", async () => {
@@ -313,7 +366,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(dataOf(imagesOf(s.seen[0])[0])).toBe(dataOf(imagesOf(historyOf(small))[0]))
     expectTrueScale(s.seen[0], points)
     expect(textOf(s.seen[0])).toContain(
-      `Image not resized for this model. To get points, multiply each pixel position by 0.5 ${doubt}.`,
+      `Image not resized for this model. To get points, multiply each pixel position by 0.5 ${doubt}. Pixel positions and points start at the top left corner of this image.`,
     )
     expect(textOf(s.seen[0]).split(doubt).length).toBe(2)
     expect(s.warnings).toEqual([])
@@ -355,6 +408,31 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
       "No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.",
     )
     expect(t.warnings).toEqual([])
+  })
+
+  it("a picture that is not sent: the number above it does not count", async () => {
+    register("high", "a", { seen: HIGH })
+    const result = await shoot(A, png({ width: 800, height: 600 }), { width: 400, height: 300 })
+    const parts = result.content as ContentBlock[]
+    const plain = parts.map((b): ContentBlock => {
+      if (b.type !== "image") return b
+      const { pointSize: _size, scaleProved: _proved, ...rest } = b
+      return rest
+    })
+    const omitted = "image not sent: it is over an image limit of this model"
+    for (const [content, text] of [
+      [parts, `${omitted}. Do not use the number above.`],
+      [plain, omitted],
+    ] as const) {
+      const t = await session(historyOf({ ...result, content: [...content] }), A, (m) =>
+        imagesOf(m).length > 0
+          ? new Error("Provider API 400: image exceeds the maximum of 10 bytes")
+          : undefined,
+      )
+      await t.run()
+      const last = partsOf(t.seen.at(-1) ?? [])
+      expect(last.at(-1)).toEqual({ type: "text", text })
+    }
   })
 
   it("a picture with no mark: as before", async () => {

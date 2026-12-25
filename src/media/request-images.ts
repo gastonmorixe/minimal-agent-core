@@ -166,7 +166,7 @@ function scaleText({ scale, proved }: ScaleFacts, resized?: Dimensions): string 
     return "No scale for this model: do not calculate click positions from the image before this text. Do not use the number above."
   }
   const doubt = proved ? "" : " (can be wrong for this model: check the first click)"
-  const rule = `To get points, multiply each pixel position by ${scale}${doubt}.`
+  const rule = `To get points, multiply each pixel position by ${scale}${doubt}. Pixel positions and points start at the top left corner of this image.`
   return resized
     ? `Image resized for this model to ${px(resized)} px. ${rule} Use this number for the image before this text, not the one above.`
     : `Image not resized for this model. ${rule}`
@@ -184,6 +184,12 @@ function rescaledBlocks(image: ImageBlock, fit: ModelImage): ContentBlock[] {
 const OMITTED: ContentBlock = {
   type: "text",
   text: "image not sent: it is over an image limit of this model",
+}
+
+/** The same for an image with a mark: its text can give a scale. */
+const OMITTED_WITH_MARK: ContentBlock = {
+  type: "text",
+  text: "image not sent: it is over an image limit of this model. Do not use the number above.",
 }
 
 /** Replace the changed images. An unchanged list, message or history stays the same object. */
@@ -239,7 +245,7 @@ export async function fitRequestImages(
   const changes: ImageChange[] = []
   const parts: string[] = []
   const omit = (image: ImageBlock): void => {
-    replaced.set(image, [OMITTED])
+    replaced.set(image, [hintsOf(image) ? OMITTED_WITH_MARK : OMITTED])
     changes.push({ image, size: null })
     parts.push("-")
   }

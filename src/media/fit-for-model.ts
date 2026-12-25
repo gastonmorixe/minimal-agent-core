@@ -6,10 +6,11 @@
 
 import type { MediaHints } from "../llm/canonical-messages.ts"
 
-import { largestFit, type ScaleFacts, scaleFacts, sizeForModel } from "./hints.ts"
+import { largestFit, readableEdge, type ScaleFacts, scaleFacts, sizeForModel } from "./hints.ts"
 import { base64EncodedSize, checkMedia, type MediaLimits } from "./limits.ts"
-import { type Dimensions, imageDimensions, sniffMime } from "./probe.ts"
+import { type Dimensions, imageDimensions, isTurnedByExif, sniffMime } from "./probe.ts"
 import { encodeAtSize, type ImageFormat, shownSize } from "./transform.ts"
+import { onWhite } from "./white-ground.ts"
 
 /** The image to send. All values are read from {@link bytes}. */
 export interface ModelImage extends ScaleFacts {
@@ -24,6 +25,12 @@ const MAX_PNG_BYTES = 2_000_000
 
 /** An image with this number of pixels or less stays PNG: JPEG can hide thin color lines. */
 const ALWAYS_PNG_PIXELS = 1_100_000
+
+/**
+ * The number of smaller PNG images to try for an image with transparency. The
+ * second one is for an image whose bytes do not go down as fast as its pixels.
+ */
+const SMALLER_PNGS = 2
 
 /**
  * The steps when the image is not sent as PNG. The first one inside the byte
@@ -47,7 +54,8 @@ const STEPS = [
  * @param limits - The limits of the model.
  * @param alpha - The source can have transparency. The JPEG encoder drops alpha
  *   and does not blend, so a soft shadow becomes solid black. Such an image
- *   stays PNG while the provider accepts its bytes.
+ *   stays PNG while the provider accepts its bytes. Over that limit, see
+ *   {@link smallerPng}.
  */
 export function formatFor(
   pngBytes: number,
@@ -81,16 +89,54 @@ function canHaveAlpha(bytes: Uint8Array, mimeType: string): boolean {
 }
 
 /**
+ * A PNG with fewer pixels that is inside the byte limit, for an image with
+ * transparency. It keeps the pixels for each point that small text needs. The
+ * result is `null` when no such PNG is inside the limit.
+ */
+async function smallerPng(
+  bytes: Uint8Array,
+  source: Dimensions,
+  first: { width: number; height: number; sizeBytes: number },
+  lowestEdge: number,
+  { maxBytesPerItem }: MediaLimits,
+): Promise<Uint8Array | null> {
+  let edge = Math.max(first.width, first.height)
+  let encoded = base64EncodedSize(first.sizeBytes)
+  for (let i = 0; i < SMALLER_PNGS; i++) {
+    // The bytes go down about as the pixels do. 0.95: a small reserve.
+    edge = Math.floor(edge * 0.95 * Math.sqrt(maxBytesPerItem / encoded))
+    if (edge < Math.max(1, lowestEdge)) return null
+    const png = await encodeAtSize(bytes, largestFit(source, { maxSide: edge }), "png")
+    if (!png) return null
+    encoded = base64EncodedSize(png.length)
+    if (encoded <= maxBytesPerItem) return png
+  }
+  return null
+}
+
+/**
+ * True for a PNG or a WebP that its EXIF tag turns or mirrors. Core cannot make
+ * it upright, because `Bun.Image` does not read the tag of these formats. So no
+ * scale is true for it, now and after each later resize.
+ */
+export function hasNoScale(bytes: Uint8Array, mimeType = sniffMime(bytes)): boolean {
+  return mimeType !== "image/jpeg" && isTurnedByExif(bytes, mimeType)
+}
+
+/**
  * Fit an image with hints to the limits of the model.
  *
  * 1. An image that has the correct size and format already keeps its bytes.
  * 2. Else core encodes the source at the size of `sizeForModel`, in the format
  *    of {@link formatFor}. Over the byte limit, core goes down {@link STEPS}.
- *    A JPEG source becomes JPEG: it has losses already.
+ *    A JPEG source becomes JPEG: it has losses already. An image with
+ *    transparent pixels first becomes a smaller PNG, while small text stays
+ *    readable. Else its JPEG has a white ground.
  * 3. When core cannot encode it, the source goes out if the limits permit it.
  *    Then there is a scale only if the model sees the source at its own size.
- * 4. A JPEG that its EXIF tag turns by 90 degrees is always encoded again: the
+ * 4. A JPEG that its EXIF tag turns or mirrors is always encoded again: the
  *    output is upright and has no tag. If core cannot do it, there is no scale.
+ *    A PNG or a WebP with such a tag gets no scale ({@link hasNoScale}).
  *
  * @param bytes - The source image.
  * @param hints - The hints of the tool.
@@ -102,6 +148,8 @@ export async function fitImageForModel(
   hints: MediaHints,
   limits: MediaLimits,
 ): Promise<ModelImage | null> {
+  const sourceType = sniffMime(bytes)
+  const noScale = hasNoScale(bytes, sourceType)
   const checked = (out: Uint8Array): ModelImage | null => {
     const mimeType = sniffMime(out)
     const dimensions = imageDimensions(out, mimeType)
@@ -109,15 +157,18 @@ export async function fitImageForModel(
     const item = { kind: "image" as const, mimeType, sizeBytes: out.length, dimensions }
     const image = { image: true, audio: false, pdf: false, video: false }
     if (!checkMedia(item, limits, image).ok) return null
-    return { bytes: out, mimeType, ...dimensions, ...scaleFacts(dimensions, hints, limits) }
+    const facts = noScale ? { proved: false } : scaleFacts(dimensions, hints, limits)
+    return { bytes: out, mimeType, ...dimensions, ...facts }
   }
 
-  const sourceType = sniffMime(bytes)
   const header = imageDimensions(bytes, sourceType)
   if (!header) return null
   const isJpeg = sourceType === "image/jpeg"
   const source = isJpeg ? await shownSize(bytes) : header
-  const turned = source?.width !== header.width || source.height !== header.height
+  const turned =
+    source?.width !== header.width ||
+    source.height !== header.height ||
+    (isJpeg && isTurnedByExif(bytes, sourceType))
   const asIs = checked(bytes)
   // The provider can turn the image or not: its header proves no scale.
   const unchanged = asIs && turned ? { ...asIs, scale: undefined, proved: false } : asIs
@@ -127,20 +178,35 @@ export async function fitImageForModel(
   const isPng = sourceType === "image/png"
 
   if (sameSize && unchanged && !isPng) return unchanged
+  const format = limits.acceptedMimeTypes.has("image/jpeg") ? "jpeg" : "png"
+  let picture = bytes
   if (!isJpeg) {
     const png = sameSize && isPng ? bytes : await encodeAtSize(bytes, size, "png")
     if (!png) return unchanged
     const alpha = canHaveAlpha(bytes, sourceType)
     const image = formatFor(png.length, size, limits, alpha) === "png" ? checked(png) : null
     if (image) return image
+    if (alpha && format === "jpeg") {
+      // A new encode gives the PNG form that `onWhite` reads.
+      const own = png === bytes ? await encodeAtSize(bytes, size, "png") : png
+      const ground = own && onWhite(own)
+      if (ground) {
+        if (limits.acceptedMimeTypes.has("image/png")) {
+          const first = { ...size, sizeBytes: png.length }
+          const small = await smallerPng(bytes, source, first, readableEdge(hints), limits)
+          const fitted = small && checked(small)
+          if (fitted) return fitted
+        }
+        picture = ground
+      }
+    }
   }
 
-  const format = limits.acceptedMimeTypes.has("image/jpeg") ? "jpeg" : "png"
   const edge = Math.max(size.width, size.height)
   for (const { part, quality } of STEPS) {
     const target =
       part === 1 ? size : largestFit(source, { maxSide: Math.max(1, Math.round(edge * part)) })
-    const out = await encodeAtSize(bytes, target, format, quality)
+    const out = await encodeAtSize(picture, target, format, quality)
     if (!out) return unchanged
     const image = checked(out)
     if (image) return image
