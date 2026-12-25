@@ -18,7 +18,7 @@ import type { MediaHints } from "../llm/canonical-messages.ts"
 import type { ContentBlock, ImageBlock, Message } from "../llm/messages.ts"
 
 import { fitImageForModel, type ModelImage } from "./fit-for-model.ts"
-import { cleanMediaHints, fits } from "./hints.ts"
+import { cleanMediaHints, fits, GENERAL_SIZE, type ScaleFacts, scaleFacts } from "./hints.ts"
 import type { MediaLimits } from "./limits.ts"
 import { type Dimensions, imageDimensions } from "./probe.ts"
 import { type FitResult, fitImageToBudget, VISION_LONG_EDGE_PX } from "./transform.ts"
@@ -43,7 +43,9 @@ export interface RequestImageLimits {
   /**
    * The limits of the model. They apply only to an image with a valid
    * `pointSize` mark: it must also be inside `seen`, and it gets a new scale
-   * when it changes. Absent: the mark has no effect.
+   * when it changes. With no `seen`, an image whose text gives a proved scale
+   * must be inside the general size, and a text says that the scale can be
+   * wrong. Absent: the mark has no effect.
    */
   model?: MediaLimits
   /** True for an image to replace with text. */
@@ -158,17 +160,24 @@ function resizedBlocks(image: ImageBlock, fit: FitResult): ContentBlock[] {
   ]
 }
 
+/** The text after an image with a mark. `resized` is its new size, if it has one. */
+function scaleText({ scale, proved }: ScaleFacts, resized?: Dimensions): string {
+  if (scale === undefined) {
+    return "[No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.]"
+  }
+  const doubt = proved ? "" : " (can be wrong for this model: check the first click)"
+  const rule = `To get points, multiply each pixel position by ${scale}${doubt}.`
+  return resized
+    ? `[image resized for this model to ${px(resized)} px. ${rule} Use this number for the image before this text, not the one above.]`
+    : `[image not resized for this model. ${rule}]`
+}
+
 /** The blocks for an image with a mark: the image, then the scale that counts now. */
 function rescaledBlocks(image: ImageBlock, fit: ModelImage): ContentBlock[] {
   const data = Buffer.from(fit.bytes).toString("base64")
-  const proof = fit.proved ? "" : " (not proved for this model)"
-  const text =
-    fit.scale === undefined
-      ? "[no proved scale for this model. Do not use the scale above for the image before this text.]"
-      : `[image resized for this model to ${px(fit)} px: scale=${fit.scale} points for each pixel${proof}. Use this scale for the image before this text, not the one above.]`
   return [
     { ...image, source: { type: "base64", media_type: fit.mimeType, data } },
-    { type: "text", text },
+    { type: "text", text: scaleText(fit, fit) },
   ]
 }
 
@@ -242,13 +251,21 @@ export async function fitRequestImages(
     const data = dataOf(image)
     const { model } = limits
     const hints = model && hintsOf(image)
-    const seen = hints && model.seen
+    // The text of the image gives a proved scale, and this model proves none.
+    const doubtful = hints && !model.seen && image.scaleProved === true
+    const seen = hints && (model.seen ?? (doubtful ? GENERAL_SIZE : undefined))
     const sides = Number.isFinite(maxSide) || limits.omitUnreadable || seen ? sidesOf(image) : null
     const longEdge = sides ? Math.max(sides.width, sides.height) : 0
     const isSeen = !seen || !sides || fits(sides, seen)
     if (isSeen && longEdge <= maxSide && (data?.length ?? 0) <= maxBytes) {
       if (limits.omitUnreadable && !sides) omit(image)
-      else parts.push("=")
+      else {
+        if (doubtful) {
+          const text = scaleText(scaleFacts(sides, hints, model))
+          replaced.set(image, [image, { type: "text", text }])
+        }
+        parts.push("=")
+      }
       continue
     }
     if (hints && data !== undefined) {

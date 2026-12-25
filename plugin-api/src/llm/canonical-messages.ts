@@ -220,6 +220,12 @@ export interface ImageBlock {
    * sent to a provider.
    */
   pointSize?: MediaHints["pointSize"]
+  /**
+   * Metadata only: the text line of the image gives a scale that is proved for
+   * the model of that time. For a model with no `MediaLimits.seen`, core then
+   * adds a text that the scale can be wrong. Never sent to a provider.
+   */
+  scaleProved?: boolean
 }
 
 export interface AudioBlock {
@@ -363,7 +369,12 @@ export function toolResult(
 // ---------------------------------------------------------------------------
 
 /** Block keys that are metadata only. No encoder sends them to a provider. */
-const METADATA_BLOCK_KEYS: ReadonlySet<string> = new Set(["sideband", "outcome", "pointSize"])
+const METADATA_BLOCK_KEYS: ReadonlySet<string> = new Set([
+  "sideband",
+  "outcome",
+  "pointSize",
+  "scaleProved",
+])
 
 /**
  * Keys of a canonical `tool_result` block that an encoder may send. The
@@ -386,8 +397,8 @@ const TOOL_RESULT_WIRE_KEYS: ReadonlySet<string> = new Set([
  *   `content`, `isError`, `cache`). Each item of `content` gets the same copy.
  *   The allow-list holds the wire fields of today. Add a field here only when
  *   an encoder sends it.
- * - Other block types: each own key except `sideband`, `outcome` and
- *   `pointSize`.
+ * - Other block types: each own key except `sideband`, `outcome`,
+ *   `pointSize` and `scaleProved`.
  *
  * The copy keeps the key order of the block. So for a block with no
  * metadata key, `JSON.stringify(wireBlock(b)) === JSON.stringify(b)`.

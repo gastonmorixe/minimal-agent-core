@@ -90,6 +90,24 @@ export interface FitResult {
   source?: { width: number; height: number }
 }
 
+/**
+ * The size of an image as a decoder shows it. For a JPEG with an EXIF
+ * orientation of 5 to 8, the sides are not in the order of the header.
+ *
+ * @param bytes - The image.
+ * @returns The size, or `null` when this runtime cannot read the image.
+ */
+export async function shownSize(bytes: Uint8Array): Promise<Dimensions | null> {
+  const Image = bunImage()
+  if (!Image) return null
+  try {
+    const { width, height } = await new Image(bytes).metadata()
+    return { width, height }
+  } catch {
+    return null
+  }
+}
+
 /** The formats that {@link encodeAtSize} can write. */
 export type ImageFormat = "png" | "jpeg"
 

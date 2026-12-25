@@ -732,7 +732,7 @@ export type TUIResult =
        * Subprocess form: a subprocess handler with `output: "json"` (see
        * {@link ManifestHandlerEntry}) prints the result as JSON, and JSON has
        * no `Uint8Array`. So it sends each attachment in the wire form
-       * {@link ToolAttachmentWire} (`{base64, mimeType?, label?}`). Core
+       * {@link ToolAttachmentWire} (`{base64, mimeType?, label?, hints?}`). Core
        * decodes it to a {@link ToolAttachment} before the tool round. An
        * in-process handler can also send the wire form. A bad wire entry is
        * dropped with a `tool-attachment.invalid` warning and keeps its

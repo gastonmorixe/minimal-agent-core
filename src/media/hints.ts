@@ -23,14 +23,30 @@ const DEFAULT_MIN_PIXELS_PER_POINT = 1.037
 
 /**
  * The size for a model with no `seen` fact. It is small enough for most
- * providers, but it proves nothing: the scale is then "not proved".
+ * providers and for the smaller tier of Claude, but it proves nothing: the
+ * scale is then "not proved".
  */
-const GENERAL_SIZE: SeenLimits = { maxSide: VISION_LONG_EDGE_PX, maxPixels: 1_600_000 }
+export const GENERAL_SIZE: SeenLimits = {
+  maxSide: VISION_LONG_EDGE_PX,
+  maxPixels: 1_600_000,
+  patches: { size: 28, max: 1568 },
+}
 
 const isPositive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0
 
-/** The valid part of the hints that a plugin gave. Undefined with no valid `pointSize`. */
+/**
+ * The valid part of the hints that a plugin gave. Undefined with no valid
+ * `pointSize`. Never throws, also not for a getter of the plugin that throws.
+ */
 export function cleanMediaHints(value: unknown): MediaHints | undefined {
+  try {
+    return validHints(value)
+  } catch {
+    return undefined
+  }
+}
+
+function validHints(value: unknown): MediaHints | undefined {
   if (value === null || typeof value !== "object") return undefined
   const { pointSize, minPixelsPerPoint, detail } = value as Record<string, unknown>
   const { width, height } = (pointSize ?? {}) as Record<string, unknown>
@@ -131,7 +147,7 @@ export interface ScaleFacts {
 /**
  * The scale of an image that goes to the model.
  *
- * There is no scale when the size is unknown, when the provider will probably
+ * There is no scale when the size is unknown or 0, when the provider will probably
  * resize the image, or when the area does not have the shape of the image.
  *
  * @param image - The size, read from the bytes that are sent.
@@ -148,6 +164,7 @@ export function scaleFacts(
   // The long side: its rounding error is the smallest.
   const wide = image.width >= image.height
   const scale = wide ? pointSize.width / image.width : pointSize.height / image.height
+  if (Math.min(image.width, image.height) <= 0 || !isPositive(scale)) return { proved: false }
   const error = wide
     ? image.height * scale - pointSize.height
     : image.width * scale - pointSize.width

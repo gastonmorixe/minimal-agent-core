@@ -85,14 +85,27 @@ export type ReadFileDecision =
       message: string
     }
 
-/** Build the canonical inline-base64 image block for `bytes`. With hints, it keeps the `pointSize`. */
-function imageBlock(mimeType: string, bytes: Uint8Array, hints?: MediaHints): ImageBlock {
+/**
+ * Build the canonical inline-base64 image block for `bytes`. With hints, it
+ * keeps the `pointSize`, and the fact that its text gives a proved scale.
+ */
+function imageBlock(
+  mimeType: string,
+  bytes: Uint8Array,
+  hints?: MediaHints,
+  scale?: ScaleFacts,
+): ImageBlock {
   const source: ImageSource = {
     kind: "base64",
     mediaType: mimeType,
     data: Buffer.from(bytes).toString("base64"),
   }
-  return { type: "image", source, ...(hints ? { pointSize: hints.pointSize } : {}) }
+  return {
+    type: "image",
+    source,
+    ...(hints ? { pointSize: hints.pointSize } : {}),
+    ...(scale?.proved ? { scaleProved: true } : {}),
+  }
 }
 
 /**
@@ -169,7 +182,7 @@ async function decideImage(
     const size = { width: small.width, height: small.height }
     return {
       kind: "image",
-      block: imageBlock(small.mimeType, small.bytes, hints),
+      block: imageBlock(small.mimeType, small.bytes, hints, small),
       summary: imageSummary(small.mimeType, small.bytes.length, size, null, text, small),
       fitted: null,
       bytesSent: small.bytes.length,
@@ -177,9 +190,6 @@ async function decideImage(
       dimensions: size,
     }
   }
-  const scaleAt = (size: { width: number; height: number } | null): ScaleFacts | undefined =>
-    hints && scaleFacts(size, hints, ctx.limits)
-
   const dimensions = imageDimensions(bytes, mimeType)
   const limits = ingestLimits(ctx.limits)
   const verdict = checkMedia(
@@ -190,10 +200,12 @@ async function decideImage(
     text,
   )
 
+  const noScale: ScaleFacts | undefined = hints && { proved: false }
   const unchanged = (): ReadFileDecision => ({
     kind: "image",
     block: imageBlock(mimeType, bytes, hints),
-    summary: imageSummary(mimeType, bytes.length, dimensions, null, text, scaleAt(dimensions)),
+    // `fitImageForModel` refused these bytes, so the header size proves no scale.
+    summary: imageSummary(mimeType, bytes.length, dimensions, null, text, noScale),
     fitted: null,
     bytesSent: bytes.length,
     mimeType,
@@ -210,7 +222,11 @@ async function decideImage(
   }
 
   const fit = ctx.fit ?? fitImageToBudget
-  const fitted = await fit(bytes, fitOptionsFor(limits, verdict.code))
+  const result = await fit(bytes, fitOptionsFor(limits, verdict.code))
+  // This fitter can give a JPEG to a model that accepts only PNG. An image with
+  // hints is then refused. With no hints, the old behavior stays.
+  const accepted = !hints || !result || limits.acceptedMimeTypes.has(result.mimeType)
+  const fitted = accepted ? result : null
   if (!fitted && verdict.code === "dimensions") {
     // No resize is possible (no image backend, or too many pixels to decode).
     // An image inside the limit of a request with few images still goes in.
@@ -229,16 +245,17 @@ async function decideImage(
   }
 
   const fittedDims = { width: fitted.width, height: fitted.height }
+  const scale = hints && scaleFacts(fittedDims, hints, ctx.limits)
   return {
     kind: "image",
-    block: imageBlock(fitted.mimeType, fitted.bytes, hints),
+    block: imageBlock(fitted.mimeType, fitted.bytes, hints, scale),
     summary: imageSummary(
       fitted.mimeType,
       fitted.bytes.length,
       fittedDims,
       fitted.strategy,
       text,
-      scaleAt(fittedDims),
+      scale,
     ),
     fitted: fitted.strategy,
     bytesSent: fitted.bytes.length,

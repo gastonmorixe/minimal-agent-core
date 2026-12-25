@@ -190,6 +190,7 @@ function blockFromCanonical(block: CanonicalBlock): ContentBlock | null {
         ...withCacheControl(block),
         // One way only: `blockToCanonical` makes the request, which has no mark.
         ...(block.pointSize && { pointSize: block.pointSize }),
+        ...(block.scaleProved && { scaleProved: true }),
       }
     case "file":
       return {

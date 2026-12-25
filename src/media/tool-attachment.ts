@@ -374,6 +374,7 @@ export function mediaBlockToLegacy(block: ImageBlock): ContentBlock {
         type: "image",
         source: { type: "base64", media_type: src.mediaType, data: src.data },
         ...(block.pointSize ? { pointSize: block.pointSize } : {}),
+        ...(block.scaleProved ? { scaleProved: true } : {}),
       }
     case "url":
       return { type: "image", source: { type: "url", url: src.url } }

@@ -138,7 +138,7 @@ describe("sizeForModel", () => {
 
   it("a wide screen gets more pixels when small text needs them", () => {
     expect(size(3600, 2338, points(1800, 1169), HIGH)).toBe("1867x1213")
-    expect(size(3600, 2338, points(1800, 1169))).toBe("1568x1018")
+    expect(size(3600, 2338, points(1800, 1169))).toBe("1372x891")
   })
 
   it("never enlarges an image", () => {
@@ -285,14 +285,16 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
     it("known model: a true scale", async () => {
       const r = await read(png(1920, 1080), limitsOf(STANDARD), points(960, 540))
       expect(r.size).toEqual({ width: 1456, height: 819 })
-      expect(r.summary).toMatch(/1456x819 .*, scale=0\.65934 points for each pixel\]$/)
+      expect(r.summary).toEndWith(
+        " attached below. To get points, multiply each pixel position by 0.65934.]",
+      )
     })
 
     it("unknown model: the text says that the scale is not proved", async () => {
       const r = await read(png(3600, 2338), limitsOf(), points(1800, 1169))
-      expect(r.size).toEqual({ width: 1568, height: 1018 })
+      expect(r.size).toEqual({ width: 1372, height: 891 })
       expect(r.summary).toEndWith(
-        ", scale=1.148 points for each pixel (not proved for this model)]",
+        ". To get points, multiply each pixel position by 1.312 (can be wrong for this model: check the first click).]",
       )
     })
 
@@ -302,7 +304,7 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const width = r.size?.width ?? 0
       expect(width).toBeLessThan(1456)
       expect(r.sent.length).toBeLessThan(150_000)
-      const scale = Number(/scale=([\d.]+) points for each pixel\]$/.exec(r.summary)?.[1])
+      const scale = Number(/multiply each pixel position by (\d+\.\d+)\.\]$/.exec(r.summary)?.[1])
       expect(Math.abs(width * scale - 960)).toBeLessThan(1)
       expect(Math.abs((r.size?.height ?? 0) * scale - 540)).toBeLessThan(1)
     })
@@ -313,17 +315,19 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
       const small = broken(800, 600)
       const a = await read(small, limitsOf(STANDARD), points(400, 300))
       expect(Buffer.from(a.sent).equals(Buffer.from(small))).toBe(true)
-      expect(a.summary).toContain(", scale=0.5 points for each pixel]")
+      expect(a.summary).toContain("multiply each pixel position by 0.5.]")
       for (const seen of [STANDARD, undefined]) {
         const b = await read(broken(3024, 1964), limitsOf(seen), points(1512, 982))
         expect(b.size).toEqual({ width: 3024, height: 1964 })
-        expect(b.summary).toEndWith(", no proved scale]")
-        expect(b.summary).not.toContain("scale=")
+        expect(b.summary).toEndWith(
+          ". No scale: do not calculate click positions from this image.]",
+        )
+        expect(b.summary).not.toContain("multiply")
       }
       // Over the side limit of a request with many images.
       const many = limitsOf(HIGH, { manyImages: { threshold: 20, maxDimension: 3000 } })
       const c = await read(broken(3024, 1964), many, points(1512, 982))
-      expect(c.summary).toEndWith(", no proved scale]")
+      expect(c.summary).toEndWith(". No scale: do not calculate click positions from this image.]")
     })
 
     it("no hints: the source bytes and no word about a scale", async () => {
@@ -346,8 +350,8 @@ describe.skipIf(!canTransformImages() || !textFixturesPresent())(
         ...(text ? { text } : {}),
         sb: { render: () => "" },
       })
-      expect(r.textLines[0]).toContain("scale=0.65934 ")
-      expect(r.textLines[1]).toContain("scale=0.5 ")
+      expect(r.textLines[0]).toContain("pixel position by 0.65934.")
+      expect(r.textLines[1]).toContain("pixel position by 0.5.")
       expect(r.media).toHaveLength(2)
     })
   },

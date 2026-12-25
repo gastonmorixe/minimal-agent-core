@@ -169,7 +169,9 @@ const sizeOf = (b: ImageBlock | undefined): Dimensions =>
 
 /** The last scale in the text maps the corner of the picture on the wire to the last point. */
 function expectTrueScale(messages: readonly Message[], points: Dimensions = POINTS): void {
-  const scale = Number([...textOf(messages).matchAll(/scale=([\d.]+)/g)].at(-1)?.[1])
+  const scale = Number(
+    [...textOf(messages).matchAll(/multiply each pixel position by (\d+(?:\.\d+)?)/g)].at(-1)?.[1],
+  )
   const { width, height } = sizeOf(imagesOf(messages)[0])
   expect(Math.abs(width * scale - points.width)).toBeLessThan(1)
   expect(Math.abs(height * scale - points.height)).toBeLessThan(1)
@@ -187,7 +189,9 @@ async function session(
   const sendFn = async function* (opts: SendOptions): AsyncGenerator<string, StreamedResponse> {
     seen.push(opts.messages)
     // The mark stays in core: no provider plugin gets it.
-    expect(JSON.stringify(opts.messages.map(messageToCanonical))).not.toContain("pointSize")
+    expect(JSON.stringify(opts.messages.map(messageToCanonical))).not.toMatch(
+      /pointSize|scaleProved/,
+    )
     const err = check(opts.messages)
     if (err) throw err
     yield "done"
@@ -236,7 +240,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(sizeOf(imagesOf(t.seen[1])[0]).width).toBe(2000)
     expectTrueScale(t.seen[1])
     expect(textOf(t.seen[1])).toContain(
-      "[image resized for this model to 2000x1299 px: scale=0.756 points for each pixel. Use this scale for the image before this text, not the one above.]",
+      "[image resized for this model to 2000x1299 px. To get points, multiply each pixel position by 0.756. Use this number for the image before this text, not the one above.]",
     )
     expect(textOf(t.seen[1])).not.toContain("factor")
     expect(partsOf(t.core.messages)).toEqual(result.content as ContentBlock[])
@@ -265,7 +269,9 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     await t.run()
     expect(sizeOf(imagesOf(t.seen[1])[0]).width).toBe(1000)
     expectTrueScale(t.seen[1])
-    expect(textOf(t.seen[1])).toContain("points for each pixel (not proved for this model). Use")
+    expect(textOf(t.seen[1])).toContain(
+      " (can be wrong for this model: check the first click). Use this number",
+    )
   })
 
   it("a switch from 2576 to 1568 and back", async () => {
@@ -284,6 +290,43 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     t.core.switchTarget({ ...A, auth: AUTH })
     await t.run()
     expect(partsOf(t.seen[2])).toEqual(result.content as ContentBlock[])
+  })
+
+  it("a switch to a model with no seen fact: the text says that the scale can be wrong", async () => {
+    register("high", "a", { seen: HIGH })
+    register("unknown", "c", {})
+    const C = { model: "unknown", providerId: "c" }
+    const doubt = "(can be wrong for this model: check the first click)"
+    const large = await shoot(A)
+    const t = await session(historyOf(large), C)
+    await t.run()
+    const size = sizeOf(imagesOf(t.seen[0])[0])
+    expect(Math.ceil(size.width / 28) * Math.ceil(size.height / 28)).toBeLessThanOrEqual(1568)
+    expectTrueScale(t.seen[0])
+    expect(textOf(t.seen[0]).split(doubt).length).toBe(2)
+
+    // Inside the general size: the same picture, and one text.
+    const points = { width: 400, height: 300 }
+    const small = await shoot(A, png({ width: 800, height: 600 }), points)
+    const s = await session(historyOf(small), C)
+    await s.run()
+    expect(dataOf(imagesOf(s.seen[0])[0])).toBe(dataOf(imagesOf(historyOf(small))[0]))
+    expectTrueScale(s.seen[0], points)
+    expect(textOf(s.seen[0])).toContain(
+      `[image not resized for this model. To get points, multiply each pixel position by 0.5 ${doubt}.]`,
+    )
+    expect(textOf(s.seen[0]).split(doubt).length).toBe(2)
+    expect(s.warnings).toEqual([])
+    s.core.switchTarget({ ...A, auth: AUTH })
+    await s.run()
+    expect(partsOf(s.seen[1])).toEqual(small.content as ContentBlock[])
+
+    // A picture that this model took has the words in its line already.
+    const own = await shoot(C)
+    const o = await session(historyOf(own), C)
+    await o.run()
+    expect(partsOf(o.seen[0])).toEqual(own.content as ContentBlock[])
+    expect(textOf(o.seen[0]).split(doubt).length).toBe(2)
   })
 
   it("21 pictures at the seen size: no change and no text", async () => {
@@ -309,7 +352,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     await t.run()
     expect(sizeOf(imagesOf(t.seen[0])[0])).toEqual(size)
     expect(textOf(t.seen[0])).toContain(
-      "[no proved scale for this model. Do not use the scale above for the image before this text.]",
+      "[No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.]",
     )
     expect(t.warnings).toEqual([])
   })
@@ -379,6 +422,16 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     await after.run()
     expectTrueScale(after.seen[0])
     expect(partsOf(after.seen[0])).toEqual(partsOf(before.seen[0]))
+
+    // The log keeps the proof too: a model with no seen fact gets the same text.
+    register("unknown", "c", {})
+    const C = { model: "unknown", providerId: "c" }
+    const fresh = await session(historyOf(live), C)
+    await fresh.run()
+    const resumed = await session(loadSession(sid, ROOT).messages, C)
+    await resumed.run()
+    expect(textOf(resumed.seen[0])).toContain("(can be wrong for this model")
+    expect(partsOf(resumed.seen[0])).toEqual(partsOf(fresh.seen[0]))
 
     // A log with no mark, or with a bad one: as a picture with no mark.
     const log = readFileSync(store.path, "utf-8")

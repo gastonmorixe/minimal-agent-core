@@ -83,12 +83,12 @@ describe("an image with no hints: the same request body as before the hints", ()
   }
 })
 
-describe("the pointSize mark of an image never goes to a provider", () => {
-  /** The same history, with a mark on each image. */
+describe("the marks of an image never go to a provider", () => {
+  /** The same history, with both marks on each image. */
   const marked = (messages: CanonicalMessage[]): CanonicalMessage[] =>
     JSON.parse(JSON.stringify(messages), (_key, value: unknown) =>
       (value as ImageBlock | null)?.type === "image"
-        ? { ...(value as ImageBlock), pointSize: { width: 1512, height: 982 } }
+        ? { ...(value as ImageBlock), pointSize: { width: 1512, height: 982 }, scaleProved: true }
         : value,
     ) as CanonicalMessage[]
 

@@ -181,6 +181,12 @@ export interface ImageBlock {
    * it to give a new scale. Never sent to a provider.
    */
   pointSize?: { width: number; height: number }
+  /**
+   * Metadata only: the text line of the image gives a scale that is proved for
+   * the model of that time. For a model with no `MediaLimits.seen`, core then
+   * adds a text that the scale can be wrong. Never sent to a provider.
+   */
+  scaleProved?: boolean
 }
 
 /**

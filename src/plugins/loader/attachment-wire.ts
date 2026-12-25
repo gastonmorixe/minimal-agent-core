@@ -2,7 +2,7 @@
  * The JSON wire form of plugin tool attachments.
  *
  * A subprocess handler prints its `tool_result` as JSON, and JSON has no
- * bytes. So it sends each attachment as `{base64, mimeType?, label?}`
+ * bytes. So it sends each attachment as `{base64, mimeType?, label?, hints?}`
  * ({@link ToolAttachmentWire}). {@link decodeWire} runs in
  * `PluginLoader.dispatch`, for every tool handler (subprocess and module),
  * and changes each wire entry to a {@link ToolAttachment} with `bytes`. So
