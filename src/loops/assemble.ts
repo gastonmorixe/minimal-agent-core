@@ -149,6 +149,8 @@ export interface ToolExecutorAdapterDeps {
   feedbackTracker: ToolFeedbackTracker
   /** Active model id, used to resolve media (vision) capabilities. */
   model: string
+  /** Provider of the model: two providers can have one model id with different limits. */
+  providerId?: string | undefined
   /**
    * Append-only session store for tool_result persistence. When set, this
    * adapter (via `executeToolRound`) is the SOLE persister of tool_result
@@ -247,6 +249,7 @@ export class ToolExecutorAdapter implements ToolExecutor {
       blobSkipTools: this.deps.blobSkipTools,
       feedbackTracker: this.deps.feedbackTracker,
       model: this.deps.model,
+      ...(this.deps.providerId ? { providerId: this.deps.providerId } : {}),
       store: this.deps.store ?? null,
       fileTrackingStore: this.deps.fileTrackingStore ?? undefined,
       lifecycle: this.deps.lifecycle ?? NOOP_LIFECYCLE,
@@ -624,6 +627,7 @@ export async function buildAgentCore(deps: BuildAgentCoreDeps): Promise<AgentCor
     feedbackTracker: new ToolFeedbackTracker(),
     toolSchema: (name) => toolRegistry.list().find((t) => t.name === name)?.input_schema,
     model: deps.model,
+    providerId: deps.providerId,
     store: deps.store,
     fileTrackingStore: deps.fileTrackingStore,
     ...(deps.toolView ? { toolView: deps.toolView } : {}),
@@ -841,6 +845,7 @@ export async function openAgentCoreSession(
     feedbackTracker: new ToolFeedbackTracker(),
     toolSchema: (name) => toolRegistry.list().find((t) => t.name === name)?.input_schema,
     model: deps.model,
+    providerId: deps.providerId,
     store: deps.store,
     fileTrackingStore: deps.fileTrackingStore,
     ...(deps.toolView ? { toolView: deps.toolView } : {}),

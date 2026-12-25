@@ -9,6 +9,10 @@
  * value does not change, because the provider can accept it. A learned byte
  * limit applies to each image.
  *
+ * An image with a `pointSize` mark has a scale in its text. Such an image also
+ * stays inside `MediaLimits.seen` of the target, for each provider, and gets a
+ * new scale when it changes.
+ *
  * After an image limit error there are at most {@link IMAGE_RECOVERY_STEPS}
  * steps, and each one gives a different request:
  * 1. The limit of the error (a safe value when it gives none, and half of the
@@ -27,12 +31,14 @@ import type { ImageBlock, Message } from "../llm/messages.ts"
 import { findModel, findModelForProvider, findProvider } from "../llm/model-registry.ts"
 import { normalizeModelForAPI } from "../llm/transport/types.ts"
 
+import { defaultMediaLimits } from "./default-limits.ts"
 import {
   type FittedRequest,
   fitRequestImages,
   imagesOf,
   type RequestImageLimits,
 } from "./request-images.ts"
+import { resolveModelMediaContext } from "./tool-context.ts"
 import { VISION_LONG_EDGE_PX } from "./transform.ts"
 
 /** The maximum number of recovery steps, and so of extra sends, for one call. */
@@ -202,8 +208,10 @@ export class ImageGuard {
 
   private fit(target: ImageTarget, messages: Message[]): Promise<FittedRequest> {
     const { limits, dropped } = this.learnedFor(target)
+    const gate = resolveModelMediaContext(target.model, target.providerId)
     return fitRequestImages(messages, {
       ...merge(declaredLimits(target), limits),
+      model: gate?.limits ?? defaultMediaLimits(),
       omit: (image) => dropped.has(image),
     })
   }

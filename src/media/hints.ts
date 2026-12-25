@@ -42,7 +42,8 @@ export function cleanMediaHints(value: unknown): MediaHints | undefined {
   }
 }
 
-function fits({ width, height }: Dimensions, seen: SeenLimits): boolean {
+/** True when the model sees an image of this size with no resize by the provider. */
+export function fits({ width, height }: Dimensions, seen: SeenLimits): boolean {
   const { maxSide, maxPixels = Infinity, patches = { size: 1, max: Infinity } } = seen
   const columns = Math.ceil(width / patches.size)
   const rows = Math.ceil(height / patches.size)

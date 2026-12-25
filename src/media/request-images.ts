@@ -14,8 +14,12 @@
  * @module media/request-images
  */
 
+import type { MediaHints } from "../llm/canonical-messages.ts"
 import type { ContentBlock, ImageBlock, Message } from "../llm/messages.ts"
 
+import { fitImageForModel, type ModelImage } from "./fit-for-model.ts"
+import { cleanMediaHints, fits } from "./hints.ts"
+import type { MediaLimits } from "./limits.ts"
 import { type Dimensions, imageDimensions } from "./probe.ts"
 import { type FitResult, fitImageToBudget, VISION_LONG_EDGE_PX } from "./transform.ts"
 
@@ -36,6 +40,12 @@ export interface RequestImageLimits {
   maxImages?: number
   /** Replace an image whose sides cannot be read. */
   omitUnreadable?: boolean
+  /**
+   * The limits of the model. They apply only to an image with a valid
+   * `pointSize` mark: it must also be inside `seen`, and it gets a new scale
+   * when it changes. Absent: the mark has no effect.
+   */
+  model?: MediaLimits
   /** True for an image to replace with text. */
   omit?: (image: ImageBlock) => boolean
 }
@@ -59,6 +69,7 @@ export interface FittedRequest {
 interface Memo {
   dims?: Dimensions | null
   fits: Map<string, Promise<FitResult | null>>
+  scaled: Map<string, Promise<ModelImage | null>>
 }
 
 /** Per history block: the blocks stay the same objects, so each fit runs one time. */
@@ -66,7 +77,7 @@ const memos = new WeakMap<ImageBlock, Memo>()
 
 function memoOf(image: ImageBlock): Memo {
   let memo = memos.get(image)
-  if (!memo) memos.set(image, (memo = { fits: new Map() }))
+  if (!memo) memos.set(image, (memo = { fits: new Map(), scaled: new Map() }))
   return memo
 }
 
@@ -104,6 +115,20 @@ function shrink(image: ImageBlock, data: string, side: number, bytes: number) {
   return fit
 }
 
+/** The hints of an image with a valid `pointSize` mark. The mark can come from a session file. */
+const hintsOf = (image: ImageBlock): MediaHints | undefined =>
+  image.pointSize && cleanMediaHints({ pointSize: image.pointSize, detail: "full" })
+
+/** Fit an image with a mark. The result is kept for the life of the block. */
+function rescale(image: ImageBlock, data: string, hints: MediaHints, limits: MediaLimits) {
+  const { scaled } = memoOf(image)
+  const { seen, maxDimension, maxBytesPerItem, acceptedMimeTypes } = limits
+  const key = JSON.stringify([seen, maxDimension, maxBytesPerItem, [...acceptedMimeTypes]])
+  let fit = scaled.get(key)
+  if (!fit) scaled.set(key, (fit = fitImageForModel(Buffer.from(data, "base64"), hints, limits)))
+  return fit
+}
+
 /** Each image block of the history, in order, also in tool results. */
 export function imagesOf(messages: readonly Message[]): ImageBlock[] {
   const out: ImageBlock[] = []
@@ -130,6 +155,20 @@ function resizedBlocks(image: ImageBlock, fit: FitResult): ContentBlock[] {
       type: "text",
       text: `Image resized for this request: ${px(from)} to ${px(fit)} px, factor ${Number(factor.toFixed(4))}. Other text about this image uses the size ${px(from)}.`,
     },
+  ]
+}
+
+/** The blocks for an image with a mark: the image, then the scale that counts now. */
+function rescaledBlocks(image: ImageBlock, fit: ModelImage): ContentBlock[] {
+  const data = Buffer.from(fit.bytes).toString("base64")
+  const proof = fit.proved ? "" : " (not proved for this model)"
+  const text =
+    fit.scale === undefined
+      ? "[no proved scale for this model. Do not use the scale above for the image before this text.]"
+      : `[image resized for this model to ${px(fit)} px: scale=${fit.scale} points for each pixel${proof}. Use this scale for the image before this text, not the one above.]`
+  return [
+    { ...image, source: { type: "base64", media_type: fit.mimeType, data } },
+    { type: "text", text },
   ]
 }
 
@@ -201,11 +240,34 @@ export async function fitRequestImages(
       continue
     }
     const data = dataOf(image)
-    const sides = Number.isFinite(maxSide) || limits.omitUnreadable ? sidesOf(image) : null
+    const { model } = limits
+    const hints = model && hintsOf(image)
+    const seen = hints && model.seen
+    const sides = Number.isFinite(maxSide) || limits.omitUnreadable || seen ? sidesOf(image) : null
     const longEdge = sides ? Math.max(sides.width, sides.height) : 0
-    if (longEdge <= maxSide && (data?.length ?? 0) <= maxBytes) {
+    const isSeen = !seen || !sides || fits(sides, seen)
+    if (isSeen && longEdge <= maxSide && (data?.length ?? 0) <= maxBytes) {
       if (limits.omitUnreadable && !sides) omit(image)
       else parts.push("=")
+      continue
+    }
+    if (hints && data !== undefined) {
+      const maxDimension = Math.min(maxSide, model.maxDimension ?? Infinity)
+      const fit = await rescale(image, data, hints, {
+        ...model,
+        maxDimension: Number.isFinite(maxDimension) ? maxDimension : null,
+        maxBytesPerItem: Math.min(maxBytes, model.maxBytesPerItem),
+      })
+      if (!fit) {
+        omit(image)
+        continue
+      }
+      const blocks = rescaledBlocks(image, fit)
+      replaced.set(image, blocks)
+      const size = { width: fit.width, height: fit.height }
+      // The same bytes: only the text is new, so there is no change to report.
+      if (blocks[0]?.type === "image" && dataOf(blocks[0]) !== data) changes.push({ image, size })
+      parts.push(`${px(size)}:${fit.bytes.length}`)
       continue
     }
     const side = Number.isFinite(maxSide) ? maxSide : VISION_LONG_EDGE_PX

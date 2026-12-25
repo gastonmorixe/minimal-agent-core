@@ -36,7 +36,7 @@ import type { StructuredData } from "../bus/diagnostic-bus.ts"
 import { NOOP_STATUS_PORT, type StatusPort } from "../bus/status-port.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
-import { addToolAttachments } from "../media/tool-attachment.ts"
+import { addToolAttachments, mediaBlockToLegacy } from "../media/tool-attachment.ts"
 import { resolveToolMediaContext } from "../media/tool-context.ts"
 import type { ModeManager } from "../modes/modes.ts"
 import type { PluginLoader } from "../plugins/loader.ts"
@@ -76,11 +76,7 @@ import {
   policyHookFailedText,
   policyRewriteNoteText,
 } from "../tools/tool-result-text.ts"
-import {
-  executeTool,
-  toolStreamsOutput as streamsOutput,
-  type ToolResultMediaBlock,
-} from "../tools/tools.ts"
+import { executeTool, toolStreamsOutput as streamsOutput } from "../tools/tools.ts"
 import { truncateToolOutputParts } from "../tools/truncation-parts.ts"
 
 import { type ToolHookFacts, toolHookFacts } from "./tool-hook-facts.ts"
@@ -129,6 +125,8 @@ export interface ToolRoundContext extends RepairFields {
   feedbackTracker: ToolFeedbackTracker
   /** Active model id, used to resolve media (vision) capabilities. */
   model: string
+  /** Provider of the model: two providers can have one model id with different limits. */
+  providerId?: string
   /** Append-only session store for tool_result persistence (optional). */
   store: SessionStore | null
   /** Durable per-session file observations for Read/Edit/Write safety. */
@@ -207,30 +205,6 @@ export interface ToolRoundContext extends RepairFields {
    * @internal
    */
   executeTool?: typeof executeTool
-}
-
-/**
- * Convert a canonical media block (currently an image) returned by a
- * media-aware tool into the legacy wire {@link ContentBlock} the agent's
- * message history speaks. Kept tiny + local so the agent doesn't reach into the
- * adapter's private encoders; the canonical→wire image source mapping is the
- * same trichotomy (`base64`/`url`/`file_id`→`file`) the adapter uses.
- */
-function mediaBlockToLegacy(block: ToolResultMediaBlock): ContentBlock {
-  const src = block.source
-  switch (src.kind) {
-    case "base64":
-      return {
-        type: "image",
-        source: { type: "base64", media_type: src.mediaType, data: src.data },
-      }
-    case "url":
-      return { type: "image", source: { type: "url", url: src.url } }
-    case "file_id":
-      return { type: "image", source: { type: "file", file_id: src.fileId } }
-    default:
-      throw new Error(`unhandled media source: ${JSON.stringify(src satisfies never)}`)
-  }
 }
 
 /**
@@ -865,7 +839,7 @@ export async function executeToolRound(
             // instead of UTF-8 mojibake. Provider-neutral; resolved from
             // the registry. `undefined` for unknown models keeps the
             // legacy text-only behavior.
-            media: resolveToolMediaContext(ctx.model),
+            media: resolveToolMediaContext(ctx.model, ctx.providerId),
             onStdout: streams ? onChunk : undefined,
             onStderr: streams ? onChunk : undefined,
             fileTrackingStore: ctx.fileTrackingStore,

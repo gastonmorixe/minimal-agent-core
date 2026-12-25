@@ -175,6 +175,12 @@ export interface ImageBlock {
     | { type: "url"; url: string }
     | { type: "file"; file_id: string }
   cache_control?: BlockCacheControl
+  /**
+   * Metadata only: the size in points of the area that a tool image shows. The
+   * session file keeps it. The request check (`media/request-images.ts`) uses
+   * it to give a new scale. Never sent to a provider.
+   */
+  pointSize?: { width: number; height: number }
 }
 
 /**

@@ -214,6 +214,12 @@ export interface ImageBlock {
   type: "image"
   source: ImageSource
   cache?: CanonicalCacheHint
+  /**
+   * Metadata only: the `pointSize` of the {@link MediaHints} of the image. Core
+   * uses it to give a new scale when it makes the image smaller later. Never
+   * sent to a provider.
+   */
+  pointSize?: MediaHints["pointSize"]
 }
 
 export interface AudioBlock {
@@ -357,7 +363,7 @@ export function toolResult(
 // ---------------------------------------------------------------------------
 
 /** Block keys that are metadata only. No encoder sends them to a provider. */
-const METADATA_BLOCK_KEYS: ReadonlySet<string> = new Set(["sideband", "outcome"])
+const METADATA_BLOCK_KEYS: ReadonlySet<string> = new Set(["sideband", "outcome", "pointSize"])
 
 /**
  * Keys of a canonical `tool_result` block that an encoder may send. The
@@ -380,7 +386,8 @@ const TOOL_RESULT_WIRE_KEYS: ReadonlySet<string> = new Set([
  *   `content`, `isError`, `cache`). Each item of `content` gets the same copy.
  *   The allow-list holds the wire fields of today. Add a field here only when
  *   an encoder sends it.
- * - Other block types: each own key except `sideband` and `outcome`.
+ * - Other block types: each own key except `sideband`, `outcome` and
+ *   `pointSize`.
  *
  * The copy keeps the key order of the block. So for a block with no
  * metadata key, `JSON.stringify(wireBlock(b)) === JSON.stringify(b)`.

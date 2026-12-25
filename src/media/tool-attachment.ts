@@ -24,6 +24,7 @@ import type { ToolOutcome } from "../../plugin-api/src/types/tool-outcome.ts"
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ImageBlock, MediaHints } from "../llm/canonical-messages.ts"
+import type { ContentBlock } from "../llm/messages.ts"
 import { joinOutcome } from "../loops/tool-outcome-finalize.ts"
 import { attachmentFileName, type BlobStore, formatBytes } from "../session/blob-store.ts"
 import { renderCoreKind } from "../sideband/core-render.ts"
@@ -283,6 +284,8 @@ export interface ToolAttachmentRoundContext {
   readonly blobStore: Pick<BlobStore, "config" | "writeAttachment"> | null
   /** The active model id. The media gate comes from `resolveToolMediaContext`. */
   readonly model: string
+  /** The provider of the model. Absent: the model id alone selects the gate. */
+  readonly providerId?: string | undefined
   /** Gets `tool-attachment.write-failed` when a file write fails. */
   readonly diagnostics?: Pick<Diagnostics, "warn"> | undefined
 }
@@ -346,7 +349,7 @@ export async function addToolAttachments(
     toolName: call.tool.name,
     toolUseId: call.tool.id,
     store,
-    media: resolveToolMediaContext(ctx.model),
+    media: resolveToolMediaContext(ctx.model, ctx.providerId),
     text: call.text,
     sb: call.sb,
     maxBytes,
@@ -354,4 +357,29 @@ export async function addToolAttachments(
       ctx.diagnostics?.warn("tool-attachment.write-failed", "", { tool: call.tool.name, file }),
   })
   return withAttachments(scrubPluginBody(o, call), r)
+}
+
+/**
+ * Convert a canonical media block (currently an image) returned by a
+ * media-aware tool into the legacy wire {@link ContentBlock} the agent's
+ * message history speaks. Kept tiny + local so the agent doesn't reach into the
+ * adapter's private encoders; the canonical→wire image source mapping is the
+ * same trichotomy (`base64`/`url`/`file_id`→`file`) the adapter uses.
+ */
+export function mediaBlockToLegacy(block: ImageBlock): ContentBlock {
+  const src = block.source
+  switch (src.kind) {
+    case "base64":
+      return {
+        type: "image",
+        source: { type: "base64", media_type: src.mediaType, data: src.data },
+        ...(block.pointSize ? { pointSize: block.pointSize } : {}),
+      }
+    case "url":
+      return { type: "image", source: { type: "url", url: src.url } }
+    case "file_id":
+      return { type: "image", source: { type: "file", file_id: src.fileId } }
+    default:
+      throw new Error(`unhandled media source: ${JSON.stringify(src satisfies never)}`)
+  }
 }

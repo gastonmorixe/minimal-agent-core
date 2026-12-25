@@ -181,6 +181,8 @@ export interface HostBootOptions {
 export interface ToolExecutorForOptions {
   /** Live status port for this executor. Default: the boot `statusPort`. */
   readonly statusPort?: StatusPort
+  /** Provider of the model, for the media limits. Absent: the model id alone selects them. */
+  readonly providerId?: string
 }
 
 /** One loaded manifest plugin. */
@@ -444,6 +446,7 @@ export async function bootHost(options: HostBootOptions = {}): Promise<BootedHos
       blobSkipTools,
       feedbackTracker: new ToolFeedbackTracker(),
       model: modelId,
+      providerId: opts.providerId,
       store: null,
       fileTrackingStore: null,
       lifecycle,

@@ -18,7 +18,7 @@
 
 import { normalizeModelForAPI } from "../client/types.ts"
 import { type ModalitySupport, resolveInputMimeTypes } from "../llm/capabilities.ts"
-import { findModel, findProvider } from "../llm/model-registry.ts"
+import { findModel, findModelForProvider, findProvider } from "../llm/model-registry.ts"
 
 import { defaultMediaLimits } from "./default-limits.ts"
 import type { MediaLimits } from "./limits.ts"
@@ -42,12 +42,19 @@ export interface ModelMediaContext {
  * provider's `mediaLimits(model)` hook (or the neutral floor) and the model's
  * accepted input MIME types. The single resolver for the tool, submit and
  * paste paths. `undefined` when the id is absent or not registered.
+ *
+ * Two providers can register the same model id with different limits. With no
+ * `providerId`, or when that provider does not have the model, the entry of
+ * the global registry applies.
  */
 export function resolveModelMediaContext(
   modelId: string | undefined,
+  providerId?: string,
 ): ModelMediaContext | undefined {
   if (!modelId) return undefined
-  const entry = findModel(normalizeModelForAPI(modelId))
+  const model = normalizeModelForAPI(modelId)
+  const entry =
+    (providerId ? findModelForProvider(model, providerId) : undefined) ?? findModel(model)
   if (!entry) return undefined
   const caps = entry.capabilities
   const provider = findProvider(entry.providerId)
@@ -59,12 +66,14 @@ export function resolveModelMediaContext(
 
 /**
  * Build a {@link ReadFileMediaContext} for `modelId`, or `undefined` when the
- * id can't be resolved in the registry.
+ * id can't be resolved in the registry. `providerId`: see
+ * {@link resolveModelMediaContext}.
  */
 export function resolveToolMediaContext(
   modelId: string | undefined,
+  providerId?: string,
 ): ReadFileMediaContext | undefined {
-  const ctx = resolveModelMediaContext(modelId)
+  const ctx = resolveModelMediaContext(modelId, providerId)
   if (!ctx) return undefined
   return { modalities: ctx.modalities, limits: ctx.limits, modelId: ctx.modelId }
 }

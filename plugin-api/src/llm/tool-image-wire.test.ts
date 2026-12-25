@@ -19,7 +19,7 @@ import golden from "./__fixtures__/tool-image-golden.json"
 import type { ModelView } from "../types/host-capabilities.ts"
 
 import { buildAnthropicRequestBody } from "./anthropic-request.ts"
-import type { CanonicalMessage, ImageBlock } from "./canonical-messages.ts"
+import { type CanonicalMessage, type ImageBlock, stringifyWireBlock } from "./canonical-messages.ts"
 import { buildDeltaEnvelope, commitDeltaTurn, getDeltaSession } from "./delta-proxy.ts"
 import { buildOpenAIChatBody } from "./openai-chat.ts"
 
@@ -79,6 +79,30 @@ describe("an image with no hints: the same request body as before the hints", ()
       const req = { modelId: "test-model", messages: history(format) }
       expect(sha(buildAnthropicRequestBody(req, MODEL))).toBe(golden[format].anthropicBody)
       expect(sha(buildOpenAIChatBody(req, MODEL))).toBe(golden[format].openaiChatBody)
+    })
+  }
+})
+
+describe("the pointSize mark of an image never goes to a provider", () => {
+  /** The same history, with a mark on each image. */
+  const marked = (messages: CanonicalMessage[]): CanonicalMessage[] =>
+    JSON.parse(JSON.stringify(messages), (_key, value: unknown) =>
+      (value as ImageBlock | null)?.type === "image"
+        ? { ...(value as ImageBlock), pointSize: { width: 1512, height: 982 } }
+        : value,
+    ) as CanonicalMessage[]
+
+  for (const format of FORMATS) {
+    it(format, () => {
+      const plain = history(format)
+      const messages = marked(plain)
+      expect(JSON.stringify(messages).split('"pointSize"').length).toBe(3)
+      const req = { modelId: "test-model", messages }
+      expect(sha(buildAnthropicRequestBody(req, MODEL))).toBe(golden[format].anthropicBody)
+      expect(sha(buildOpenAIChatBody(req, MODEL))).toBe(golden[format].openaiChatBody)
+      // The copy for an encoder that sends a whole block as JSON.
+      const copy = messages.map((m) => m.content.map(stringifyWireBlock))
+      expect(copy).toEqual(plain.map((m) => m.content.map((b) => JSON.stringify(b))))
     })
   }
 })

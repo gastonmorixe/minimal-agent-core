@@ -188,6 +188,8 @@ function blockFromCanonical(block: CanonicalBlock): ContentBlock | null {
         type: "image",
         source: mediaSourceFromCanonical(block.source),
         ...withCacheControl(block),
+        // One way only: `blockToCanonical` makes the request, which has no mark.
+        ...(block.pointSize && { pointSize: block.pointSize }),
       }
     case "file":
       return {

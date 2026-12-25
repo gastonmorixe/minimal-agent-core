@@ -85,14 +85,14 @@ export type ReadFileDecision =
       message: string
     }
 
-/** Build the canonical inline-base64 image block for `bytes`. */
-function imageBlock(mimeType: string, bytes: Uint8Array): ImageBlock {
+/** Build the canonical inline-base64 image block for `bytes`. With hints, it keeps the `pointSize`. */
+function imageBlock(mimeType: string, bytes: Uint8Array, hints?: MediaHints): ImageBlock {
   const source: ImageSource = {
     kind: "base64",
     mediaType: mimeType,
     data: Buffer.from(bytes).toString("base64"),
   }
-  return { type: "image", source }
+  return { type: "image", source, ...(hints ? { pointSize: hints.pointSize } : {}) }
 }
 
 /**
@@ -169,7 +169,7 @@ async function decideImage(
     const size = { width: small.width, height: small.height }
     return {
       kind: "image",
-      block: imageBlock(small.mimeType, small.bytes),
+      block: imageBlock(small.mimeType, small.bytes, hints),
       summary: imageSummary(small.mimeType, small.bytes.length, size, null, text, small),
       fitted: null,
       bytesSent: small.bytes.length,
@@ -192,7 +192,7 @@ async function decideImage(
 
   const unchanged = (): ReadFileDecision => ({
     kind: "image",
-    block: imageBlock(mimeType, bytes),
+    block: imageBlock(mimeType, bytes, hints),
     summary: imageSummary(mimeType, bytes.length, dimensions, null, text, scaleAt(dimensions)),
     fitted: null,
     bytesSent: bytes.length,
@@ -231,7 +231,7 @@ async function decideImage(
   const fittedDims = { width: fitted.width, height: fitted.height }
   return {
     kind: "image",
-    block: imageBlock(fitted.mimeType, fitted.bytes),
+    block: imageBlock(fitted.mimeType, fitted.bytes, hints),
     summary: imageSummary(
       fitted.mimeType,
       fitted.bytes.length,
