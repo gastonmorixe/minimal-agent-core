@@ -240,7 +240,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(sizeOf(imagesOf(t.seen[1])[0]).width).toBe(2000)
     expectTrueScale(t.seen[1])
     expect(textOf(t.seen[1])).toContain(
-      "[image resized for this model to 2000x1299 px. To get points, multiply each pixel position by 0.756. Use this number for the image before this text, not the one above.]",
+      "Image resized for this model to 2000x1299 px. To get points, multiply each pixel position by 0.756. Use this number for the image before this text, not the one above.",
     )
     expect(textOf(t.seen[1])).not.toContain("factor")
     expect(partsOf(t.core.messages)).toEqual(result.content as ContentBlock[])
@@ -313,7 +313,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     expect(dataOf(imagesOf(s.seen[0])[0])).toBe(dataOf(imagesOf(historyOf(small))[0]))
     expectTrueScale(s.seen[0], points)
     expect(textOf(s.seen[0])).toContain(
-      `[image not resized for this model. To get points, multiply each pixel position by 0.5 ${doubt}.]`,
+      `Image not resized for this model. To get points, multiply each pixel position by 0.5 ${doubt}.`,
     )
     expect(textOf(s.seen[0]).split(doubt).length).toBe(2)
     expect(s.warnings).toEqual([])
@@ -352,7 +352,7 @@ describe.skipIf(!textFixturesPresent() || !canTransformImages())("the scale of a
     await t.run()
     expect(sizeOf(imagesOf(t.seen[0])[0])).toEqual(size)
     expect(textOf(t.seen[0])).toContain(
-      "[No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.]",
+      "No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.",
     )
     expect(t.warnings).toEqual([])
   })

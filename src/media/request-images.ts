@@ -163,13 +163,13 @@ function resizedBlocks(image: ImageBlock, fit: FitResult): ContentBlock[] {
 /** The text after an image with a mark. `resized` is its new size, if it has one. */
 function scaleText({ scale, proved }: ScaleFacts, resized?: Dimensions): string {
   if (scale === undefined) {
-    return "[No scale for this model: do not calculate click positions from the image before this text. Do not use the number above.]"
+    return "No scale for this model: do not calculate click positions from the image before this text. Do not use the number above."
   }
   const doubt = proved ? "" : " (can be wrong for this model: check the first click)"
   const rule = `To get points, multiply each pixel position by ${scale}${doubt}.`
   return resized
-    ? `[image resized for this model to ${px(resized)} px. ${rule} Use this number for the image before this text, not the one above.]`
-    : `[image not resized for this model. ${rule}]`
+    ? `Image resized for this model to ${px(resized)} px. ${rule} Use this number for the image before this text, not the one above.`
+    : `Image not resized for this model. ${rule}`
 }
 
 /** The blocks for an image with a mark: the image, then the scale that counts now. */
