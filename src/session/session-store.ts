@@ -25,7 +25,6 @@
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import {
-  appendFileSync,
   copyFileSync,
   mkdirSync,
   readdirSync,
@@ -48,6 +47,7 @@ import { subagentIdentity } from "../runtime/host-session-facts.ts"
 import { NO_SIDEBAND } from "../sideband/api.ts"
 import type { SidebandReader } from "../sideband/types.ts"
 
+import { appendJsonlLine } from "./append-jsonl-line.ts"
 import { linkSessionFilesTree } from "./session-files-tree.ts"
 import { assertSafeSessionId } from "./session-id-safety.ts"
 import {
@@ -955,7 +955,7 @@ export class SessionStore {
         argv: opts.argv,
         ...lineageFields(opts.sid, opts.lineage),
       }
-      appendFileSync(indexFilePath(dir), `${JSON.stringify(indexRecord)}\n`)
+      appendJsonlLine(indexFilePath(dir), JSON.stringify(indexRecord))
     } else if (opts.existsOk) {
       const text = readFileSync(store.path, "utf-8")
       const { records } = parseLines(text)
@@ -1115,7 +1115,7 @@ export class SessionStore {
       argv: opts.argv,
       ...lineageFields(opts.dstSid, opts.lineage),
     }
-    appendFileSync(indexFilePath(dir), `${JSON.stringify(indexRecord)}\n`)
+    appendJsonlLine(indexFilePath(dir), JSON.stringify(indexRecord))
 
     // Per-sid sidecar files (tasks plugin, memory short-term scratch,
     // input draft, future plugins) live in the same directory under the
@@ -1519,7 +1519,7 @@ export class SessionStore {
         at: new Date().toISOString(),
         ...(indexBytes !== undefined ? { indexBytes } : {}),
       }
-      appendFileSync(indexMetaFilePath(this.dir), `${JSON.stringify(tombstone)}\n`)
+      appendJsonlLine(indexMetaFilePath(this.dir), JSON.stringify(tombstone))
     } catch {
       // best-effort
     }
@@ -1555,6 +1555,6 @@ export class SessionStore {
   }
 
   private write(rec: SessionRecord): void {
-    appendFileSync(this.path, `${JSON.stringify(rec)}\n`)
+    appendJsonlLine(this.path, JSON.stringify(rec))
   }
 }
