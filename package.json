@@ -198,7 +198,7 @@
   "devDependencies": {
     "@biomejs/biome": "catalog:",
     "@commitlint/cli": "^21.2.3",
-    "@minimal-agent/config": "git+ssh://git@github.com/gastonmorixe/minimal-agent-config.git#982125bbd78871d48a8d8f67bdcf82c6e8d29603",
+    "@minimal-agent/config": "git+ssh://git@github.com/gastonmorixe/minimal-agent-config.git#2619eecba55549fe6b75bb84b2e638692bfa4678",
     "@commitlint/config-conventional": "^21.2.3",
     "bun-types": "catalog:",
     "eslint-plugin-jsdoc": "catalog:",
