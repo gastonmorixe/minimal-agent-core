@@ -91,7 +91,7 @@ them (see "Work in the monorepo").
 
 ## Requirements
 
-- [Bun](https://bun.com) 1.4.4 or newer. Core runs TypeScript source
+- [Bun](https://bun.com) 1.5.0 or newer. Core runs TypeScript source
   directly, so there is no build step.
 - `git`. `bun install` reads a private git dependency
   (`@minimal-agent/config`), so it needs SSH access to GitHub. A host can
