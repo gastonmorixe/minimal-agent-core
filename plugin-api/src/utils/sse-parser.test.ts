@@ -666,20 +666,24 @@ describe("parseSse after a complete reply (todo 005 review B)", () => {
   })
 
   it("starts the grace again for more content, up to one total limit", async () => {
+    // Real sleeps: a slow CI runner makes them longer (todo 017). Each wait is
+    // 500 ms or more below the grace, and their sum is as far below the limit.
+    // The sum is longer than one grace, so the grace must start again.
     const more = {
       ...CHAT,
+      usageGraceMs: 800,
       continuesReply: (c: Chunk) => !!c.choices?.[0]?.delta?.content,
-      continueLimitMs: 1500,
+      continueLimitMs: 1600,
     }
-    const steps = [FINISH, 300, text("a"), 200, text("b"), 20, usage(9)]
-    const out = await collect(parseSse<Chunk>(timed(steps), more))
-    expect(out).toHaveLength(4)
+    const content = ["a", "b", "c", "d"].flatMap((s) => [250, text(s)])
+    const out = await collect(parseSse<Chunk>(timed([FINISH, ...content, 20, usage(9)]), more))
+    expect(out).toHaveLength(6)
     expect(out.at(-1)?.usage).toEqual({ completion_tokens: 9 })
 
     const endless = [FINISH, ...Array.from({ length: 80 }, () => [50, text("x")]).flat()]
     const t = Date.now()
     await collect(parseSse<Chunk>(timed(endless), more))
-    expect(Date.now() - t).toBeGreaterThanOrEqual(1400)
+    expect(Date.now() - t).toBeGreaterThanOrEqual(1500)
     expect(Date.now() - t).toBeLessThan(2800)
   }, 10_000)
 
