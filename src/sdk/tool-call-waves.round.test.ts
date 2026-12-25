@@ -8,11 +8,11 @@
  * @module sdk/tool-call-waves.round.test
  */
 
-import { mkdtempSync, readdirSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 
 import { closeInterruptedToolCalls } from "../agent/history-repair.ts"
 import type { ToolViewEvent } from "../agent/tool-view-port.ts"
@@ -28,7 +28,11 @@ import type { AgentEvent } from "./events.ts"
 import { type LifecyclePort, NOOP_LIFECYCLE } from "./lifecycle.ts"
 import { runToolCalls, type ToolCallHost } from "./tool-calls.ts"
 
-/** Below the 5 s limit of `bun test`, so a failure shows the diff of the values. */
+/**
+ * The limit of ONE `expectSoon` wait. The 5 s limit of `bun test` is for the
+ * full test. Thus a wait that never gets its value usually ends first and
+ * shows the diff, but some slow waits together can reach the 5 s limit.
+ */
 const SOON_LIMIT_MS = 4000
 
 /**
@@ -53,6 +57,13 @@ async function flush(rounds = 5): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise<void>((res) => setTimeout(res, 0))
 }
 
+/** The temporary folders of the current test. */
+const rigDirs: string[] = []
+
+afterEach(() => {
+  for (const dir of rigDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function look(id: string, input: Record<string, unknown> = {}): ToolUseBlock {
   return { type: "tool_use", id, name: "Look", input }
 }
@@ -69,6 +80,8 @@ interface Rig {
   /** For each call that started: the results that were saved at that time. */
   savedAtStart: Record<string, string[]>
   blobWrites: string[]
+  /** The ids of the blob writes that ended, in end order. */
+  blobsDone: string[]
   blobPeak: { value: number }
   release(id: string): void
   releaseAll(): void
@@ -86,6 +99,7 @@ interface RigOptions {
 
 function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
   const dir = mkdtempSync(join(tmpdir(), "ma-wave-round-"))
+  rigDirs.push(dir)
   const sid = `wave-${Math.random().toString(36).slice(2, 8)}`
   const store = SessionStore.open({
     sid,
@@ -123,6 +137,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
     config: { minBytesToPersist: 1, maxBlobsPerSession: opts.maxBlobs ?? 100 },
   })
   const blobWrites: string[] = []
+  const blobsDone: string[] = []
   const blobPeak = { value: 0 }
   let blobInFlight = 0
   const write = blobStore.writeAsync.bind(blobStore)
@@ -134,6 +149,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
       return await write(id, raw)
     } finally {
       blobInFlight--
+      blobsDone.push(id)
     }
   }
   const gates = new Map<string, { promise: Promise<void>; open(): void }>()
@@ -221,6 +237,7 @@ function rig(calls: readonly ToolUseBlock[], opts: RigOptions = {}): Rig {
     starts,
     savedAtStart,
     blobWrites,
+    blobsDone,
     blobPeak,
     release: (id) => gateOf(id).open(),
     releaseAll: () => {
@@ -260,8 +277,8 @@ describe("wave scheduler with the real tool round", () => {
     r.release("c")
     await expectSoon(() => outcomes(r), ["c"])
     r.release("b")
-    // b gets the post-run section after c left it: c now waits only for a.
-    await expectSoon(() => outcomes(r), ["c", "b"])
+    // The blob writes of c and b ended: the two calls now wait only for a.
+    await expectSoon(() => r.blobsDone, ["c", "b"])
     await flush()
     expect(savedIds(r)).toEqual([])
     r.release("a")
@@ -568,7 +585,7 @@ describe("wave hooks: tool.willInvoke only for a call that can start (BUG 9)", (
     expect(approval.didInvoke).not.toContain("d")
   })
 
-  test("a call that the per-input check makes serial gives its slot back (X2)", async () => {
+  test("a call that the per-input check makes serial runs alone, in order (X2)", async () => {
     const calls = [look("a"), look("b", { serial: true }), look("c")]
     const approval = countingApproval(true)
     const r = rig(calls, { cap: 2, lifecycle: approval.lifecycle })
