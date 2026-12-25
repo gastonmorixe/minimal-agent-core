@@ -64,7 +64,11 @@ function openBody() {
 type Body = string | ReadableStream<Uint8Array>
 
 /** The overlay on a fake proxy that gives one body for each request, in order. */
-function setup(bodies: ReadonlyArray<Body | Promise<Body>>, encoding: string | null = null) {
+function setup(
+  bodies: ReadonlyArray<Body | Promise<Body>>,
+  encoding: string | null = null,
+  sseTimeout?: () => AbortSignal,
+) {
   const sent: DeltaEnvelope[] = []
   const events: LogEvent[] = []
   const network = new NetworkClient({
@@ -91,6 +95,7 @@ function setup(bodies: ReadonlyArray<Body | Promise<Body>>, encoding: string | n
     sessionId: SID,
     providerId: "p",
     diagnostics: createDiagnostics({ emit: (e) => events.push(e) }, { sessionId: SID }),
+    ...(sseTimeout ? { sseTimeout } : {}),
   })
   const turn = (messages: unknown[]) =>
     client.request({
@@ -310,6 +315,54 @@ describe("the owner of a turn", () => {
       expect(session()).toMatchObject({ inFlight: false, serverPrefixHash: "h-new" })
     })
   }
+
+  it("the grace of an old turn that ends late does not set noDeltaDone on a newer turn", async () => {
+    const old = openBody()
+    const open = openBody()
+    const grace = new AbortController()
+    const { turn } = setup([old.body, open.body], null, () => grace.signal)
+    const first = await turn(Q1)
+    const oldPump = session()?.pendingCommit
+    // A complete reply with no `delta.done`: only the grace ends it.
+    old.send(`${text("old", "stop")}data: [DONE]\n\n`)
+    await first.text()
+    clearDeltaSessions()
+    await turn(Q1)
+    const owner = session()?.inFlightOwner
+
+    grace.abort()
+    await oldPump
+    expect(old.state.canceled).toBe(true)
+    expect(session()?.noDeltaDone).toBeUndefined()
+    expect(session()).toMatchObject({ inFlight: true, inFlightOwner: owner, dirty: false })
+  })
+
+  it("late headers of an old turn do not replace the pending commit of a newer turn", async () => {
+    const old = Promise.withResolvers<Body>()
+    const { turn } = setup([old.promise, openBody().body])
+    const first = turn(Q1)
+    clearDeltaSessions()
+    await turn(Q1)
+    const pump = session()?.pendingCommit
+    expect(pump).toBeDefined()
+
+    old.resolve(openBody().body)
+    await first
+    expect(session()?.pendingCommit).toBe(pump)
+  })
+
+  it("a late network error of an old turn does not end a newer turn", async () => {
+    const old = Promise.withResolvers<Body>()
+    const { turn } = setup([old.promise, openBody().body])
+    const first = turn(Q1)
+    clearDeltaSessions()
+    await turn(Q1)
+    const owner = session()?.inFlightOwner
+
+    old.reject(new Error("socket closed"))
+    await expect(first).rejects.toThrow("socket closed")
+    expect(session()).toMatchObject({ inFlight: true, inFlightOwner: owner, dirty: false })
+  })
 
   it("commitDeltaTurn and markDeltaDirty ignore an owner that is not the present one", () => {
     const done = { type: "delta.done", turn_id: "t", prefix_hash: "h-new", prefix_len: 2 } as const
