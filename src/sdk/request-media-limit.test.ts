@@ -301,6 +301,23 @@ describe("check before each send", () => {
     expect(t.warnings).toEqual([])
   })
 
+  // The seen sizes of a 3840x2160 image in the document of the provider.
+  for (const [w, h] of [
+    [2576, 1449],
+    [1456, 819],
+  ] as const) {
+    it(`21 images at the seen size ${w}x${h} stay the same`, async () => {
+      register("strict-model", "strict", STRICT)
+      const data = brokenPng(w, h)
+      const images = Array.from({ length: 21 }, () => image(data, "image/png"))
+      const t = await setup({ images, check: manyImageRule, providerId: "strict" })
+      await t.run()
+      expect(t.seen.length).toBe(1)
+      expect(imagesIn(t.seen[0])).toEqual(images)
+      expect(t.warnings).toEqual([])
+    })
+  }
+
   withBackend("22 images with one 3600x2338: resized before the send, no 400", async () => {
     register("strict-model", "strict", STRICT)
     const small = await jpeg(400, 300)

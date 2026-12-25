@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-24T22:10:00-0500"
+updated-at: "2026-12-25T08:37:02-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-image-seen"
+    type: feat
+    status: unreleased
+    detail: "Additive. New optional field MediaLimits.seen { maxSide, maxTokens, patch }: the largest image that a model sees at its own size. A provider makes a larger image smaller with no message, and the model then gives its coordinates in the smaller image. A plugin reads it as queryModelInfo()?.imageSeen (new optional field ModelInfoSnapshot.imageSeen). The key is absent when the provider gives no value: unknown. It is a constant fact of the model and does not change with the number of images. This step only adds the fact: core does not use it, and no request changes. Pictures that are larger than the seen size, as the computer use plugin sends today, still have wrong coordinates until that plugin reads the field (a later change)."
   - id: "2026-12-24-many-image-limit"
     type: fix
     status: unreleased

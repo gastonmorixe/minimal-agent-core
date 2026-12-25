@@ -112,6 +112,7 @@ export function buildModelInfoSnapshot(modelId: string, providerId?: string): Mo
     maxOutputTokens: c.maxOutputTokens,
     modalities: { ...c.modalities },
     acceptedInput,
+    ...(limits.seen ? { imageSeen: { ...limits.seen } } : {}),
     thinking: { ...c.thinking },
     effort: { levels: [...c.effort.levels], default: c.effort.default },
     caching: {

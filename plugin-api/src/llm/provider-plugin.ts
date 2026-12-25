@@ -204,6 +204,24 @@ export interface MediaLimits {
    * When it is set, the host also checks the full history before each send.
    */
   manyImages?: { threshold: number; maxDimension: number }
+  /**
+   * The largest image that the model sees at its own size. The provider makes
+   * a larger image smaller with no message, and the model then gives its
+   * coordinates in the smaller image. Over `maxDimension` a request fails.
+   *
+   * An image fits when each side, rounded up to a multiple of `patch` px, is
+   * at most `maxSide`, and `ceil(width / patch) * ceil(height / patch)` is at
+   * most `maxTokens`.
+   *
+   * This is a constant fact of the model: the number of images in a request
+   * does not change it. An image over this size can be made smaller in two
+   * places: by the host (`maxDimension`, `manyImages`) and then by the
+   * provider. A limit that the host learned from an error text can be smaller
+   * than both, and then an image at this size also changes.
+   *
+   * Absent: unknown. Do not guess a value.
+   */
+  seen?: { maxSide: number; maxTokens: number; patch: number }
 }
 
 /**

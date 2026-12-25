@@ -16,6 +16,7 @@
  * @module types/plugin
  */
 
+import type { MediaLimits } from "../llm/provider-plugin.ts"
 import type { TerminalKit } from "../utils/style-slots.ts"
 import type { ArgSpec, ExampleSpec, ManifestCli } from "./cli-contract.ts"
 import type { PluginHost } from "./host-capabilities.ts"
@@ -219,6 +220,11 @@ export interface ModelInfoSnapshot {
    * the model accepts none of its formats.
    */
   acceptedInput: { images?: string[]; documents?: string[]; audio?: string[]; video?: string[] }
+  /**
+   * The largest image that the model sees at its own size, see
+   * {@link MediaLimits.seen}. Absent: unknown.
+   */
+  imageSeen?: MediaLimits["seen"]
   /** Reasoning support. */
   thinking: { adaptive: boolean; extended: boolean; visible: boolean; interleaved: boolean }
   /** Effort levels the model accepts + the default. */
