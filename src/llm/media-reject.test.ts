@@ -84,10 +84,36 @@ describe("isMediaRejection", () => {
 
 const notSent = (kind: string, sense = "see") => ({
   type: "text" as const,
-  text: `${kind} attachment not sent: text-model does not accept media. You cannot ${sense} this ${kind}. Get the data as text if a tool can give it. If not, tell the user.`,
+  text: `${kind} attachment not sent: the provider refused a request that had media (model text-model). You cannot ${sense} this ${kind}. If you need it, get it as text with a tool, or tell the user that you cannot ${sense} it.`,
 })
 
 describe("stripAllMedia", () => {
+  for (const refusal of [
+    "unsupported document type: application/msword",
+    "unsupported content type: image/png",
+  ]) {
+    it(`does not say that the model accepts no media after "${refusal}"`, () => {
+      expect(isMediaRejection(new Error(refusal))).toBe(true)
+      const out = stripAllMedia([{ role: "user", content: [image, document] }], "vision-model")
+      const text = JSON.stringify(out.messages)
+      expect(text).not.toMatch(/(?:not|n't) (?:accept|support|take)|accepts? no\b|unsupported/i)
+      expect(text).toContain("image attachment not sent:")
+      expect(text).toContain("document attachment not sent:")
+    })
+  }
+
+  it("gives no order in the text of each of 3 old pictures", () => {
+    const old = [1, 2, 3].map((): Message => ({ role: "user", content: [image] }))
+    const out = stripAllMedia(old, "text-model")
+    expect(out.count).toBe(3)
+    for (const { content } of out.messages) {
+      const text = (content as Array<{ text: string }>)[0].text
+      // The model needs an old picture only sometimes: each action has a condition.
+      expect(text).not.toMatch(/(?:^|[.:] )(?:get|tell|ask|use|do)\b/i)
+      expect(text).toMatch(/\. If you need it, get [^.]+\.$/)
+    }
+  })
+
   it("names the correct sense for audio", () => {
     const audio = { type: "audio", source: {} } as unknown as typeof image
     const out = stripAllMedia([{ role: "user", content: [audio] }], "text-model")
