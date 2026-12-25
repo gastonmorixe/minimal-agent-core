@@ -98,11 +98,15 @@ export async function runToolCalls(
     normalizeMaxConcurrentToolCalls(host.maxConcurrentToolCalls) ??
     DEFAULT_MAX_CONCURRENT_TOOL_CALLS
   const policy = host.executor.concurrency
+  // The core calls this function one time for each answer with tool calls. A
+  // random id does not repeat after a resume or in another process. The round
+  // number and the message id of the provider can repeat or be absent.
+  const answerId = crypto.randomUUID()
   if (cap > 1 && policy && hasWave(policy, toolBlocks)) {
     const { runToolCallsInWaves } = await import("./tool-call-waves.ts")
-    return runToolCallsInWaves(host, toolBlocks, signal, { cap, policy })
+    return runToolCallsInWaves(host, toolBlocks, signal, { cap, policy, answerId })
   }
-  return runToolCallsSerially(host, toolBlocks, signal)
+  return runToolCallsSerially(host, toolBlocks, signal, answerId)
 }
 
 /**
@@ -128,10 +132,11 @@ function hasWave(policy: ToolConcurrencyPolicy, toolBlocks: readonly ToolUseBloc
   return false
 }
 
-/** Bind progress to one call before the executor starts, outside result ordering. */
-export function callContext(host: ToolCallHost, callId: string): ToolExecContext {
+/** Bind the answer id and progress to one call before the executor starts, outside result ordering. */
+export function callContext(host: ToolCallHost, callId: string, answerId: string): ToolExecContext {
   return {
     ...host.context?.(),
+    answerId,
     progress: (progress) => host.emit({ type: "tool_progress", callId, progress }),
   }
 }
@@ -141,6 +146,7 @@ async function runToolCallsSerially(
   host: ToolCallHost,
   toolBlocks: readonly ToolUseBlock[],
   signal: AbortSignal | undefined,
+  answerId: string,
 ): Promise<ToolResultBlock[]> {
   const results: ToolResultBlock[] = []
   for (const tool of toolBlocks) {
@@ -154,7 +160,8 @@ async function runToolCallsSerially(
     }
     host.emit({ type: "status", phase: "running_tool", toolName: tool.name })
     const startedAt = host.now()
-    const result = await host.executor.execute(tool, signal, callContext(host, tool.id))
+    const context = callContext(host, tool.id, answerId)
+    const result = await host.executor.execute(tool, signal, context)
     const durationMs = Math.max(0, host.now() - startedAt)
     results.push(deliverToolResult(host, tool, inputSummary, result, durationMs))
   }

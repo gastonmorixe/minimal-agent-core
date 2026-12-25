@@ -57,6 +57,8 @@ export interface WaveOptions {
   cap: number
   /** The two-step concurrency-safe decision. */
   policy: ToolConcurrencyPolicy
+  /** The id of the model answer that holds the batch (`ToolExecContext.answerId`). */
+  answerId: string
 }
 
 /** A queued call that did not start because the run was aborted. */
@@ -358,7 +360,7 @@ export async function runToolCallsInWaves(
     }
     try {
       execStart = host.now()
-      const context = callContext(host, tool.id)
+      const context = callContext(host, tool.id, opts.answerId)
       let result: ToolExecResult
       try {
         result = await host.executor.execute(

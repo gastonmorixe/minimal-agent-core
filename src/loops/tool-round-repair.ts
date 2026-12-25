@@ -116,18 +116,21 @@ export function roundRepair(
  * @param tool - The tool call (name and id).
  * @param input - The input to run with.
  * @param repaired - The result of {@link roundRepair}.
+ * @param answerId - The id of the model answer. Omitted: no `answer_id`.
  * @returns The trigger.
  */
 export function roundTrigger(
   tool: Pick<ToolUseBlock, "name" | "id">,
   input: Record<string, unknown>,
   repaired: RoundRepair,
+  answerId?: string,
 ): ToolTrigger {
   return {
     type: "tool",
     name: tool.name,
     input,
     tool_use_id: tool.id,
+    ...(answerId ? { answer_id: answerId } : {}),
     ...(repaired.raw ? { rawInput: repaired.raw } : {}),
   }
 }

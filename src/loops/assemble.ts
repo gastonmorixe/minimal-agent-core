@@ -259,6 +259,7 @@ export class ToolExecutorAdapter implements ToolExecutor {
       ...(agentId ? { agentId } : {}),
       ...(leadSid ? { leadSid } : {}),
       ...(context?.sid ? { sid: context.sid } : {}),
+      ...(context?.answerId ? { answerId: context.answerId } : {}),
       ...(context?.text ? { text: context.text } : {}),
       ...(context?.gates ? { gates: context.gates } : {}),
       ...(context?.concurrent === true ? { concurrent: true } : {}),

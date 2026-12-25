@@ -110,6 +110,15 @@ export type TUITrigger =
       /** The tool_use id from the wire protocol. */
       tool_use_id: string
       /**
+       * The answer of the model that this call came in. Each tool call of one
+       * answer has the same value, also when core runs the call again after
+       * `recover()`. Each other answer has a different value, also after a
+       * resume and in a sub-agent. The model wrote all the calls of one answer
+       * before it saw a result of them. Opaque: only compare it for equality.
+       * It has no order. Absent: the host does not know the answer.
+       */
+      answer_id?: string
+      /**
        * The input before the core repair (`x-ma-repair`), same shape as
        * `input`, a deep copy. Absent when core repaired no field. A handler
        * reads it to refuse a repaired value for a risky action.

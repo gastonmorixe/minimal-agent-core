@@ -101,6 +101,12 @@ export interface ToolExecResult {
  */
 export interface ToolExecContext {
   sid?: string
+  /**
+   * The id of the model answer that this call came in (`answer_id` of the
+   * tool trigger). `runToolCalls` makes one for each answer. It is not saved
+   * and not sent to the model.
+   */
+  answerId?: string
   /** Report a transient update for this call to a subscribed host. */
   progress?: (update: ToolProgressEvent["progress"]) => void
   /**

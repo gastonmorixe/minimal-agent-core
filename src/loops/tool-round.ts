@@ -145,6 +145,8 @@ export interface ToolRoundContext extends RepairFields {
   leadSid?: string
   /** Session id for the tool hook payloads (from the core `sessionFacts`). */
   sid?: string
+  /** The id of the model answer of this call, for the plugin trigger. Omitted: not known. */
+  answerId?: string
   /**
    * Env values for a spawned tool (spec S24). Forwarded to
    * {@link executeTool} unchanged. This module never reads `process.stdout`.
@@ -710,7 +712,7 @@ export async function executeToolRound(
           // handlers may draw their own interactive UI; we do not preview
           // their stdout here.
           const pluginResult = await ctx.loader.dispatch(
-            roundTrigger(tool, execInput, repaired),
+            roundTrigger(tool, execInput, repaired, ctx.answerId),
             process.cwd(),
             // Forward the per-turn AbortSignal so Esc / Ctrl+C can
             // cancel a long-running plugin tool (Fetch, WebSearch, …).
