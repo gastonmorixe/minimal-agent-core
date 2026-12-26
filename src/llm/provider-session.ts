@@ -17,6 +17,8 @@
  * @module llm/provider-session
  */
 
+import { tryResolveProviderAuth } from "../auth/auth-strategies.ts"
+
 import { modelShortLabel } from "./model-label.ts"
 import { resolveModel } from "./model-registry.ts"
 import { findProviderPlugin, type ProviderSessionInfo } from "./provider-plugin.ts"
@@ -93,6 +95,19 @@ export async function resolveProviderSessionInfo(
 }
 
 /**
+ * The locked refresh of one stored credential, for a prime that finds an
+ * expired token (`ProviderSessionContext.refreshStoredOAuth`, todo 030). It is
+ * the same refresh that a model request uses after a 401.
+ */
+async function refreshStoredOAuth(
+  providerId: string,
+  credentialName: string,
+): Promise<{ token: string } | null> {
+  const auth = tryResolveProviderAuth(providerId, "", credentialName)
+  return auth?.kind === "oauth" && auth.refresh ? auth.refresh() : null
+}
+
+/**
  * Warm the selected provider's session-metadata cache. Routes to the
  * model's plugin's {@link ProviderPlugin.primeSessionInfo} (or no-ops
  * when the plugin doesn't declare one — providers whose cache fills from
@@ -116,11 +131,13 @@ export async function primeProviderSessionInfo(
   }
   const plugin = findProviderPlugin(resolvedProviderId)
   if (!plugin?.primeSessionInfo) return
+  const pluginId = plugin.id
   try {
     await plugin.primeSessionInfo({
       modelId,
       signal: opts.signal,
       networkClient: opts.networkClient,
+      refreshStoredOAuth: (name) => refreshStoredOAuth(pluginId, name),
       ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
       ...(opts.authKind !== undefined ? { authKind: opts.authKind } : {}),
     })

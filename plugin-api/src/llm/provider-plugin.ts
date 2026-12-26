@@ -480,6 +480,20 @@ export interface ProviderSessionContext {
    * key; when `"api-key"`, it must not read a stored OAuth token.
    */
   authKind?: "api-key" | "oauth"
+  /**
+   * Refresh the stored OAuth credential with this name, and give the new
+   * access token. The host holds the refresh lock of the credential, uses the
+   * token of a different session that did the refresh first, and writes the
+   * result to its store. It gives `null` when the credential has no refresh,
+   * and rejects when the refresh fails.
+   *
+   * Only {@link ProviderPlugin.primeSessionInfo} gets it. A prime must not
+   * send its own refresh request: that request has no lock, and the store
+   * does not get the result. When the field is absent (an older host), do not
+   * refresh. The call takes no abort signal: a refresh that started must end,
+   * so that its result is stored. A caller with a time limit stops its wait.
+   */
+  refreshStoredOAuth?: (credentialName: string) => Promise<{ token: string } | null>
 }
 
 /**

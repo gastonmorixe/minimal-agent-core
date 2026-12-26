@@ -7,6 +7,10 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2026-12-25T19:55:53-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-prime-stored-refresh"
+    type: feat
+    status: unreleased
+    detail: "Additive. New optional field refreshStoredOAuth(credentialName) on ProviderSessionContext (todo 030). primeProviderSessionInfo gives it to ProviderPlugin.primeSessionInfo. It is the refresh that a model request uses after a 401: it holds the lock of the credential, uses the token of a session that did the refresh first, and stores the result. It gives null for a credential with no refresh. A prime that finds an expired token uses it and sends no refresh request of its own. fetchSessionInfo does not get it."
   - id: "2026-12-25-watchdog-abort-listener"
     type: fix
     status: unreleased

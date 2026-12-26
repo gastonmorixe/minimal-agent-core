@@ -5,7 +5,13 @@
  * @module llm/provider-session.test
  */
 
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 import { afterEach, describe, expect, it } from "bun:test"
+
+import { AuthStore, resetDefaultAuthStoreForTests } from "../auth/auth-store.ts"
 
 import type { Capabilities } from "./capabilities.ts"
 import { clearModelRegistry, registerModel } from "./model-registry.ts"
@@ -170,6 +176,61 @@ describe("primeProviderSessionInfo", () => {
     expect(calls).toBe(1)
     expect(sawModelId).toBe("m-prime")
     expect(sawSignal).toBe(ac.signal)
+  })
+
+  it("gives the prime a refresh that stores the new token of the named credential", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-prime-refresh-"))
+    const prevAuthFile = process.env.MINIMAL_AGENT_AUTH_FILE
+    process.env.MINIMAL_AGENT_AUTH_FILE = join(dir, "auth.jsonc")
+    resetDefaultAuthStoreForTests()
+    try {
+      const store = new AuthStore({ path: join(dir, "auth.jsonc") })
+      store.set("prime-svc", "one", { accessToken: "one-old" })
+      store.set("prime-svc", "two", { accessToken: "two-old" })
+      registerFakeModel("m-refresh", "provr")
+      const unused = (): never => {
+        throw new Error("not used")
+      }
+      let token: string | undefined
+      let missing: unknown
+      registerProviderPlugin({
+        id: "provr",
+        displayName: "R",
+        shortCode: "r",
+        register() {},
+        oauthLogin: {
+          serviceId: "prime-svc",
+          displayName: "Prime",
+          config: unused,
+          buildCredential: unused,
+          readAuth: (s) => ({ kind: "oauth", token: String(s.accessToken) }),
+          refreshCredential: async (s) => ({
+            credential: {
+              serviceId: "prime-svc",
+              displayName: "Prime",
+              secrets: { accessToken: String(s.accessToken).replace("old", "new") },
+            },
+            result: { accessToken: "", refreshToken: "", expiresAt: 0, scopes: [] },
+          }),
+        },
+        async primeSessionInfo(ctx) {
+          token = (await ctx.refreshStoredOAuth?.("two"))?.token
+          missing = await ctx.refreshStoredOAuth?.("absent")
+        },
+      })
+
+      await primeProviderSessionInfo("m-refresh")
+      expect(token).toBe("two-new")
+      expect(missing).toBeNull()
+      const saved = new AuthStore({ path: join(dir, "auth.jsonc") })
+      expect(saved.getSecrets("prime-svc", "two")).toEqual({ accessToken: "two-new" })
+      expect(saved.getSecrets("prime-svc", "one")).toEqual({ accessToken: "one-old" })
+    } finally {
+      if (prevAuthFile === undefined) delete process.env.MINIMAL_AGENT_AUTH_FILE
+      else process.env.MINIMAL_AGENT_AUTH_FILE = prevAuthFile
+      resetDefaultAuthStoreForTests()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it("no-ops when the provider declares no primeSessionInfo", async () => {
