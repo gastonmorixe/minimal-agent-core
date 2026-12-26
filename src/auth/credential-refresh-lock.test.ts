@@ -248,7 +248,10 @@ process.exit(0)
 // ---------------------------------------------------------------------------
 
 /** Register a provider whose refresh is `refresh`, and give the stored closure. */
-function closureFor(refresh: (secrets: AuthSecretBag) => Promise<AuthSecretBag>) {
+function closureFor(
+  refresh: (secrets: AuthSecretBag) => Promise<AuthSecretBag>,
+  opts: { resultServiceId?: string; readAuth?: OAuthLoginProvider["readAuth"] } = {},
+) {
   const unused = () => {
     throw new Error("not used")
   }
@@ -257,9 +260,13 @@ function closureFor(refresh: (secrets: AuthSecretBag) => Promise<AuthSecretBag>)
     displayName: "Lock OAuth",
     config: unused,
     buildCredential: unused,
-    readAuth: (s) => ({ kind: "oauth", token: String(s.accessToken) }),
+    readAuth: opts.readAuth ?? ((s) => ({ kind: "oauth", token: String(s.accessToken) })),
     refreshCredential: async (s) => ({
-      credential: { serviceId: SERVICE, displayName: "Lock OAuth", secrets: await refresh(s) },
+      credential: {
+        serviceId: opts.resultServiceId ?? SERVICE,
+        displayName: "Lock OAuth",
+        secrets: await refresh(s),
+      },
       result: { accessToken: "", refreshToken: "", expiresAt: 0, scopes: [] },
     }),
   }
@@ -312,6 +319,141 @@ describe("stored OAuth refresh", () => {
     store.set(SERVICE, CRED, secretsOf(2))
     expect(await refresh()).toEqual({ token: "at-3" })
     expect(sent).toEqual(["rt-2"])
+  })
+})
+
+describe("a login or a logout while the refresh request runs", () => {
+  const accountB = { tokenType: "oauth", accessToken: "b-at", refreshToken: "b-rt" }
+
+  it("keeps the login of a different account and uses its token", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    const refresh = closureFor(async () => {
+      store.set(SERVICE, CRED, accountB)
+      return secretsOf(2)
+    })
+    expect(await refresh()).toEqual({ token: "b-at" })
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(accountB)
+  })
+
+  it("keeps a login that came during the wait for the lock, and sends no request", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    let calls = 0
+    const refresh = closureFor(async () => {
+      calls++
+      return secretsOf(2)
+    })
+    const lock = credentialRefreshLockPath(store.path, SERVICE, CRED)
+    writeFileSync(lock, String(process.pid))
+    const done = refresh()
+    await Bun.sleep(60)
+    store.set(SERVICE, CRED, accountB)
+    rmSync(lock)
+    expect(await done).toEqual({ token: "b-at" })
+    expect(calls).toBe(0)
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(accountB)
+  })
+
+  it("writes nothing after a logout, and the turn ends with the token in memory", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    const sent: unknown[] = []
+    const refresh = closureFor(async (s) => {
+      sent.push(s.refreshToken)
+      store.remove(SERVICE, CRED)
+      return secretsOf(sent.length + 1)
+    })
+    expect(await refresh()).toEqual({ token: "at-2" })
+    expect(store.list()).toEqual([])
+    // A second refresh in the same turn sends the rotated token.
+    expect(await refresh()).toEqual({ token: "at-3" })
+    expect(sent).toEqual(["rt-1", "rt-2"])
+    expect(store.list()).toEqual([])
+  })
+
+  it("keeps a new refresh token that has the same access token", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    const sent: unknown[] = []
+    const relogin = { ...secretsOf(1), refreshToken: "rt-relogin" }
+    const refresh = closureFor(async (s) => {
+      sent.push(s.refreshToken)
+      if (sent.length === 1) store.set(SERVICE, CRED, relogin)
+      return secretsOf(sent.length + 1)
+    })
+    expect(await refresh()).toEqual({ token: "at-2" })
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(relogin)
+    // The next refresh sends the new refresh token and stores its result.
+    expect(await refresh()).toEqual({ token: "at-3" })
+    expect(sent).toEqual(["rt-1", "rt-relogin"])
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(secretsOf(3))
+  })
+
+  it("keeps a login when no access token can be read before or after it", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    let readable = true
+    const refresh = closureFor(
+      async () => {
+        store.set(SERVICE, CRED, accountB)
+        return secretsOf(2)
+      },
+      {
+        readAuth: (s) => (readable ? { kind: "oauth", token: String(s.accessToken) } : null),
+      },
+    )
+    readable = false
+    await expect(refresh()).rejects.toThrow("not usable")
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(accountB)
+  })
+
+  it("stores a rotated token when no access token can be read and nothing changed", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    let readable = true
+    const refresh = closureFor(async () => secretsOf(2), {
+      readAuth: (s) => (readable ? { kind: "oauth", token: String(s.accessToken) } : null),
+    })
+    readable = false
+    await expect(refresh()).rejects.toThrow("not usable")
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(secretsOf(2))
+  })
+
+  it("stores the result when the provider changes the secrets object that it got", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    const refresh = closureFor(async (s) => Object.assign(s, secretsOf(2)))
+    expect(await refresh()).toEqual({ token: "at-2" })
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(secretsOf(2))
+  })
+
+  it("stores the result in the entry that was read when the provider returns another service id", async () => {
+    store.set(SERVICE, CRED, secretsOf(1))
+    const sent: unknown[] = []
+    const refresh = closureFor(
+      async (s) => {
+        sent.push(s.refreshToken)
+        return secretsOf(sent.length + 1)
+      },
+      { resultServiceId: "lock-other-svc" },
+    )
+    expect(await refresh()).toEqual({ token: "at-2" })
+    expect(await refresh()).toEqual({ token: "at-3" })
+    // The rotated refresh token is not lost.
+    expect(sent).toEqual(["rt-1", "rt-2"])
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(secretsOf(3))
+    expect(store.list("lock-other-svc")).toEqual([])
+  })
+})
+
+describe("AuthStore.setIf", () => {
+  it("gives the stored secrets to the check and writes only when it agrees", () => {
+    const seen: unknown[] = []
+    const accept = (answer: boolean) => (current: unknown) => {
+      seen.push(current)
+      return answer
+    }
+    expect(store.setIf(SERVICE, CRED, secretsOf(1), accept(false))).toBe(false)
+    expect(store.list()).toEqual([])
+    expect(store.setIf(SERVICE, CRED, secretsOf(1), accept(true))).toBe(true)
+    expect(store.setIf(SERVICE, CRED, secretsOf(2), accept(false))).toBe(false)
+    expect(seen).toEqual([null, null, secretsOf(1)])
+    expect(store.getSecrets(SERVICE, CRED)).toEqual(secretsOf(1))
+    expect(lockFiles()).toEqual([])
   })
 })
 

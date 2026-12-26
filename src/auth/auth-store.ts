@@ -401,6 +401,25 @@ export class AuthStore {
     return this.locked(() => this.upsert(providerId, name, secrets))
   }
 
+  /**
+   * {@link set}, but only when `accept` agrees with the secrets that are
+   * stored now (`null`: no entry). The check and the write hold the store
+   * lock, so no other write comes between them. `accept` must not write to
+   * the store. Returns `true` when the entry was written.
+   */
+  setIf(
+    providerId: string,
+    name: string,
+    secrets: SecretBag,
+    accept: (current: SecretBag | null) => boolean,
+  ): boolean {
+    return this.locked(() => {
+      if (!accept(this.getSecrets(providerId, name))) return false
+      this.upsert(providerId, name, secrets)
+      return true
+    })
+  }
+
   private upsert(providerId: string, name: string, secrets: SecretBag): AuthEntry {
     const id = normalizeProviderId(providerId)
     const displayName = normalizeName(name)

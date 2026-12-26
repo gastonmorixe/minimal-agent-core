@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T19:55:53-0500"
+updated-at: "2026-12-25T20:09:17-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-refresh-keeps-login"
+    type: fix
+    status: unreleased
+    detail: "An OAuth refresh no longer writes over a login or a logout that came while its request ran. Before, a login as account B during the refresh of account A left the tokens of A in the store, and a logout was undone. New method AuthStore.setIf(providerId, name, secrets, accept) checks and writes under the store lock. The refresh stores its result only when the entry still has the exact secrets that were sent, and else uses the newer stored token. After a logout the turn that runs can use the new token, but nothing is written. The result goes to the entry that was read, also when the provider returns a different service id."
   - id: "2026-12-25-quota-wait-text"
     type: fix
     status: unreleased

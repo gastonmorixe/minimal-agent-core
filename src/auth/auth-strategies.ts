@@ -8,6 +8,8 @@
  * @module auth-strategies
  */
 
+import { isDeepStrictEqual } from "node:util"
+
 import { findModelByTags, listRegisteredModels } from "../llm/model-registry.ts"
 import type { ProviderAuth } from "../llm/provider.ts"
 import {
@@ -471,6 +473,13 @@ type RefreshedCredential = Awaited<ReturnType<NonNullable<OAuthLoginProvider["re
  * (todo 018). When the stored token changed during the wait for the lock, a
  * different session did the refresh: use its token and send no request.
  *
+ * The login command does not take that lock, so a login or a logout can come
+ * while the request runs. It wins: the result is stored only when the entry
+ * still has the exact secrets that were sent. The full secrets are compared,
+ * not only the access token, because core does not know which field holds the
+ * refresh token. After a logout, the turn that runs can use the new token,
+ * but nothing is written.
+ *
  * The first read must stay before the first `await`. The 401 recovery compares
  * the stored token with the rejected one and calls this closure in one step,
  * so `before` is the rejected token. One exception: a peer token that was
@@ -508,9 +517,11 @@ function buildStoredOAuthRefresh(opts: {
     return withCredentialRefreshLock(store.path, provider.serviceId, credentialName, async () => {
       const peer = changedToken(before)
       if (peer) return peer
+      // The provider gets a copy, so a change to it cannot break the check below.
+      const sent = read()
       let refreshed: RefreshedCredential | undefined
       try {
-        refreshed = await provider.refreshCredential?.(read(), {
+        refreshed = await provider.refreshCredential?.(structuredClone(sent), {
           networkClient: defaultNetworkClient,
         })
       } catch (err) {
@@ -521,8 +532,16 @@ function buildStoredOAuthRefresh(opts: {
         throw withReloginHint(err, opts.providerId, credentialName)
       }
       if (!refreshed) throw new Error(`provider "${provider.serviceId}" does not support refresh`)
-      store.set(refreshed.credential.serviceId, credentialName, refreshed.credential.secrets)
-      lastSecrets = refreshed.credential.secrets
+      // Write to the entry that was read, also when the provider returns a
+      // different service id: the next refresh reads this entry, and an old
+      // refresh token there can be of no use.
+      const { secrets } = refreshed.credential
+      const stored = store.setIf(provider.serviceId, credentialName, secrets, (current) =>
+        isDeepStrictEqual(current, sent),
+      )
+      const newer = stored ? undefined : changedToken(tokenOf(sent))
+      if (newer) return newer
+      lastSecrets = secrets
       const token = tokenOf(lastSecrets)
       if (token === undefined) {
         throw new Error(`provider "${provider.serviceId}" refreshed credential is not usable`)
