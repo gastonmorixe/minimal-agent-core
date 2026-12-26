@@ -6,6 +6,8 @@
  * @module llm/transport/status-heartbeat.test
  */
 
+import { join } from "node:path"
+
 import { describe, expect, it } from "bun:test"
 
 import { waitForCompactQuota } from "../../agent/run-compact-quota-wait.ts"
@@ -144,6 +146,67 @@ describe("waitBeforeRetry heartbeat (status port)", () => {
     expect(updates.every((u) => u.heartbeat === true && u.phase === "waiting_for_quota")).toBe(true)
     expect(beats).toEqual(updates)
     expect(cleared).toBe(1)
+  })
+})
+
+/**
+ * The warnings of quota waits that start at one fixed time, from a child
+ * process with a fixed time zone. Bun keeps a change of `process.env.TZ` for
+ * the test files that run later, so this process does not change it.
+ */
+function quotaWarnings(tz: string, waits: { delayMs: number; reset: boolean }[]): string[] {
+  const src = (p: string): string => JSON.stringify(join(import.meta.dir, p))
+  const script = `
+import { createDiagnostics } from ${src("../../diagnostics/hub.ts")}
+import { waitBeforeRetry } from ${src("./retry.ts")}
+for (const { delayMs, reset } of ${JSON.stringify(waits)}) {
+  const start = Date.UTC(2026, 11, 20, 4, 30)
+  let now = start
+  const clock = { now: () => now, sleep: async (ms) => { now += ms } }
+  await waitBeforeRetry({
+    error: {
+      errorClass: "recoverable", recovery: "wait_for_quota", cause: "rate_limit_error",
+      error: new Error("quota"), ...(reset ? { resetAt: start + delayMs } : {}),
+    },
+    nextAttempt: 2, delayMs, curve: "quota", elapsedMs: 0, policy: { clock },
+    diagnostics: createDiagnostics({ emit: (e) => console.log(e.message) }),
+  })
+}`
+  const child = Bun.spawnSync([process.execPath, "-e", script], {
+    env: { ...process.env, TZ: tz },
+    stderr: "inherit",
+  })
+  return child.stdout.toString().trim().split("\n")
+}
+
+describe("waitBeforeRetry quota warning text (todo 029)", () => {
+  const MINUTE = { delayMs: 60_000, reset: true }
+  const FIVE_DAYS = { delayMs: 475_200_000, reset: true }
+  const line = (after: string): string =>
+    `rate_limit_error: waiting for quota reset, attempt 2 after ${after}, 0ms elapsed`
+
+  it("gives the time of a reset today, and also the date of a later reset", () => {
+    // 04:30 UTC is 23:30 of the day before in New York.
+    expect(quotaWarnings("America/New_York", [MINUTE, FIVE_DAYS])).toEqual([
+      line("1m 0s (reset at 23:31)"),
+      line("5d 12h (reset at Fri 25 Dec 11:30)"),
+    ])
+  })
+
+  it("gives the date of a short wait that ends after local midnight", () => {
+    const hour = { delayMs: 3_600_000, reset: true }
+    expect(quotaWarnings("America/New_York", [hour])).toEqual([
+      line("1h 0m (reset at Sun 20 Dec 00:30)"),
+    ])
+    expect(quotaWarnings("UTC", [hour])).toEqual([line("1h 0m (reset at 05:30)")])
+  })
+
+  it("gives only the length of a wait with no reset time", () => {
+    const waits = [
+      { delayMs: 1_500, reset: false },
+      { delayMs: 475_200_000, reset: false },
+    ]
+    expect(quotaWarnings("UTC", waits)).toEqual([line("1.5s"), line("5d 12h")])
   })
 })
 

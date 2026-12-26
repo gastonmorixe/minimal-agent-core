@@ -100,6 +100,25 @@ function formatElapsedLong(ms: number): string {
   return `${seconds}s`
 }
 
+/** Format a wait: `1.5s` below one minute, then `1m 0s` or `5d 12h`. */
+function formatDelay(ms: number): string {
+  return ms >= 60_000 ? formatElapsedLong(ms) : `${(ms / 1000).toFixed(1)}s`
+}
+
+/**
+ * Format a quota reset as local time: `18:38` when it is today, else with the
+ * date, `Fri 25 Dec 18:38`. A clock time alone does not say which day.
+ */
+function formatResetTime(resetAtMs: number, nowMs: number): string {
+  const at = new Date(resetAtMs)
+  const pad = (n: number): string => String(n).padStart(2, "0")
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`
+  if (at.toDateString() === new Date(nowMs).toDateString()) return time
+  // `toDateString` is always English: `Fri Dec 25 2026`.
+  const [weekday, month] = at.toDateString().split(" ")
+  return `${weekday} ${at.getDate()} ${month} ${time}`
+}
+
 /** One wait before the next attempt. */
 export interface RetryWait {
   /** The error that failed the last attempt. */
@@ -132,9 +151,14 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
   const retries = nextAttempt - 1
   const sustained = retries > 1 && (retries - 1) % RETRY_SUSTAINED_WARN_EVERY === 0
   const what = curve === "quota" ? "waiting for quota reset" : `${curve} retry`
+  const clock = w.policy?.clock ?? SYSTEM_CLOCK
+  const reset =
+    curve === "quota" && c.resetAt !== undefined && Number.isFinite(c.resetAt)
+      ? ` (reset at ${formatResetTime(c.resetAt, clock.now())})`
+      : ""
   w.diagnostics.warn(
     "api.retry",
-    `${c.cause}: ${what}, attempt ${nextAttempt} after ${(delayMs / 1000).toFixed(1)}s, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
+    `${c.cause}: ${what}, attempt ${nextAttempt} after ${formatDelay(delayMs)}${reset}, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
     {
       "error-type": c.cause,
       "error-class": c.errorClass,
@@ -163,7 +187,6 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
     ...(curve === "quota" && c.resetAt !== undefined ? { resetAt: c.resetAt } : {}),
   }
   const status = (w.policy?.statusPort ?? NOOP_STATUS_PORT).open(fields)
-  const clock = w.policy?.clock ?? SYSTEM_CLOCK
   try {
     // SPEC-FLEET-8: a long wait reports the time left every 30 s, on the
     // port and on the event channel, so a watcher sees a live process.
