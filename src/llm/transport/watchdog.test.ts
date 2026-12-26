@@ -9,6 +9,8 @@
  * @module llm/transport/watchdog.test
  */
 
+import { getEventListeners } from "node:events"
+
 import { describe, expect, it } from "bun:test"
 
 import type { CanonicalEvent } from "../canonical-events.ts"
@@ -792,4 +794,76 @@ describe("withStreamWatchdog", () => {
     expect(caught?.stallSubPhase).toBe("pre-headers")
     expect(stall?.budgetMs).toBe(50)
   }, 15_000)
+})
+
+describe("withStreamWatchdog: the abort listener of the caller (todo 032)", () => {
+  const STOP: CanonicalEvent = { type: "message_stop" }
+  const listeners = (ac: AbortController): number => getEventListeners(ac.signal, "abort").length
+
+  it("leaves no listener after many streams on one signal", async () => {
+    const ac = new AbortController()
+    let during = 0
+    for (let i = 0; i < 50; i++) {
+      for await (const _ of withStreamWatchdog(attempt([START, STOP]), { signal: ac.signal })) {
+        during = Math.max(during, listeners(ac))
+      }
+    }
+    expect(during).toBe(1)
+    expect(listeners(ac)).toBe(0)
+  })
+
+  it("leaves no listener after an error, a truncation and an early stop", async () => {
+    const ac = new AbortController()
+    const opts = { signal: ac.signal }
+    const broken = async function* (): AsyncIterable<CanonicalEvent> {
+      yield START
+      throw new Error("wire broke")
+    }
+    await expect(collect(withStreamWatchdog(broken, opts))).rejects.toThrow("wire broke")
+    expect(listeners(ac)).toBe(0)
+
+    await expect(collect(withStreamWatchdog(attempt([START]), opts))).rejects.toThrow(
+      "without message_stop",
+    )
+    expect(listeners(ac)).toBe(0)
+
+    for await (const _ of withStreamWatchdog(attempt([START, STOP]), opts)) break
+    expect(listeners(ac)).toBe(0)
+  })
+
+  it("leaves no listener after a watchdog limit and a post-stop close", async () => {
+    const ac = new AbortController()
+    const stalled = withStreamWatchdog(attempt([START], { stall: true }), {
+      signal: ac.signal,
+      streamIdleTimeoutMs: 50,
+    })
+    await expect(collect(stalled)).rejects.toMatchObject({ streamErrorType: "stream_idle" })
+    expect(listeners(ac)).toBe(0)
+
+    const open = withStreamWatchdog(attempt([START, STOP], { stall: true }), {
+      signal: ac.signal,
+      postStopGraceMs: 50,
+    })
+    expect(await collect(open)).toEqual([START, STOP])
+    expect(listeners(ac)).toBe(0)
+  }, 15_000)
+
+  it("a caller abort still stops the stream and leaves no listener", async () => {
+    const ac = new AbortController()
+    let inner: AbortSignal | undefined
+    const stream = withStreamWatchdog(
+      (signal) => {
+        inner = signal
+        return attempt([START], { stall: true })(signal)
+      },
+      { signal: ac.signal },
+    )
+    const done = collect(stream)
+    await Bun.sleep(5)
+    expect(listeners(ac)).toBe(1)
+    ac.abort()
+    await expect(done).rejects.toMatchObject({ name: "AbortError" })
+    expect(inner?.aborted).toBe(true)
+    expect(listeners(ac)).toBe(0)
+  })
 })

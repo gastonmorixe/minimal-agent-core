@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T15:27:55-0500"
+updated-at: "2026-12-25T19:55:53-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-watchdog-abort-listener"
+    type: fix
+    status: unreleased
+    detail: "withStreamWatchdog removes its abort listener from the signal of the caller at each end of the stream: a normal end, an error, a watchdog limit, a post-stop close, an abort and an early stop of the consumer (todo 032). Before, each model call of a turn left one listener on the signal until the turn ended."
   - id: "2026-12-25-oauth-refresh-lock"
     type: fix
     status: unreleased

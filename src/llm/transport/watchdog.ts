@@ -295,9 +295,12 @@ export async function* withStreamWatchdog(
   let headersWaitBodyTimeout: number | undefined = opts.headersWaitBodyTimeoutMs
 
   const ac = new AbortController()
+  // The signal of the caller lives longer than one attempt, so the `finally`
+  // block below removes this listener (todo 032).
+  const onCallerAbort = (): void => ac.abort()
   if (opts.signal) {
     if (opts.signal.aborted) ac.abort()
-    else opts.signal.addEventListener("abort", () => ac.abort(), { once: true })
+    else opts.signal.addEventListener("abort", onCallerAbort, { once: true })
   }
 
   const startedAt = Date.now()
@@ -450,6 +453,7 @@ export async function* withStreamWatchdog(
     throw err
   } finally {
     clearInterval(timer)
+    opts.signal?.removeEventListener("abort", onCallerAbort)
   }
 
   if (!messageStopReceived) {
