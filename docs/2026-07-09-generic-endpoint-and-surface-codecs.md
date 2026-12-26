@@ -127,7 +127,7 @@ ma --provider generic-endpoint \
 
 ## Two gotchas found against a live local server (MLX / Qwen)
 
-Debugging a real endpoint (`http://192.168.1.40:8000`, an MLX server) surfaced
+Debugging a real endpoint (`http://192.0.2.10:8000`, an MLX server) surfaced
 two bugs that would hit any local runtime (LM Studio, vLLM, MLX):
 
 1. **Non-standard stream chunks crashed the translator.** The MLX server opens

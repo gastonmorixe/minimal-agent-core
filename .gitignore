@@ -23,3 +23,12 @@ tmp/
 .DS_Store
 *.swp
 *.swo
+
+# secrets and request logs (never commit)
+.env
+.env.*
+!.env.example
+auth.json*
+*.pem
+*.key
+request-log-*.jsonl*

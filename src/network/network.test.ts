@@ -101,7 +101,7 @@ describe("network", () => {
     const httpRes = await client.request({
       label: "t.http",
       method: "GET",
-      url: "http://192.168.1.40:8000/v1/chat/completions",
+      url: "http://192.168.1.5:8000/v1/chat/completions",
     })
     const httpsRes = await client.request({
       label: "t.https",
@@ -126,7 +126,7 @@ describe("network", () => {
     const res = await client.request({
       label: "t.pinned",
       method: "GET",
-      url: "http://192.168.1.40:8000/v1/chat/completions",
+      url: "http://192.168.1.5:8000/v1/chat/completions",
       protocol: "h3",
     })
     expect(res.transport.id).toBe("h3")
@@ -138,13 +138,13 @@ describe("network", () => {
     const res = await client.request({
       label: "t.noroute",
       method: "GET",
-      url: "http://192.168.1.40:8000/v1/chat/completions",
+      url: "http://192.168.1.5:8000/v1/chat/completions",
     })
     expect(res.transport.id).toBe("primary")
   })
 
   it("isPlaintextHttp: true for http, false for https/malformed", () => {
-    expect(isPlaintextHttp("http://192.168.1.40:8000/v1/chat/completions")).toBe(true)
+    expect(isPlaintextHttp("http://192.168.1.5:8000/v1/chat/completions")).toBe(true)
     expect(isPlaintextHttp("http://localhost:1234")).toBe(true)
     expect(isPlaintextHttp("https://api.example.com")).toBe(false)
     expect(isPlaintextHttp("not a url")).toBe(false)
