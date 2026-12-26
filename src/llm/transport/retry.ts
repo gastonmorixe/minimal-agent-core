@@ -153,7 +153,8 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
   const what = curve === "quota" ? "waiting for quota reset" : `${curve} retry`
   const clock = w.policy?.clock ?? SYSTEM_CLOCK
   const reset =
-    curve === "quota" && c.resetAt !== undefined && Number.isFinite(c.resetAt)
+    // A value outside the range of Date has no local time to show.
+    curve === "quota" && c.resetAt !== undefined && !Number.isNaN(new Date(c.resetAt).getTime())
       ? ` (reset at ${formatResetTime(c.resetAt, clock.now())})`
       : ""
   w.diagnostics.warn(

@@ -154,19 +154,22 @@ describe("waitBeforeRetry heartbeat (status port)", () => {
  * process with a fixed time zone. Bun keeps a change of `process.env.TZ` for
  * the test files that run later, so this process does not change it.
  */
-function quotaWarnings(tz: string, waits: { delayMs: number; reset: boolean }[]): string[] {
+function quotaWarnings(
+  tz: string,
+  waits: { delayMs: number; reset: boolean; resetAt?: number }[],
+): string[] {
   const src = (p: string): string => JSON.stringify(join(import.meta.dir, p))
   const script = `
 import { createDiagnostics } from ${src("../../diagnostics/hub.ts")}
 import { waitBeforeRetry } from ${src("./retry.ts")}
-for (const { delayMs, reset } of ${JSON.stringify(waits)}) {
+for (const { delayMs, reset, resetAt } of ${JSON.stringify(waits)}) {
   const start = Date.UTC(2026, 11, 20, 4, 30)
   let now = start
   const clock = { now: () => now, sleep: async (ms) => { now += ms } }
   await waitBeforeRetry({
     error: {
       errorClass: "recoverable", recovery: "wait_for_quota", cause: "rate_limit_error",
-      error: new Error("quota"), ...(reset ? { resetAt: start + delayMs } : {}),
+      error: new Error("quota"), ...(reset ? { resetAt: resetAt ?? start + delayMs } : {}),
     },
     nextAttempt: 2, delayMs, curve: "quota", elapsedMs: 0, policy: { clock },
     diagnostics: createDiagnostics({ emit: (e) => console.log(e.message) }),
@@ -207,6 +210,11 @@ describe("waitBeforeRetry quota warning text (todo 029)", () => {
       { delayMs: 475_200_000, reset: false },
     ]
     expect(quotaWarnings("UTC", waits)).toEqual([line("1.5s"), line("5d 12h")])
+  })
+
+  it("gives only the length of the wait when the reset time is outside the Date range", () => {
+    const bad = { delayMs: 60_000, reset: true, resetAt: 9e15 }
+    expect(quotaWarnings("UTC", [bad])).toEqual([line("1m 0s")])
   })
 })
 

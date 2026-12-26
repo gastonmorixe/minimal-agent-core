@@ -14,7 +14,7 @@ latest-unreleased:
   - id: "2026-12-25-quota-wait-text"
     type: fix
     status: unreleased
-    detail: "The api.retry warning shows a long wait as 1m 0s or 5d 12h, not as 475200.0s (todo 029). A quota wait with a known reset also shows its local time, and the date when the reset is not today: (reset at Fri 25 Dec 11:30). A wait below one minute stays in seconds. The structured fields (delay-ms, reset-at) do not change."
+    detail: "The api.retry warning shows a long wait as 1m 0s or 5d 12h, not as 475200.0s (todo 029). A quota wait with a known reset also shows its local time, and the date when the reset is not today: (reset at Fri 25 Dec 11:30). A wait below one minute stays in seconds. A reset time outside the range of Date is not shown. The structured fields (delay-ms, reset-at) do not change."
   - id: "2026-12-25-prime-stored-refresh"
     type: feat
     status: unreleased
