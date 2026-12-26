@@ -10,7 +10,8 @@
  * of the old core function, kept for byte parity until spec Phase 11.
  *
  * Family `continue.*` (a nudge after a cut turn):
- * `continue.max_tokens`, `continue.stream_interrupted`: no facts.
+ * `continue.max_tokens`, `continue.stream_interrupted`,
+ * `continue.tool_calls_not_run`: no facts.
  *
  * Family `assistant.*`: `assistant.placeholder`: no facts.
  *
@@ -148,6 +149,7 @@ import type { SidebandApi } from "./sideband.ts"
 export const SYNTHETIC_KINDS = [
   "continue.max_tokens",
   "continue.stream_interrupted",
+  "continue.tool_calls_not_run",
   "assistant.placeholder",
   "runtime.turn_aborted",
   "runtime.session_resumed",

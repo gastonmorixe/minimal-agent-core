@@ -313,6 +313,8 @@ export interface RoundCheckpointRecord {
   round: number
   maxTokensStreak: number
   interruptedStreak: number
+  /** `Streaks.notRun`: continuations after refused tool calls. Absent: 0. */
+  notRunCount?: number
 }
 
 /**
@@ -1394,16 +1396,10 @@ export class SessionStore {
    * did that), so it never keeps an otherwise-empty session from cleanup.
    */
   appendRoundCheckpoint(
-    checkpoint: { round: number; maxTokensStreak: number; interruptedStreak: number },
+    checkpoint: Omit<RoundCheckpointRecord, "kind" | "ts">,
     now: Date = new Date(),
   ): void {
-    this.write({
-      kind: "round_checkpoint",
-      ts: now.toISOString(),
-      round: checkpoint.round,
-      maxTokensStreak: checkpoint.maxTokensStreak,
-      interruptedStreak: checkpoint.interruptedStreak,
-    })
+    this.write({ kind: "round_checkpoint", ts: now.toISOString(), ...checkpoint })
   }
 
   /**

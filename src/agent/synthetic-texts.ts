@@ -28,6 +28,7 @@ export const MARKER_KIND = Object.freeze({
   sessionResumed: "session-resumed",
   streamInterrupted: "stream-interrupted",
   maxTokensContinue: "max-tokens-continue",
+  toolCallsNotRun: "tool-calls-not-run",
   toolArgsRunaway: "tool-args-runaway",
 } as const)
 
@@ -90,6 +91,11 @@ export function continueText(
   return maxTokens
     ? resolver.resolve("continue.max_tokens", truncatedToolBatch ? { truncatedToolBatch } : {})
     : resolver.resolve("continue.stream_interrupted", {})
+}
+
+/** Text of the continue nudge after the server refused each tool call of a reply. */
+export function toolCallsNotRunText(resolver: SyntheticTextResolver): string {
+  return resolver.resolve("continue.tool_calls_not_run", {})
 }
 
 /** `runtime.turn_aborted`: the marker after a turn the user aborted. */

@@ -107,6 +107,32 @@ export interface StreamInterruptedCappedNotice {
 }
 
 /**
+ * The server refused each tool call of a reply, and the reply ended normally.
+ * The loop continues the turn one time, with a note to the model.
+ */
+export interface ToolCallsNotRunContinuingNotice {
+  kind: "tool_calls_not_run_continuing"
+  severity: "warn"
+  /** The reason code of the server, for example `undeclared_parameter`. */
+  reason: string
+  attempt: number
+  cap: number
+}
+
+/**
+ * The server refused each tool call of a reply, and the loop does not continue
+ * the turn (again). The turn ends as `completed`, with work possibly not done.
+ */
+export interface ToolCallsNotRunStoppedNotice {
+  kind: "tool_calls_not_run_stopped"
+  severity: "warn"
+  /** The reason code of the server, for example `undeclared_parameter`. */
+  reason: string
+  /** Continuations that the loop sent for this in the turn. 0: it had no text to send. */
+  attempts: number
+}
+
+/**
  * The loop needed an answer from the user, and the host gave it no
  * `askUser` port (a headless run). The ask was denied, and the request went
  * out unchanged.
@@ -215,6 +241,8 @@ export type TurnNotice =
   | StreamInterruptedSalvagedNotice
   | StreamInterruptedContinuingNotice
   | StreamInterruptedCappedNotice
+  | ToolCallsNotRunContinuingNotice
+  | ToolCallsNotRunStoppedNotice
   | AskDeniedNotice
   | ModelAdoptedNotice
   | ModelAdoptFailedNotice

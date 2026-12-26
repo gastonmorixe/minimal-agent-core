@@ -97,6 +97,7 @@ export class SessionStorePersistence implements SessionPersistence {
       round: checkpoint.round,
       maxTokensStreak: checkpoint.streaks.maxTokens,
       interruptedStreak: checkpoint.streaks.interrupted,
+      ...(checkpoint.streaks.notRun ? { notRunCount: checkpoint.streaks.notRun } : {}),
     })
   }
 

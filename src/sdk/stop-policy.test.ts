@@ -14,12 +14,15 @@ import {
 
 import {
   type AttemptResult,
+  CONTINUED_NOT_RUN_REASONS,
   decideNext,
   type LoopState,
   MAX_INTERRUPTED_TURN_CONTINUATIONS,
+  MAX_NOT_RUN_CONTINUATIONS,
   MAX_SCHEMA_ENFORCEMENT_RETRIES,
   MAX_TOKENS_CONTINUATION_CAP,
   type ResponseFacts,
+  responseFacts,
 } from "./stop-policy.ts"
 
 const fresh: LoopState = {
@@ -168,6 +171,90 @@ describe("decideNext (stop table v2)", () => {
     // A thousand transient failures in a row still decide `retry`.
     const e = error({ errorClass: "transient", cause: "overloaded_error" })
     for (let i = 0; i < 1000; i++) expect(decideNext(fresh, e).kind).toBe("retry")
+  })
+})
+
+describe("decideNext: refused tool calls (todo 035, rows 14 and 15)", () => {
+  const refused = response({ notRunReason: "undeclared_parameter" })
+  const used = { maxTokens: 0, interrupted: 0, notRun: MAX_NOT_RUN_CONTINUATIONS }
+
+  it("the maximum is 1 and the list has one reason", () => {
+    expect(MAX_NOT_RUN_CONTINUATIONS).toBe(1)
+    expect([...CONTINUED_NOT_RUN_REASONS]).toEqual(["undeclared_parameter"])
+  })
+
+  it("row 14: the first one in the turn continues and is counted", () => {
+    const d = decideNext(fresh, refused)
+    expect(d).toMatchObject({
+      row: 14,
+      kind: "continue",
+      reason: "tool_calls_not_run",
+      attempt: 1,
+      notRunReason: "undeclared_parameter",
+    })
+    expect(d.streaks).toEqual({ maxTokens: 0, interrupted: 0, notRun: 1 })
+  })
+
+  it("row 15: the next one in the turn stops `completed`", () => {
+    const d = decideNext({ ...fresh, streaks: used }, refused)
+    expect(d).toMatchObject({ row: 15, kind: "stop", outcome: "completed", attempts: 1 })
+    expect(d.streaks).toEqual(used)
+  })
+
+  it("row 13: each other reason ends the turn, as before", () => {
+    for (const notRunReason of [
+      "text_behind_call",
+      "cut_off_in_thinking",
+      "left_in_reasoning",
+      "unreadable_arguments",
+      "",
+    ]) {
+      expect(decideNext(fresh, response({ notRunReason })).row).toBe(13)
+    }
+  })
+
+  it("a reply that also has a good call runs it (row 2)", () => {
+    for (const stopReason of ["tool_use", "end_turn"]) {
+      const facts = { stopReason, toolUseCount: 1, notRunReason: "undeclared_parameter" }
+      expect(decideNext(fresh, response(facts)).row).toBe(2)
+    }
+  })
+
+  it("only a normal end continues: other ends keep their row", () => {
+    const row = (facts: Partial<ResponseFacts>) =>
+      decideNext(fresh, response({ ...facts, notRunReason: "undeclared_parameter" })).row
+    expect(row({ stopReason: "max_tokens" })).toBe(3)
+    expect(row({ terminalLess: true })).toBe(5)
+    for (const stopReason of ["stop_sequence", "refusal", "error", null]) {
+      expect(row({ stopReason })).toBe(13)
+    }
+    expect(decideNext({ ...fresh, aborted: true }, refused).row).toBe(1)
+  })
+
+  it("no row sets the count back", () => {
+    for (const facts of [
+      { stopReason: "tool_use", toolUseCount: 1 },
+      { stopReason: "tool_use", toolUseCount: 1, terminalLess: true },
+      { stopReason: "max_tokens" },
+      { terminalLess: true },
+      {},
+    ]) {
+      expect(decideNext({ ...fresh, streaks: used }, response(facts)).streaks.notRun).toBe(1)
+    }
+  })
+
+  it("responseFacts reads the reason only from the tool_calls_not_run details", () => {
+    const facts = (stopDetails: { type: string; message?: string } | null) =>
+      responseFacts({ stopReason: "end_turn", stopDetails }, 0)
+    const plain = { stopReason: "end_turn", toolUseCount: 0, terminalLess: false }
+    expect(facts({ type: "tool_calls_not_run", message: "x" })).toEqual({
+      ...plain,
+      notRunReason: "x",
+    })
+    expect(facts({ type: "tool_calls_not_run" })).toEqual(plain)
+    expect(facts({ type: "other", message: "undeclared_parameter" })).toEqual(plain)
+    expect(facts(null)).toEqual(plain)
+    expect(facts({ type: "stream_closed_without_terminal" }).terminalLess).toBe(true)
   })
 })
 

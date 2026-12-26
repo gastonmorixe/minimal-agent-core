@@ -144,9 +144,9 @@ const RESOLVER_EMPTY: SyntheticTextResolver = { resolve: () => "" }
 
 describe("planContinuation", () => {
   it("stops when the continue text is empty", () => {
-    for (const maxTokens of [true, false]) {
+    for (const reason of ["max_tokens", "interrupted_text", "tool_calls_not_run"] as const) {
       for (const responseEmpty of [true, false]) {
-        expect(planContinuation(RESOLVER_EMPTY, maxTokens, responseEmpty)).toEqual({
+        expect(planContinuation(RESOLVER_EMPTY, reason, responseEmpty)).toEqual({
           kind: "stop",
           missing: "continue",
         })
@@ -159,9 +159,12 @@ describe("planContinuation", () => {
       resolve: (k) => (k === "continue.max_tokens" ? "go on" : ""),
     }
     // Empty response: no assistant message to sit between the two user turns.
-    expect(planContinuation(r, true, true)).toEqual({ kind: "stop", missing: "placeholder" })
+    expect(planContinuation(r, "max_tokens", true)).toEqual({
+      kind: "stop",
+      missing: "placeholder",
+    })
     // Partial response: the reply is the assistant message, no placeholder needed.
-    expect(planContinuation(r, true, false)).toEqual({
+    expect(planContinuation(r, "max_tokens", false)).toEqual({
       kind: "continue",
       placeholder: null,
       nudge: [{ type: "text", text: "go on", sideband: { kind: "max-tokens-continue" } }],
@@ -170,7 +173,7 @@ describe("planContinuation", () => {
 
   it("adds a placeholder only after an empty response", () => {
     const r: SyntheticTextResolver = { resolve: (k) => `<${k}>` }
-    expect(planContinuation(r, false, true)).toEqual({
+    expect(planContinuation(r, "interrupted_text", true)).toEqual({
       kind: "continue",
       placeholder: [{ type: "text", text: "<assistant.placeholder>" }],
       nudge: [
@@ -181,7 +184,7 @@ describe("planContinuation", () => {
         },
       ],
     })
-    expect(planContinuation(r, true, false)).toEqual({
+    expect(planContinuation(r, "max_tokens", false)).toEqual({
       kind: "continue",
       placeholder: null,
       nudge: [

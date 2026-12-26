@@ -453,6 +453,7 @@ export type SessionStoreRecord =
       round: number
       maxTokensStreak: number
       interruptedStreak: number
+      notRunCount?: number
     }
   | {
       kind: "target_switch"

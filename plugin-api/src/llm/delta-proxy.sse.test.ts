@@ -278,6 +278,20 @@ describe("LateContent", () => {
   })
 })
 
+describe("LateContent: refused tool calls", () => {
+  it("keeps the stop details in the early message_delta", async () => {
+    const late = new LateContent()
+    late.observe({
+      ...late.chunk({}, "stop"),
+      mtplx_stats: { tool_calls_dropped: 1, tool_calls_dropped_reason: "undeclared_parameter" },
+    })
+    expect(await late.messageDelta(new Map())).toMatchObject({
+      stopReason: "end_turn",
+      stopDetails: { type: "tool_calls_not_run", message: "undeclared_parameter" },
+    })
+  })
+})
+
 describe("canonicalJson and messageFingerprint", () => {
   it("sorts the keys at each level, skips undefined and keeps the array order", () => {
     expect(canonicalJson({ b: [2, { d: 1, c: null }], a: "x", z: undefined })).toBe(

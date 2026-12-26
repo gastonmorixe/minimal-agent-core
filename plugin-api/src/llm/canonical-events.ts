@@ -87,6 +87,14 @@ export interface StopDetails {
   message?: string
 }
 
+/**
+ * The {@link StopDetails} type of a reply with tool calls that the server
+ * refused, so they are not in the reply as `tool_use`. `message` is the reason
+ * code of the server (for example `undeclared_parameter`), not text for a
+ * person. A codec sets it only from a field of the wire, never from the text.
+ */
+export const TOOL_CALLS_NOT_RUN = "tool_calls_not_run"
+
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------

@@ -478,6 +478,7 @@ export class LateContent {
   private last: OpenAIChatChunk | undefined
   private finish: string | null = null
   private usage: OpenAIChatChunk["usage"]
+  private stats: OpenAIChatChunk["mtplx_stats"]
   private readonly lateTools = new Set<number>()
 
   /** Observe one chunk of the reply. */
@@ -485,6 +486,7 @@ export class LateContent {
     this.last = chunk
     const choice = chunk.choices?.[0]
     if (chunk.usage) this.usage = chunk.usage
+    if (chunk.mtplx_stats) this.stats = chunk.mtplx_stats
     if (this.complete) {
       if (choice || chunk.usage) this.changed = true
       for (const tc of choice?.delta?.tool_calls ?? []) this.lateTools.add(tc.index ?? 0)
@@ -510,7 +512,11 @@ export class LateContent {
   async messageDelta(calls: ReadonlyMap<number, StreamedToolCall>): Promise<MessageDelta> {
     const toolCalls = [...calls.values()].map(({ index, id }) => ({ index, id }))
     const finish = this.lateTools.size > 0 && this.finish === "stop" ? "tool_calls" : this.finish
-    const chunk = { ...this.chunk({ tool_calls: toolCalls }, finish), usage: this.usage }
+    const chunk = {
+      ...this.chunk({ tool_calls: toolCalls }, finish),
+      usage: this.usage,
+      mtplx_stats: this.stats,
+    }
     for await (const event of translateOpenAIChatStream(one(chunk))) {
       if (event.type === "message_delta") return event
     }

@@ -55,7 +55,13 @@
  * @module llm/openai-chat
  */
 
-import type { CanonicalEvent, CanonicalUsage, StopReason } from "./canonical-events.ts"
+import {
+  type CanonicalEvent,
+  type CanonicalUsage,
+  type StopDetails,
+  type StopReason,
+  TOOL_CALLS_NOT_RUN,
+} from "./canonical-events.ts"
 import {
   type AudioBlock,
   type CanonicalBlock,
@@ -112,6 +118,16 @@ export interface OpenAIChatChunk {
     prompt_tokens_details?: { cached_tokens?: number }
     completion_tokens_details?: { reasoning_tokens?: number }
   }
+  /**
+   * Extra facts of an MTPLX server, next to the last `finish_reason`. Only the
+   * two fields that {@link translateOpenAIChatStream} reads are here.
+   */
+  mtplx_stats?: {
+    /** Number of tool calls in the reply that the server did not send as calls. */
+    tool_calls_dropped?: number
+    /** A fixed code for the cause, for example `undeclared_parameter`. */
+    tool_calls_dropped_reason?: string
+  } | null
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +147,9 @@ export interface OpenAIChatChunk {
  *   start/stop markers within the assistant message).
  * - finish_reason → canonical StopReason.
  * - Final usage chunk (`choices: []` + `usage`) → MessageDeltaEvent.
+ * - Tool calls that the server refused (`mtplx_stats.tool_calls_dropped`) →
+ *   `stopDetails` of type {@link TOOL_CALLS_NOT_RUN}, with the reason code as
+ *   its message. The text of the reply is never read for this.
  *
  * @yields Canonical events translated from each Chat Completions chunk.
  */
@@ -147,6 +166,7 @@ export async function* translateOpenAIChatStream(
   let nextBlockIndex = 0
   let stopReason: StopReason | null = null
   let truncatedToolBatch = false
+  let notRun: StopDetails | null = null
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let modelId: string | undefined
 
@@ -168,6 +188,7 @@ export async function* translateOpenAIChatStream(
     if (chunk.usage) {
       lastUsage = mapOpenAIChatUsage(chunk.usage)
     }
+    notRun = toolCallsNotRun(chunk) ?? notRun
 
     // Tolerate chunks with no `choices` array. The OpenAI standard always
     // sends `choices` (empty only on the trailing usage-only chunk), but
@@ -332,7 +353,7 @@ export async function* translateOpenAIChatStream(
     type: "message_delta",
     stopReason,
     ...(truncatedToolBatch ? { truncatedToolBatch: true } : {}),
-    stopDetails: stopReason === "refusal" ? { type: "content_filter" } : null,
+    stopDetails: stopReason === "refusal" ? { type: "content_filter" } : notRun,
     usage: lastUsage,
   }
   yield { type: "message_stop" }
@@ -341,6 +362,16 @@ export async function* translateOpenAIChatStream(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** The stop details of a chunk that reports refused tool calls, or `null`. */
+function toolCallsNotRun(chunk: OpenAIChatChunk): StopDetails | null {
+  const { tool_calls_dropped: count, tool_calls_dropped_reason: reason } = chunk.mtplx_stats ?? {}
+  if (typeof count !== "number" || count <= 0) return null
+  return {
+    type: TOOL_CALLS_NOT_RUN,
+    ...(typeof reason === "string" ? { message: reason } : {}),
+  }
+}
 
 /**
  * Map OpenAI Chat usage to {@link CanonicalUsage}. `prompt_tokens` includes

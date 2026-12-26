@@ -180,14 +180,16 @@ describe("marker blocks have the kind of their tag", () => {
   it("the salvage attachment and the continue nudges", async () => {
     const out = await nextRoundContent({ promptContributors: [], text: RESOLVER }, [], true, {})
     expect(out.content.map(mark)).toEqual(["stream-interrupted"])
-    const max = planContinuation(RESOLVER, true, true)
+    const max = planContinuation(RESOLVER, "max_tokens", true)
     expect(max.kind).toBe("continue")
     if (max.kind !== "continue") return
     expect(max.nudge.map(mark)).toEqual(["max-tokens-continue"])
     // The assistant placeholder is not harness tag text: no mark.
     expect(max.placeholder?.map(mark)).toEqual([undefined])
-    const cut = planContinuation(RESOLVER, false, false)
+    const cut = planContinuation(RESOLVER, "interrupted_text", false)
     if (cut.kind === "continue") expect(cut.nudge.map(mark)).toEqual(["stream-interrupted"])
+    const notRun = planContinuation(RESOLVER, "tool_calls_not_run", false)
+    if (notRun.kind === "continue") expect(notRun.nudge.map(mark)).toEqual(["tool-calls-not-run"])
   })
 
   it("the mode-change attachment", () => {

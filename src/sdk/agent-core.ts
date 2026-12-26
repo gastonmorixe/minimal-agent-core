@@ -70,6 +70,7 @@ import {
   continuingNotice,
   noteContinuationStop,
   planContinuation,
+  requireNotRunText,
 } from "./continuation.ts"
 import {
   type ControlActionEntry,
@@ -100,7 +101,7 @@ import {
 import { type AttemptSend, type RoundRequest, sendAttemptInto } from "./send-attempt.ts"
 import { insertSessionTake, SessionContextQueue } from "./session-context.ts"
 import { createSinkGuard, reportSinkError } from "./sink-guard.ts"
-import { decideNext, type Streaks, type TurnOutcome } from "./stop-policy.ts"
+import { decideNext, responseFacts, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { adoptionChange, TargetChange, type TargetChangeListener } from "./target-change.ts"
 import type { SwitchTargetCredentialNames } from "./target-credential-names.ts"
 import {
@@ -1015,17 +1016,10 @@ export class AgentCore {
       const stopNotice = detectStopNotice(lastResponse.stopReason, lastResponse.stopDetails)
       if (stopNotice) emitNotice(stopNotice)
 
-      const decision = decideNext(
-        { aborted: Boolean(signal?.aborted), streaks, recoveriesTried },
-        {
-          kind: "response",
-          response: {
-            stopReason: lastResponse.stopReason,
-            toolUseCount: toolBlocks.length,
-            terminalLess: lastResponse.stopDetails?.type === "stream_closed_without_terminal",
-          },
-        },
-      )
+      const loopState = { aborted: Boolean(signal?.aborted), streaks, recoveriesTried }
+      const read = responseFacts(lastResponse, toolBlocks.length)
+      const next = decideNext(loopState, { kind: "response", response: read })
+      const decision = requireNotRunText(synth, next, !lastResponse.blocks.length)
       streaks = decision.streaks
       switch (decision.kind) {
         case "stop": {
@@ -1036,7 +1030,7 @@ export class AgentCore {
             outcome = "truncated"
             break rounds
           }
-          // Row 13. A mode switch queued during the turn starts one more round.
+          // Rows 13 and 15. A mode switch queued during the turn starts one more round.
           const pendingMode = this.modeProvider?.consumePendingAttachment?.() ?? null
           if (pendingMode != null && !signal?.aborted) {
             this.appendUserContent([pendingMode])
@@ -1057,16 +1051,21 @@ export class AgentCore {
           if (stop.kind === "capped") {
             emitNotice({ kind: "stop_hook_capped", severity: "warn", cap: stop.cap })
           }
+          // Row 15: say why the turn ends here.
+          if (decision.row === 15) {
+            const { notRunReason: reason, attempts } = decision
+            emitNotice({ kind: "tool_calls_not_run_stopped", severity: "warn", reason, attempts })
+          }
           // Natural exit: the model returned no tool calls. The turn settled,
           // so emit turn_completed with the final stop reason + usage.
           this.emit(turnCompletedEvent(rounds, lastResponse))
           break rounds
         }
         case "continue": {
-          // Rows 3 and 5: a continuation with a new body, never a replay.
+          // Rows 3, 5 and 14: a continuation with a new body, never a replay.
           const maxTokens = decision.reason === "max_tokens"
           const { blocks, truncatedToolBatch } = lastResponse
-          const plan = planContinuation(synth, maxTokens, !blocks.length, truncatedToolBatch)
+          const plan = planContinuation(synth, decision.reason, !blocks.length, truncatedToolBatch)
           // A needed text is empty (bare core): no valid new body. The turn
           // ends truncated, with a `continuation.no_text` warning.
           if (plan.kind === "stop") {
@@ -1074,7 +1073,9 @@ export class AgentCore {
             outcome = "truncated"
             break rounds
           }
-          emitNotice(continuingNotice(maxTokens, decision.attempt))
+          // Row 14: the reply is complete, so its round settles here.
+          if (decision.row === 14) this.emit(turnCompletedEvent(rounds, lastResponse))
+          emitNotice(continuingNotice(decision))
           if (plan.placeholder) {
             this.messages.push({ role: "assistant", content: plan.placeholder })
             this.sessionPersistence?.appendAssistant(

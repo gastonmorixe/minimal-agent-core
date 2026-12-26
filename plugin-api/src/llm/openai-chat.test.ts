@@ -309,3 +309,52 @@ describe("buildOpenAIChatBody response_format (strict gate + name)", () => {
     expect(bodyFor({ type: "text" }).response_format).toEqual({ type: "text" })
   })
 })
+
+describe("translateOpenAIChatStream refused tool calls (mtplx_stats)", () => {
+  type Stats = OpenAIChatChunk["mtplx_stats"]
+
+  /** The stop details of a reply whose last chunk has `stats`. */
+  async function details(stats: Stats, finish = "stop", text = "made text") {
+    const last: OpenAIChatChunk = {
+      ...stopChunk("a"),
+      choices: [{ index: 0, delta: {}, finish_reason: finish }],
+      ...(stats === undefined ? {} : { mtplx_stats: stats }),
+    }
+    const events = await collect(translateOpenAIChatStream(fromChunks([textChunk("a", text), last])))
+    const delta = events.find((e) => e.type === "message_delta")
+    if (delta?.type !== "message_delta") throw new Error("no message_delta")
+    return { stopReason: delta.stopReason, stopDetails: delta.stopDetails }
+  }
+
+  it("maps the count and the reason to stopDetails, and keeps the stop reason", async () => {
+    for (const reason of ["undeclared_parameter", "text_behind_call"]) {
+      expect(await details({ tool_calls_dropped: 1, tool_calls_dropped_reason: reason })).toEqual({
+        stopReason: "end_turn",
+        stopDetails: { type: "tool_calls_not_run", message: reason },
+      })
+    }
+  })
+
+  it("gives no message when the server gives no reason", async () => {
+    expect((await details({ tool_calls_dropped: 2 })).stopDetails).toEqual({
+      type: "tool_calls_not_run",
+    })
+  })
+
+  it("gives null with no stats, other stats, or a count of 0", async () => {
+    const none = { tool_calls_dropped: 0, tool_calls_dropped_reason: "undeclared_parameter" }
+    for (const stats of [undefined, null, {}, none]) {
+      expect((await details(stats)).stopDetails).toBeNull()
+    }
+  })
+
+  it("never reads the text of the reply", async () => {
+    const notice = "[1 tool call in this reply was not run: a call has a parameter that is wrong.]"
+    expect((await details(undefined, "stop", notice)).stopDetails).toBeNull()
+  })
+
+  it("a content filter keeps its own details", async () => {
+    const stats = { tool_calls_dropped: 1, tool_calls_dropped_reason: "undeclared_parameter" }
+    expect((await details(stats, "content_filter")).stopDetails).toEqual({ type: "content_filter" })
+  })
+})

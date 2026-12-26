@@ -1008,7 +1008,7 @@ export function firstUserPromptSnippet(records: SessionRecord[], maxLen = 60): s
  */
 export function lastTurnRoundCheckpoint(
   records: SessionRecord[],
-): { round: number; streaks: { maxTokens: number; interrupted: number } } | null {
+): { round: number; streaks: { maxTokens: number; interrupted: number; notRun?: number } } | null {
   let lastUserAt = -1
   for (let i = 0; i < records.length; i++) {
     if (records[i].kind === "user") lastUserAt = i
@@ -1023,6 +1023,10 @@ export function lastTurnRoundCheckpoint(
   if (!latest || latest.round <= 0) return null
   return {
     round: latest.round,
-    streaks: { maxTokens: latest.maxTokensStreak, interrupted: latest.interruptedStreak },
+    streaks: {
+      maxTokens: latest.maxTokensStreak,
+      interrupted: latest.interruptedStreak,
+      ...(latest.notRunCount ? { notRun: latest.notRunCount } : {}),
+    },
   }
 }

@@ -7,6 +7,10 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2026-12-25T20:09:17-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-25-continue-after-refused-tool-call"
+    type: feat
+    status: unreleased
+    detail: "Todo 035. When the server refused each tool call of a reply and ended it normally, AgentCore.run continues the turn one time. (1) translateOpenAIChatStream reads mtplx_stats.tool_calls_dropped and its reason, and gives stopDetails { type: tool_calls_not_run (new constant TOOL_CALLS_NOT_RUN), message: the reason code }. It never reads the text of the reply. The early message_delta of the delta proxy path has it too. (2) New rows 14 (continue) and 15 (stop completed) in the stop table, before row 13. Only for end_turn, no tool_use, and a reason in CONTINUED_NOT_RUN_REASONS, which has only undeclared_parameter. (3) The count is for one user turn (Streaks.notRun, maximum MAX_NOT_RUN_CONTINUATIONS = 1). No row sets it back, and the round checkpoint keeps it as the optional field notRunCount, so a resume does not continue again. (4) New TurnNotice kinds tool_calls_not_run_continuing and tool_calls_not_run_stopped. A host with an exhaustive switch over TurnNotice must add them. (5) New synthetic kind continue.tool_calls_not_run. It is a required text contract: core and the ma-turn-recovery-plugin must be updated together, or a host that requires TEXT_CONTRACTS does not boot. With no text, the turn ends as completed with the warning. A reply with no such field gives the same requests as before."
   - id: "2026-12-25-refresh-keeps-login"
     type: fix
     status: unreleased
