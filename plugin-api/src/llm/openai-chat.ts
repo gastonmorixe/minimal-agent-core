@@ -84,6 +84,7 @@ import type { ProviderAuth } from "./provider-auth.ts"
 import type { ProviderValidationResult } from "./provider-plugin.ts"
 import { hoistToolResultMedia } from "./tool-result-media.ts"
 import type { ModelView } from "../types/host-capabilities.ts"
+import { SSE_DONE } from "../utils/sse-parser.ts"
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -128,6 +129,8 @@ export interface OpenAIChatChunk {
     /** A fixed code for the cause, for example `undeclared_parameter`. */
     tool_calls_dropped_reason?: string
   } | null
+  /** An error that the server sent in the stream. */
+  error?: unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -143,9 +146,12 @@ export interface OpenAIChatChunk {
  * - Per-tool-call accumulation by `tool_calls[i].index`. First chunk
  *   for an index carries `id` + `function.name`; subsequent chunks
  *   stream `function.arguments` fragments.
- * - One text "block" for all content deltas (Chat has no separate
- *   start/stop markers within the assistant message).
+ * - One text "block" for the content deltas up to the next tool call (Chat has
+ *   no separate start/stop markers within the assistant message).
  * - finish_reason → canonical StopReason.
+ * - No finish_reason: the tool calls stop only when `chunks` returns
+ *   {@link SSE_DONE} and each call is complete (see {@link completeToolBatch}).
+ *   Without a stop, the consumer runs no call.
  * - Final usage chunk (`choices: []` + `usage`) → MessageDeltaEvent.
  * - Tool calls that the server refused (`mtplx_stats.tool_calls_dropped`) →
  *   `stopDetails` of type {@link TOOL_CALLS_NOT_RUN}, with the reason code as
@@ -163,6 +169,11 @@ export async function* translateOpenAIChatStream(
   const toolBlockIndex = new Map<number, number>()
   const toolNames = new Map<number, string>()
   const toolJson = new Map<number, string>()
+  // The id and the name that the provider sent on the first chunk of each call.
+  const toolSent = new Map<number, SentToolCall>()
+  let toolConflict = false
+  let sawError = false
+  let sawDone = false
   let nextBlockIndex = 0
   let stopReason: StopReason | null = null
   let truncatedToolBatch = false
@@ -170,8 +181,14 @@ export async function* translateOpenAIChatStream(
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let modelId: string | undefined
 
-  for await (const chunk of chunks) {
+  // `for await` drops the return value of `chunks`, so read it here.
+  async function* source(): AsyncIterable<OpenAIChatChunk> {
+    sawDone = (yield* chunks) === SSE_DONE
+  }
+
+  for await (const chunk of source()) {
     modelId ??= chunk.model
+    if (chunk.error) sawError = true
     if (!messageStartEmitted) {
       messageStartEmitted = true
       yield {
@@ -283,7 +300,14 @@ export async function* translateOpenAIChatStream(
       producedEvent = true
       for (const tc of delta.tool_calls) {
         // First chunk for this tool-call index: open the block.
+        const sent = toolSent.get(tc.index)
         if (!toolBlockIndex.has(tc.index)) {
+          // The consumer closes the text here. Later text is a new block.
+          if (textIndex !== null) {
+            yield { type: "text_stop", index: textIndex }
+            textIndex = null
+          }
+          toolSent.set(tc.index, { id: tc.id, name: tc.function?.name })
           const blockIdx = nextBlockIndex++
           toolBlockIndex.set(tc.index, blockIdx)
           toolJson.set(tc.index, "")
@@ -291,6 +315,11 @@ export async function* translateOpenAIChatStream(
           const name = tc.function?.name ?? "unknown"
           toolNames.set(tc.index, name)
           yield { type: "tool_use_start", index: blockIdx, id, name }
+        } else if (
+          (tc.id && tc.id !== sent?.id) ||
+          (tc.function?.name && tc.function.name !== sent?.name)
+        ) {
+          toolConflict = true
         }
         // Stream the function name if it lands late (rare).
         if (tc.function?.name && toolNames.get(tc.index) === "unknown") {
@@ -336,6 +365,7 @@ export async function* translateOpenAIChatStream(
       toolBlockIndex.clear()
       toolJson.clear()
       toolNames.clear()
+      toolSent.clear()
     }
 
     // Keepalive / no-op chunk: a choice was present but its delta carried no
@@ -345,6 +375,18 @@ export async function* translateOpenAIChatStream(
     // frame instead of counting it as silence and firing `stream_idle`.
     if (!producedEvent) {
       yield { type: "ping" }
+    }
+  }
+
+  // The server ended the reply with no finish_reason and no error. One decision
+  // for the full batch: one bad call, and no call gets a stop.
+  if (sawDone && stopReason === null && !sawError && !toolConflict) {
+    const inputs = completeToolBatch(toolSent, toolJson)
+    if (inputs) {
+      stopReason = "tool_use"
+      for (const [tcIndex, index] of toolBlockIndex) {
+        yield { type: "tool_use_stop", index, input: inputs.get(tcIndex) }
+      }
     }
   }
 
@@ -362,6 +404,39 @@ export async function* translateOpenAIChatStream(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** What the provider sent to identify one tool call. */
+interface SentToolCall {
+  id?: string
+  name?: string
+}
+
+/**
+ * The input of each call, by `tool_calls[i].index`, when the full batch is
+ * complete. Each call must have an index, a name, its own id, and arguments
+ * that parse to a JSON object: a complete object cannot be the start of a
+ * longer one. Else, or with no call, `undefined`.
+ */
+function completeToolBatch(
+  calls: ReadonlyMap<number, SentToolCall>,
+  json: ReadonlyMap<number, string>,
+): Map<number, object> | undefined {
+  const ids = new Set<string>()
+  const inputs = new Map<number, object>()
+  for (const [index, { id, name }] of calls) {
+    if (!Number.isInteger(index) || !id?.trim() || !name?.trim() || ids.has(id)) return undefined
+    ids.add(id)
+    let input: unknown
+    try {
+      input = JSON.parse(json.get(index) ?? "")
+    } catch {
+      return undefined
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
+    inputs.set(index, input)
+  }
+  return inputs.size > 0 ? inputs : undefined
+}
 
 /** The stop details of a chunk that reports refused tool calls, or `null`. */
 function toolCallsNotRun(chunk: OpenAIChatChunk): StopDetails | null {

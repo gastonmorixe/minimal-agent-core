@@ -525,19 +525,16 @@ export class LateContent {
 
   /**
    * Build the closing chunk for late blocks, or `undefined` when nothing late
-   * arrived.
+   * arrived. With no `finish_reason` there is none: the translator decides at
+   * the end mark if the tool calls are complete.
    */
-  closingChunk(
-    calls: ReadonlyMap<number, StreamedToolCall>,
-    stored: boolean,
-  ): OpenAIChatChunk | undefined {
-    if (!this.changed) return undefined
+  closingChunk(calls: ReadonlyMap<number, StreamedToolCall>): OpenAIChatChunk | undefined {
+    if (!this.changed || this.finish === null) return undefined
     let reason = this.finish
-    const canRun = reason === null ? stored : reason === "stop" || reason === "tool_calls"
-    if (this.lateTools.size > 0 && canRun) {
+    if (this.lateTools.size > 0 && (reason === "stop" || reason === "tool_calls")) {
       const whole = [...this.lateTools].every((i) => isCompleteJson(calls.get(i)?.arguments ?? ""))
       reason = whole ? "tool_calls" : "length"
     }
-    return reason === null ? undefined : this.chunk({}, reason)
+    return this.chunk({}, reason)
   }
 }

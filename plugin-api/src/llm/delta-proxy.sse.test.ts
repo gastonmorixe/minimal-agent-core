@@ -247,7 +247,7 @@ describe("LateContent", () => {
     expect(late.complete).toBe(false)
     late.observe(chunk({}, "stop"))
     expect([late.complete, late.changed]).toEqual([true, false])
-    expect(late.closingChunk(new Map(), true)).toBeUndefined()
+    expect(late.closingChunk(new Map())).toBeUndefined()
   })
 
   it("closes a late tool call as tool_calls, or as length when its JSON is cut", () => {
@@ -259,7 +259,7 @@ describe("LateContent", () => {
       late.observe(chunk({}, "stop"))
       late.observe(lateTool)
       expect(late.changed).toBe(true)
-      const close = late.closingChunk(new Map([call(0, args)]), true)
+      const close = late.closingChunk(new Map([call(0, args)]))
       expect(close).toMatchObject({ id: "c1", model: "m", created: 7 })
       expect(close?.choices?.[0]?.finish_reason).toBe(reason)
     }

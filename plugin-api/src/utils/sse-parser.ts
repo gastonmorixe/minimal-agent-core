@@ -167,6 +167,9 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
   return stream.pipeThrough(decompressor)
 }
 
+/** The return value of {@link parseSse} when the server sent `data: [DONE]`. */
+export const SSE_DONE: unique symbol = Symbol("sse done")
+
 /** Options for {@link parseSse}. */
 export interface ParseSseOptions<T = unknown> {
   /**
@@ -377,13 +380,15 @@ function isRequestAbort(signal: AbortSignal | undefined, err?: unknown): boolean
  *   through `opts.contentEncoding` and still carrying the gzip magic.
  * @param opts - Optional encoding metadata, see {@link ParseSseOptions}.
  * @yields Each parsed JSON object decoded from a complete `data:` line.
+ * @returns {@link SSE_DONE} when `data: [DONE]` ended the stream, else
+ *   `undefined`. A `for await` loop does not see this value.
  * @throws Error when `content-encoding` is an unsupported encoding, or when a
  *   buffered line exceeds the 5 MB limit.
  */
 export async function* parseSse<T>(
   body: ReadableStream<Uint8Array>,
   opts?: ParseSseOptions<T>,
-): AsyncIterable<T> {
+): AsyncGenerator<T, typeof SSE_DONE | undefined, undefined> {
   assertDecodableEncoding(opts?.contentEncoding)
 
   const source = body.getReader()
@@ -502,7 +507,7 @@ export async function* parseSse<T>(
 
         if (!line.startsWith("data: ")) continue
         const data = line.slice(6).trim()
-        if (data === "[DONE]") return
+        if (data === "[DONE]") return SSE_DONE
         let chunk: T
         try {
           chunk = JSON.parse(data) as T
@@ -543,4 +548,5 @@ export async function* parseSse<T>(
       reader.releaseLock()
     }
   }
+  return undefined
 }

@@ -8,8 +8,10 @@
  *
  * Concerns are split:
  *
- * 1. {@link ResponseBuilder} owns the response state: open block, closed
- *    blocks, full text, usage, and the recovery progress.
+ * 1. {@link ResponseBuilder} owns the response state: open blocks, closed
+ *    blocks, full text, usage, and the recovery progress. One text or thinking
+ *    block is open at a time. Tool calls can overlap: each open call has its
+ *    own buffer, by block index.
  * 2. {@link assembleStreamedResponse} is the event loop. It routes each
  *    event to the builder, fires the hooks, and yields text.
  * 3. Terminal-less recovery (a stream that closes without a terminal event)
@@ -88,10 +90,33 @@ const STREAM_ERROR_TYPE_BY_CATEGORY: Record<string, string> = {
 
 type StreamErrorEvent = Extract<CanonicalEvent, { type: "stream_error" }>
 
+/** The open text or thinking block. */
 type OpenBlock =
   | { kind: "text"; index: number; text: string }
   | { kind: "thinking"; thinking: string; signature: string }
-  | { kind: "tool_use"; id: string; name: string; json: string; guard: ToolArgGuard }
+
+/** One open tool call. `slot` is its place in the stored blocks. */
+interface OpenToolCall {
+  slot: number
+  id: string
+  name: string
+  json: string
+  guard: ToolArgGuard
+}
+
+/**
+ * Stop reasons that say why the reply ended early. When the tool batch is
+ * incomplete, all its calls are dropped and the reason stays, so the loop
+ * handles it as usual. With any other reason an incomplete batch means that
+ * the stream was cut.
+ */
+const EARLY_END_REASONS: ReadonlySet<string | null> = new Set([
+  "refusal",
+  "content_filter",
+  "pause_turn",
+  "context_window_exceeded",
+  "schema_enforcement_failed",
+])
 
 /** Index used for the text block that collects refusal deltas. */
 const REFUSAL_BLOCK_INDEX = -1
@@ -121,17 +146,6 @@ function stopInput(input: unknown): Record<string, unknown> | undefined {
   return input as Record<string, unknown>
 }
 
-/**
- * Input of a closed tool call. The streamed deltas win when they parse.
- * When no delta arrived (or they do not parse), use the input that the
- * provider reported on `tool_use_stop`. The OpenAI Responses API can send
- * the arguments only on `function_call_arguments.done` / `output_item.done`,
- * often for parallel calls. Without this fallback the call runs with `{}`.
- */
-function toolInput(json: string, reported: unknown): Record<string, unknown> {
-  return parseToolJson(json) ?? stopInput(reported) ?? {}
-}
-
 function assertWithinCap(current: number, added: number): void {
   if (current + added > MAX_BLOCK_BYTES) {
     throw new Error(`stream_error: Block accumulated size exceeded ${MAX_BLOCK_BYTES} bytes cap`)
@@ -154,10 +168,8 @@ function finalUsage(start: CanonicalUsage | undefined, end: CanonicalUsage): Can
 
 /** Mutable state of the response under assembly. */
 class ResponseBuilder {
-  readonly blocks: ContentBlock[] = []
   text = ""
   stopReason: string | null = null
-  readonly pendingTools = new Set<number>()
   forcedToolStop = false
   thinkingStripped = false
   stopDetails: { type: string; message?: string } | null = null
@@ -165,7 +177,15 @@ class ResponseBuilder {
   /** True once `message_stop` arrived: the response completed normally. */
   completed = false
   progress: AttemptProgress = { ...ZERO_ATTEMPT_PROGRESS }
+  /** Stored blocks in start order. An open tool call holds its place with `null`. */
+  private readonly slots: Array<ContentBlock | null> = []
   private open: OpenBlock | null = null
+  /** Tool calls with no stop yet, by block index. */
+  private readonly openTools = new Map<number, OpenToolCall>()
+  /** Indexes of closed tool calls: a late event for one is a duplicate. */
+  private readonly closedTools = new Set<number>()
+  /** True after a tool event for an index that never started: a call is missing. */
+  private orphanTool = false
   private startUsage: CanonicalUsage | undefined
   private usage: CanonicalUsage | undefined
   /** Text block indexes already stored, so a late `text_stop` cannot add one twice. */
@@ -177,10 +197,6 @@ class ResponseBuilder {
 
   constructor(toolArgLimits?: StreamAssemblerHooks["toolArgLimits"]) {
     this.toolArgLimits = toolArgLimits
-  }
-
-  get openKind(): OpenBlock["kind"] | undefined {
-    return this.open?.kind
   }
 
   note(type: CanonicalEvent["type"]): void {
@@ -216,14 +232,23 @@ class ResponseBuilder {
     this.open = { kind: "thinking", thinking: "", signature: "" }
   }
 
-  openToolUse(id: string, name: string): void {
+  /**
+   * Open a tool call. It closes the open text or thinking block, but no other
+   * tool call. A second start for an open index is an error: a later delta
+   * for that index could belong to the two calls.
+   */
+  openToolUse(index: number, id: string, name: string): void {
     this.close()
     if (!TOOL_IDENT.test(id) || !TOOL_IDENT.test(name)) {
       throw new Error("stream_error: Invalid tool_use id or name")
     }
+    if (this.openTools.has(index)) {
+      throw new Error("stream_error: Two open tool_use blocks have the same index")
+    }
     const limits = { ...DEFAULT_TOOL_ARG_GUARD, ...this.toolArgLimits?.(name) }
     const guard = new ToolArgGuard({ ...limits, tool: name })
-    this.open = { kind: "tool_use", id, name, json: "", guard }
+    const slot = this.slots.push(null) - 1
+    this.openTools.set(index, { slot, id, name, json: "", guard })
   }
 
   /**
@@ -274,12 +299,20 @@ class ResponseBuilder {
     if (this.open?.kind === "thinking") this.open.signature = signature
   }
 
-  appendToolInput(json: string): void {
-    const open = this.open
-    if (open?.kind !== "tool_use") return
-    assertWithinCap(open.json.length, json.length)
-    this.guarded(() => open.guard.feed(json))
-    open.json += json
+  /** The open call of this index. With none, note an orphan (see {@link orphanTool}). */
+  private openTool(index: number): OpenToolCall | undefined {
+    const call = this.openTools.get(index)
+    if (!call && !this.closedTools.has(index)) this.orphanTool = true
+    return call
+  }
+
+  /** Add arguments to the call of this index. An index that is not open changes no call. */
+  appendToolInput(index: number, json: string): void {
+    const call = this.openTool(index)
+    if (!call) return
+    assertWithinCap(call.json.length, json.length)
+    this.guarded(() => call.guard.feed(json))
+    call.json += json
   }
 
   /**
@@ -305,30 +338,76 @@ class ResponseBuilder {
   }
 
   /**
-   * Only a closed tool_use is executable, so only it counts as completed.
-   * `input` is the provider-reported input from `tool_use_stop`. It is used
-   * only when the deltas give no input (see {@link toolInput}).
+   * Close the tool call of this index. A stop for an index that is not open
+   * never changes a different call.
+   * Only a closed tool_use counts as completed.
+   *
+   * The streamed deltas win when they parse. When no delta arrived (or they do
+   * not parse), use `reported`, the input on `tool_use_stop`. The OpenAI
+   * Responses API can send the arguments only on
+   * `function_call_arguments.done` / `output_item.done`, often for parallel
+   * calls. Without this fallback the call runs with `{}`. The guard did not
+   * read that input yet, so it scans it here.
    */
-  closeToolUse(input?: unknown): void {
-    const open = this.open
-    if (open?.kind !== "tool_use") return
-    // A one-shot input (no delta came): the guard scans it here.
-    const oneShot = open.json.trim().length === 0 ? stopInput(input) : undefined
-    if (oneShot) this.guarded(() => open.guard.check(JSON.stringify(oneShot)))
-    this.close({ countCompletedTool: true, input })
+  closeToolUse(index: number, reported?: unknown): void {
+    const call = this.openTool(index)
+    if (!call) return
+    let input = parseToolJson(call.json)
+    if (!input) {
+      const fallback = stopInput(reported)
+      if (fallback) this.guarded(() => call.guard.check(JSON.stringify(fallback)))
+      input = fallback ?? {}
+    }
+    this.openTools.delete(index)
+    this.closedTools.add(index)
+    this.storeToolUse(call, input)
+    this.progress = {
+      ...this.progress,
+      completedToolCalls: this.progress.completedToolCalls + 1,
+    }
   }
 
-  /** Drop an open tool_use without storing it. Never run a partial call. */
-  discardOpenToolUse(): void {
-    if (this.open?.kind === "tool_use") this.open = null
+  /** True when a tool call has no stop, or a tool event had no call. */
+  get incompleteToolBatch(): boolean {
+    return this.openTools.size > 0 || this.orphanTool
   }
 
   /**
-   * Store the open block. Empty text is dropped: the Anthropic API rejects
-   * it, and a stored one breaks resume. Thinking without a signature is
-   * dropped: it cannot be sent back.
+   * Drop the calls that must not run: each open call. After an orphan event
+   * the closed calls are not safe too, so drop the full batch.
    */
-  close(opts: { countCompletedTool?: boolean; input?: unknown } = {}): void {
+  discardUnsafeToolUses(): void {
+    this.openTools.clear()
+    if (this.orphanTool) this.discardToolBatch()
+  }
+
+  /** Drop all tool calls, open and closed. None ran, so a new attempt is safe. */
+  discardToolBatch(): void {
+    this.openTools.clear()
+    for (const [slot, block] of this.slots.entries()) {
+      if (block?.type === "tool_use") this.slots[slot] = null
+    }
+    this.progress = { ...this.progress, completedToolCalls: 0 }
+  }
+
+  /**
+   * Store the blocks that are open at `max_tokens`. The tool calls stay in
+   * `openTools`, so {@link build} marks the batch as truncated and the loop
+   * runs none of its calls.
+   */
+  closeTruncated(): void {
+    this.close()
+    for (const call of this.openTools.values()) {
+      this.storeToolUse(call, parseToolJson(call.json) ?? {})
+    }
+  }
+
+  /**
+   * Store the open text or thinking block. Empty text is dropped: the
+   * Anthropic API rejects it, and a stored one breaks resume. Thinking without
+   * a signature is dropped: it cannot be sent back.
+   */
+  close(): void {
     const block = this.open
     this.open = null
     if (!block) return
@@ -338,25 +417,11 @@ class ResponseBuilder {
         break
       case "thinking":
         if (block.signature) {
-          this.blocks.push({
+          this.slots.push({
             type: "thinking",
             thinking: block.thinking,
             signature: block.signature,
           })
-        }
-        break
-      case "tool_use":
-        this.blocks.push({
-          type: "tool_use",
-          id: block.id,
-          name: block.name,
-          input: toolInput(block.json, opts.input),
-        })
-        if (opts.countCompletedTool) {
-          this.progress = {
-            ...this.progress,
-            completedToolCalls: this.progress.completedToolCalls + 1,
-          }
         }
         break
     }
@@ -368,12 +433,12 @@ class ResponseBuilder {
 
   build(stop?: Pick<StreamedResponse, "stopReason" | "stopDetails">): StreamedResponse {
     return {
-      blocks: this.blocks,
+      blocks: this.slots.filter((block) => block !== null),
       text: this.text,
       stopReason: stop ? stop.stopReason : this.stopReason,
       ...(!stop &&
       this.stopReason === "max_tokens" &&
-      (this.forcedToolStop || this.pendingTools.size > 0)
+      (this.forcedToolStop || this.incompleteToolBatch)
         ? { truncatedToolBatch: true }
         : {}),
       ...(this.thinkingStripped ? { thinkingStripped: true } : {}),
@@ -389,8 +454,12 @@ class ResponseBuilder {
   }
 
   private storeText(index: number, text: string): void {
-    this.blocks.push({ type: "text", text })
+    this.slots.push({ type: "text", text })
     this.storedTextIndexes.add(index)
+  }
+
+  private storeToolUse(call: OpenToolCall, input: Record<string, unknown>): void {
+    this.slots[call.slot] = { type: "tool_use", id: call.id, name: call.name, input }
   }
 }
 
@@ -417,14 +486,16 @@ function taggedStreamError(ev: StreamErrorEvent, progress: AttemptProgress): Err
 
 /**
  * Recover a stream that closed without a terminal event (Responses-style
- * SSE that ends before `response.completed`). Returns a response to use, or
+ * SSE that ends before `response.completed`), or that ended while a tool call
+ * had no stop. Returns a response to use, or
  * `undefined` when the error must propagate to the retry layer.
  *
  * 1. Complete tool calls landed: return them as `tool_use`. The agent runs
  *    them once and does not replay the request.
  * 2. Text landed: return it as `end_turn`. The agent continues locally.
- * 3. Reasoning only, or nothing: throw, so the retry layer can take its one
- *    short pre-effect retry.
+ * 3. Reasoning only, or nothing: throw, so the retry layer sends the request
+ *    again. A cut stream has no retry limit. A reply that ended with
+ *    `message_stop` has one (see {@link unfinishedToolCallError}).
  */
 function salvageTerminalLess(
   ev: StreamErrorEvent,
@@ -432,7 +503,7 @@ function salvageTerminalLess(
 ): StreamedResponse | undefined {
   const type = ev.upstreamType ?? (ev.category === "api" ? "api_error" : undefined)
   if (type !== "stream_closed_without_terminal") return undefined
-  b.discardOpenToolUse()
+  b.discardUnsafeToolUses()
   if (b.progress.completedToolCalls > 0) {
     b.close()
     return b.build({
@@ -458,6 +529,31 @@ function salvageTerminalLess(
   return undefined
 }
 
+/** Provider code of a reply that ended with an incomplete tool batch. */
+const UNFINISHED_TOOL_CALL = "unfinished_tool_call"
+
+/**
+ * The error of a stream that ended with an incomplete tool batch and no error
+ * event. After `message_stop` (`ended`) the same request can give the same
+ * reply again, so the error has a provider code: the agent loop and `withRetry`
+ * limit the retries of such an error (`MAX_UNKNOWN_PROVIDER_CODE_RETRIES`).
+ */
+function unfinishedToolCallError(ended: boolean): StreamErrorEvent {
+  const cause = new Error("The stream ended before a tool call was complete. No call was run.")
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: "stream_closed_without_terminal",
+    cause: ended
+      ? Object.assign(cause, {
+          code: UNFINISHED_TOOL_CALL,
+          unknownProviderCode: UNFINISHED_TOOL_CALL,
+        })
+      : cause,
+  }
+}
+
 /**
  * Consume a canonical event stream. Yield visible text deltas (text and
  * refusal), fire the hooks in stream order, and return the assembled
@@ -481,9 +577,6 @@ export async function* assembleStreamedResponse(
   try {
     for await (const ev of events) {
       b.note(ev.type)
-      // A new block can flush a tool before its own stop arrives.
-      if (ev.type === "tool_use_start") b.pendingTools.add(ev.index)
-      if (ev.type === "tool_use_stop") b.pendingTools.delete(ev.index)
       if (ev.type === "message_delta" && ev.truncatedToolBatch) b.forcedToolStop = true
       switch (ev.type) {
         case "message_start":
@@ -519,13 +612,13 @@ export async function* assembleStreamedResponse(
           await hooks.onBlockEdge?.({ block: "thinking", edge: "stop" })
           break
         case "tool_use_start":
-          b.openToolUse(ev.id, ev.name)
+          b.openToolUse(ev.index, ev.id, ev.name)
           break
         case "tool_use_input_delta":
-          b.appendToolInput(ev.partialJson)
+          b.appendToolInput(ev.index, ev.partialJson)
           break
         case "tool_use_stop":
-          b.closeToolUse(ev.input)
+          b.closeToolUse(ev.index, ev.input)
           break
         case "refusal_delta":
           b.appendRefusal(ev.text)
@@ -555,8 +648,25 @@ export async function* assembleStreamedResponse(
     resetStreamDeltaAccumulator()
   }
 
-  // A block left open means the stream stopped mid-block (for example
-  // `max_tokens`). Store it so a truncated tool call still reaches the loop.
-  b.close({ countCompletedTool: b.openKind === "tool_use" })
+  // A block left open means the stream stopped mid-block. At `max_tokens` a
+  // truncated tool call still reaches the loop, which rejects the batch.
+  if (b.stopReason === "max_tokens") {
+    b.closeTruncated()
+    return b.build()
+  }
+  // A tool call with no stop never runs. The Chat Completions translator ends
+  // like this when the stream closes with no `finish_reason`.
+  if (b.incompleteToolBatch) {
+    if (EARLY_END_REASONS.has(b.stopReason)) {
+      b.discardToolBatch()
+    } else {
+      const cut = unfinishedToolCallError(b.completed)
+      b.completed = false
+      const salvaged = salvageTerminalLess(cut, b)
+      if (salvaged) return salvaged
+      throw taggedStreamError(cut, b.progress)
+    }
+  }
+  b.close()
   return b.build()
 }

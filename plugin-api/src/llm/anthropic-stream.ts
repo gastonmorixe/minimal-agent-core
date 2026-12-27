@@ -160,7 +160,7 @@ export async function* translateAnthropicStream(
   // Per-block index → tool name (so stop events can include it).
   const toolNames = new Map<number, string>()
   // Per-block index → kind, to emit the right *_stop.
-  const blockKind = new Map<number, "text" | "thinking" | "tool_use">()
+  const blockKind = new Map<number, "text" | "thinking" | "tool_use" | "other">()
   // Per-block index → accumulated text for finalText reporting.
   const blockText = new Map<number, string>()
 
@@ -200,6 +200,9 @@ export async function* translateAnthropicStream(
           toolJson.set(idx, "")
           toolNames.set(idx, cb.name)
           yield { type: "tool_use_start", index: idx, id: cb.id, name: cb.name }
+        } else {
+          // A block with no canonical form, for example `server_tool_use`.
+          blockKind.set(idx, "other")
         }
         break
       }
@@ -215,6 +218,8 @@ export async function* translateAnthropicStream(
         } else if (d.type === "signature_delta") {
           yield { type: "thinking_signature", index: idx, signature: d.signature }
         } else if (d.type === "input_json_delta") {
+          // The input of a server tool is not the input of a call of the host.
+          if (blockKind.get(idx) === "other") break
           toolJson.set(idx, (toolJson.get(idx) ?? "") + d.partial_json)
           yield { type: "tool_use_input_delta", index: idx, partialJson: d.partial_json }
         }
