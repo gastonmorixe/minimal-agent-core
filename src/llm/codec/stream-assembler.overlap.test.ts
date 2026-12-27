@@ -472,3 +472,73 @@ describe("a stream that ends with an open call", () => {
     expect(response.blocks).toEqual([text("hello")])
   })
 })
+
+describe("a stop reason that arrived before the stream was lost", () => {
+  const delta0 = (stopReason: StopReason | null): CanonicalEvent => ({
+    type: "message_delta",
+    stopReason,
+    usage,
+  })
+  const words: CanonicalEvent[] = [
+    { type: "text_start", index: 2 },
+    { type: "text_delta", index: 2, text: "hello" },
+    { type: "text_stop", index: 2 },
+  ]
+  const oneOpen = [start(0), start(1), ...words, stop(1, { n: 1 })]
+  const allClosed = [...oneOpen, stop(0, { n: 0 })]
+
+  it("max_tokens, one call open: the batch is truncated", async () => {
+    const response = await run(...oneOpen, delta0("max_tokens"), EOF)
+    expect(response.stopReason).toBe("max_tokens")
+    expect(response.truncatedToolBatch).toBe(true)
+    expect(response.text).toBe("hello")
+  })
+
+  it("max_tokens, all calls closed: the same as with no loss", async () => {
+    const lost = await run(...allClosed, delta0("max_tokens"), EOF)
+    const normal = await run(...allClosed, delta0("max_tokens"))
+    expect(lost).toEqual(normal)
+    expect(lost.stopReason).toBe("max_tokens")
+  })
+
+  for (const reason of [
+    "refusal",
+    "content_filter",
+    "pause_turn",
+    "context_window_exceeded",
+    "schema_enforcement_failed",
+  ] as const) {
+    for (const [name, events] of [
+      ["one call open", oneOpen],
+      ["all calls closed", allClosed],
+    ] as const) {
+      it(`${reason}, ${name}: keeps the reason and no call`, async () => {
+        const response = await run(...events, delta0(reason), EOF)
+        expect(response.stopReason).toBe(reason)
+        expect(response.stopDetails).toBeNull()
+        expect(response.blocks).toEqual([text("hello")])
+        expect(response.providerMessageId).toBeUndefined()
+      })
+    }
+  }
+
+  for (const reason of ["tool_use", null] as const) {
+    it(`${reason}: the closed calls are salvaged`, async () => {
+      const open = await run(...oneOpen, delta0(reason), EOF)
+      expect(open.stopReason).toBe("tool_use")
+      expect(open.blocks).toEqual([call(1, { n: 1 }), text("hello")])
+      const closed = await run(...allClosed, delta0(reason), EOF)
+      expect(closed.stopReason).toBe("tool_use")
+      expect(closed.blocks).toEqual([call(0, { n: 0 }), call(1, { n: 1 }), text("hello")])
+    })
+  }
+
+  it("a different stream error still fails", async () => {
+    const err = await failure(...oneOpen, delta0("max_tokens"), {
+      type: "stream_error",
+      retryable: true,
+      category: "overloaded",
+    })
+    expect(err.streamErrorType).toBe("overloaded_error")
+  })
+})

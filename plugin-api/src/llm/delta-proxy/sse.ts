@@ -171,6 +171,7 @@ export async function openPlaintextDeltaReader(
 function parseDeltaSseLine(
   rawLine: string,
   onDeltaDone: (done: DeltaDone) => void,
+  onMalformed?: () => void,
 ): OpenAIChatChunk | undefined {
   const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
   if (!line.startsWith("data:")) return undefined
@@ -180,6 +181,7 @@ function parseDeltaSseLine(
   try {
     parsed = JSON.parse(data)
   } catch {
+    onMalformed?.()
     return undefined
   }
   if (parsed !== null && typeof parsed === "object") {
@@ -240,6 +242,11 @@ export interface DeltaSseOptions {
    * watchdog does not: the reader still waits for `delta.done`.
    */
   signal?: AbortSignal
+  /**
+   * Called for each data line that is not valid JSON, for {@link readDeltaSse}
+   * only. The reader skips the line. It can hold a part of a tool call.
+   */
+  onMalformed?: () => void
 }
 
 /**
@@ -402,7 +409,7 @@ export async function* readDeltaSse(
           }
           continue
         }
-        const chunk = parseDeltaSseLine(rawLine, onDone)
+        const chunk = parseDeltaSseLine(rawLine, onDone, opts.onMalformed)
         if (chunk === undefined) continue
         yield chunk
         if (chunk.choices?.[0]?.finish_reason && !grace) {
@@ -418,7 +425,7 @@ export async function* readDeltaSse(
     if (!last) {
       buffer += decoder.decode()
       assertSseBufferLimit(buffer)
-      const chunk = parseDeltaSseLine(buffer, onDone)
+      const chunk = parseDeltaSseLine(buffer, onDone, opts.onMalformed)
       if (chunk !== undefined) yield chunk
     }
   } catch (err) {

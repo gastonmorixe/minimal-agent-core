@@ -150,7 +150,8 @@ export interface OpenAIChatChunk {
  *   no separate start/stop markers within the assistant message).
  * - finish_reason → canonical StopReason.
  * - No finish_reason: the tool calls stop only when `chunks` returns
- *   {@link SSE_DONE} and each call is complete (see {@link completeToolBatch}).
+ *   {@link SSE_DONE} (the end mark, with no malformed frame before it) and each
+ *   call is complete (see {@link completeToolBatch}).
  *   Without a stop, the consumer runs no call.
  * - Final usage chunk (`choices: []` + `usage`) → MessageDeltaEvent.
  * - Tool calls that the server refused (`mtplx_stats.tool_calls_dropped`) →

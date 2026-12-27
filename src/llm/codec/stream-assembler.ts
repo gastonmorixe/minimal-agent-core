@@ -497,12 +497,7 @@ function taggedStreamError(ev: StreamErrorEvent, progress: AttemptProgress): Err
  *    again. A cut stream has no retry limit. A reply that ended with
  *    `message_stop` has one (see {@link unfinishedToolCallError}).
  */
-function salvageTerminalLess(
-  ev: StreamErrorEvent,
-  b: ResponseBuilder,
-): StreamedResponse | undefined {
-  const type = ev.upstreamType ?? (ev.category === "api" ? "api_error" : undefined)
-  if (type !== "stream_closed_without_terminal") return undefined
+function salvageTerminalLess(b: ResponseBuilder): StreamedResponse | undefined {
   b.discardUnsafeToolUses()
   if (b.progress.completedToolCalls > 0) {
     b.close()
@@ -527,6 +522,26 @@ function salvageTerminalLess(
     })
   }
   return undefined
+}
+
+/**
+ * The response when the stop reason alone decides it, else `undefined`. This
+ * comes before a salvage: a salvage would replace the reason with `tool_use`
+ * and run calls of a reply that the provider ended early.
+ *
+ * - `max_tokens`: a call with no stop marks the batch as truncated.
+ * - {@link EARLY_END_REASONS}: with an incomplete batch, or a `lost` stream,
+ *   the reason stays and all the calls are dropped.
+ */
+function endByStopReason(b: ResponseBuilder, lost: boolean): StreamedResponse | undefined {
+  if (b.stopReason === "max_tokens") {
+    b.closeTruncated()
+    return b.build()
+  }
+  if (!EARLY_END_REASONS.has(b.stopReason) || !(lost || b.incompleteToolBatch)) return undefined
+  b.discardToolBatch()
+  b.close()
+  return b.build()
 }
 
 /** Provider code of a reply that ended with an incomplete tool batch. */
@@ -634,8 +649,10 @@ export async function* assembleStreamedResponse(
         case "ping":
           break
         case "stream_error": {
-          const salvaged = salvageTerminalLess(ev, b)
-          if (salvaged) return salvaged
+          if (ev.upstreamType === "stream_closed_without_terminal") {
+            const response = endByStopReason(b, true) ?? salvageTerminalLess(b)
+            if (response) return response
+          }
           throw taggedStreamError(ev, b.progress)
         }
         default:
@@ -650,22 +667,16 @@ export async function* assembleStreamedResponse(
 
   // A block left open means the stream stopped mid-block. At `max_tokens` a
   // truncated tool call still reaches the loop, which rejects the batch.
-  if (b.stopReason === "max_tokens") {
-    b.closeTruncated()
-    return b.build()
-  }
+  const ended = endByStopReason(b, false)
+  if (ended) return ended
   // A tool call with no stop never runs. The Chat Completions translator ends
   // like this when the stream closes with no `finish_reason`.
   if (b.incompleteToolBatch) {
-    if (EARLY_END_REASONS.has(b.stopReason)) {
-      b.discardToolBatch()
-    } else {
-      const cut = unfinishedToolCallError(b.completed)
-      b.completed = false
-      const salvaged = salvageTerminalLess(cut, b)
-      if (salvaged) return salvaged
-      throw taggedStreamError(cut, b.progress)
-    }
+    const cut = unfinishedToolCallError(b.completed)
+    b.completed = false
+    const salvaged = salvageTerminalLess(b)
+    if (salvaged) return salvaged
+    throw taggedStreamError(cut, b.progress)
   }
   b.close()
   return b.build()

@@ -10,6 +10,7 @@ import {
   geminiReplyComplete,
   parseSse,
   responsesReplyComplete,
+  SSE_DONE,
 } from "./sse-parser.ts"
 
 const chatHasUsage = (chunk: { usage?: unknown }) => chunk.usage != null
@@ -124,6 +125,48 @@ describe("parseSse", () => {
     await expect(
       async () => await collect(parseSse(stream)),
     ).toThrow(/SSE line exceeded maximum length/)
+  })
+})
+
+describe("parseSse line forms and the end mark", () => {
+  /** The chunks and the return value, which `for await` drops. */
+  async function read(text: string) {
+    const gen = parseSse<unknown>(streamFrom([enc(text)]))
+    const chunks: unknown[] = []
+    let step = await gen.next()
+    for (; !step.done; step = await gen.next()) chunks.push(step.value)
+    return { chunks, end: step.value }
+  }
+
+  it("reads data: with no space the same as with one space", async () => {
+    for (const eol of ["\n", "\r\n"]) {
+      const spaced = `data: {"a":1}${eol}${eol}data: {"error":{"message":"x"}}${eol}${eol}data: [DONE]${eol}`
+      const expected = { chunks: [{ a: 1 }, { error: { message: "x" } }], end: SSE_DONE }
+      expect(await read(spaced)).toEqual(expected)
+      expect(await read(spaced.replaceAll("data: ", "data:"))).toEqual(expected)
+    }
+  })
+
+  it("does not read a different field that starts with data", async () => {
+    expect(await read('database: {"a":1}\n\ndata\n\ndata: [DONE]\n\n')).toEqual({
+      chunks: [],
+      end: SSE_DONE,
+    })
+  })
+
+  it("does not return SSE_DONE after a malformed data frame", async () => {
+    for (const bad of ["data: {bad}\n\n", "data:{bad}\n\n"]) {
+      for (const text of [`${bad}data: {"a":1}\n\n`, `data: {"a":1}\n\n${bad}`]) {
+        expect(await read(`${text}data: [DONE]\n\n`)).toEqual({ chunks: [{ a: 1 }], end: undefined })
+      }
+    }
+  })
+
+  it("an empty data line is not malformed", async () => {
+    expect(await read('data:\n\ndata: \n\ndata: {"a":1}\n\ndata:[DONE]\n\n')).toEqual({
+      chunks: [{ a: 1 }],
+      end: SSE_DONE,
+    })
   })
 })
 

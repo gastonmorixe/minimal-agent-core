@@ -93,6 +93,20 @@ describe("readDeltaSse", () => {
   })
 })
 
+describe("readDeltaSse: malformed data frames", () => {
+  it("reports each one, and not an empty line, [DONE] or a good frame", async () => {
+    const count = async (text: string) => {
+      let bad = 0
+      const body = new Response(text).body as ReadableStream<Uint8Array>
+      await readAll(readDeltaSse(body, null, () => {}, { onMalformed: () => bad++ }))
+      return bad
+    }
+    const done = 'data: [DONE]\n\ndata: {"type":"delta.done"}\n\n'
+    expect(await count(`data:\n\n: note\n\ndata:{"choices":[]}\n\n${done}`)).toBe(0)
+    expect(await count(`data: {bad}\n\ndata:{"a":\n\n${done}`)).toBe(2)
+  })
+})
+
 describe("readDeltaSse: the abort signal", () => {
   const stop = () => new DOMException("stop", "AbortError")
   /** A body that stays open and does not react to the abort. */

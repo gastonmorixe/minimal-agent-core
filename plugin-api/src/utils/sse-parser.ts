@@ -167,7 +167,10 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
   return stream.pipeThrough(decompressor)
 }
 
-/** The return value of {@link parseSse} when the server sent `data: [DONE]`. */
+/**
+ * The return value of {@link parseSse} when the server sent `data: [DONE]` and
+ * the parser skipped no malformed frame.
+ */
 export const SSE_DONE: unique symbol = Symbol("sse done")
 
 /** Options for {@link parseSse}. */
@@ -380,8 +383,9 @@ function isRequestAbort(signal: AbortSignal | undefined, err?: unknown): boolean
  *   through `opts.contentEncoding` and still carrying the gzip magic.
  * @param opts - Optional encoding metadata, see {@link ParseSseOptions}.
  * @yields Each parsed JSON object decoded from a complete `data:` line.
- * @returns {@link SSE_DONE} when `data: [DONE]` ended the stream, else
- *   `undefined`. A `for await` loop does not see this value.
+ * @returns {@link SSE_DONE} when `data: [DONE]` ended the stream and each data
+ *   line before it was valid JSON, else `undefined`: a skipped line can hold an
+ *   error or a part of a tool call. A `for await` loop does not see this value.
  * @throws Error when `content-encoding` is an unsupported encoding, or when a
  *   buffered line exceeds the 5 MB limit.
  */
@@ -434,6 +438,7 @@ export async function* parseSse<T>(
   let continueUntil = 0
   let usageSeen = false
   let lateReads = 0
+  let skippedFrame = false
 
   /**
    * The next read, or `undefined` when the grace deadline passed. The deadline
@@ -505,14 +510,17 @@ export async function* parseSse<T>(
         const line = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
 
-        if (!line.startsWith("data: ")) continue
-        const data = line.slice(6).trim()
-        if (data === "[DONE]") return SSE_DONE
+        // The space after the colon is optional in SSE.
+        if (!line.startsWith("data:")) continue
+        const data = line.slice(5).trim()
+        if (data === "") continue
+        if (data === "[DONE]") return skippedFrame ? undefined : SSE_DONE
         let chunk: T
         try {
           chunk = JSON.parse(data) as T
         } catch {
-          // skip malformed events : shouldn't happen but defensive
+          // Skip a malformed event, but do not report a clean end after it.
+          skippedFrame = true
           continue
         }
         yield chunk
