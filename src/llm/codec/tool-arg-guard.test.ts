@@ -58,6 +58,61 @@ describe("ToolArgGuard", () => {
       maxRun: 64,
       maxRepeats: 256,
       window: 2,
+      maxSpace: 1024,
+    })
+  })
+
+  describe("whitespace between tokens (session 495a681b)", () => {
+    const max = DEFAULT_TOOL_ARG_GUARD.maxSpace
+
+    it("trips on an endless run of newlines and indents after a complete value", () => {
+      const err = thrown(() =>
+        feedChunked(guard(), `{"action":"done","id":"1a" ${"\n    ".repeat(max)}`),
+      )
+      expect(err.rule).toBe("space")
+      // The id is correct, so the retry note must not name it.
+      expect(err.field).toBeUndefined()
+      expect(err.codePoints).toEqual([])
+      expect(err.bytes).toBeLessThan(max + 64)
+      expect(err.streamErrorType).toBe(TOOL_ARGS_RUNAWAY_TAG)
+    })
+
+    it("trips at the limit, not one character before it", () => {
+      for (const ch of [" ", "\n", "\r", "\t"]) {
+        const args = (n: number) => `{"id":"1a"${ch.repeat(n)},"title":null}`
+        expect(() => feedChunked(guard(), args(max - 1))).not.toThrow()
+        expect(thrown(() => feedChunked(guard(), args(max))).rule).toBe("space")
+        expect(thrown(() => guard().check(args(max))).rule).toBe("space")
+      }
+    })
+
+    it("trips before the first key, on mixed whitespace, for each chunk size", () => {
+      const mixed = " \n\r\t".repeat(max / 4)
+      for (const size of [1, 7, 4096]) {
+        for (const json of [mixed, `{${mixed}`, `{"id":${mixed}`, `{"id":"1a"}${mixed}`]) {
+          expect(thrown(() => feedChunked(guard(), json, size)).rule).toBe("space")
+        }
+      }
+    })
+
+    it("an escaped quote does not end the string", () => {
+      const inside = `{"title":"a \\"${" ".repeat(max * 2)}b"}`
+      expect(() => feedChunked(guard(), inside)).not.toThrow()
+      const after = `{"title":"a \\""${" ".repeat(max)}`
+      expect(thrown(() => feedChunked(guard(), after)).rule).toBe("space")
+    })
+
+    it("counts one run only: each other character starts a new count", () => {
+      const row = `${" ".repeat(max - 1)}1,`
+      expect(() => feedChunked(guard(), `{"order":[${row.repeat(5)}2]}`)).not.toThrow()
+    })
+
+    it("passes whitespace inside a string, and pretty-printed JSON", () => {
+      const file = JSON.stringify({ content: " ".repeat(max * 4) + "\n".repeat(max * 4) })
+      expect(() => feedChunked(guard("Write"), file)).not.toThrow()
+      let deep: unknown = 1
+      for (let i = 0; i < 40; i++) deep = { child: deep }
+      expect(() => feedChunked(guard(), JSON.stringify(deep, null, 8))).not.toThrow()
     })
   })
 

@@ -3,18 +3,21 @@
  *
  * A model can loop inside a JSON string of a tool call and stream invisible
  * characters (`U+200B U+FEFF ...`) until the output cap. The guard reads the
- * argument JSON chunk by chunk and trips on one of three rules:
+ * argument JSON chunk by chunk and trips on one of four rules:
  *
  * 1. `run`: `maxRun` code points in a row of `\p{Cf}` (format characters)
  *    inside one JSON string. Any other code point resets the run.
  * 2. `repeat`: one window of 1 to `window` code points repeated `maxRepeats`
  *    times in a row inside one JSON string, when each code point of the window
  *    is `\p{Cf}`.
- * 3. `bytes`: the argument is larger than `maxBytes` (UTF-8), for all
+ * 3. `space`: `maxSpace` JSON whitespace characters in a row between two
+ *    tokens, outside each string. Strict JSON output permits this whitespace,
+ *    so a model that cannot continue a string can loop there with no end.
+ * 4. `bytes`: the argument is larger than `maxBytes` (UTF-8), for all
  *    content.
  *
- * Whitespace and visible text never trip rules 1 and 2: a file can hold
- * long indents, `----` rules, base64 and repeated words.
+ * Whitespace inside a string and visible text never trip rules 1 to 3: a file
+ * can hold long indents, `----` rules, base64 and repeated words.
  *
  * Only the inside of JSON strings counts for rules 1 and 2. `\uXXXX` escapes
  * are decoded first, so `"\u200b"` counts as `U+200B`. The field is the last
@@ -40,7 +43,7 @@ import type { ErrorClass } from "./errors.ts"
 export const TOOL_ARGS_RUNAWAY_TAG = "tool_args_runaway"
 
 /** The rule that tripped. */
-export type ToolArgGuardRule = "run" | "repeat" | "bytes"
+export type ToolArgGuardRule = "run" | "repeat" | "space" | "bytes"
 
 /** Limits of one guard. One guard is for one tool call. */
 export interface ToolArgGuardOptions {
@@ -54,6 +57,8 @@ export interface ToolArgGuardOptions {
   maxRepeats: number
   /** Largest window size the repeat rule tries (1 to 4). Each size from 1 up is tried. */
   window: number
+  /** Most JSON whitespace characters in a row outside a string. */
+  maxSpace: number
 }
 
 /** The tunable limits, with no tool. */
@@ -61,13 +66,15 @@ export type ToolArgLimits = Omit<ToolArgGuardOptions, "tool">
 
 /**
  * Default limits (SPEC phase 2, tunable). 256 KB per call, 64 code points
- * in a row, 256 repeats, windows of 1 and 2 code points (PLAN U1 step 2).
+ * in a row, 256 repeats, windows of 1 and 2 code points (PLAN U1 step 2), and
+ * 1,024 whitespace characters between two tokens (more than any normal indent).
  */
 export const DEFAULT_TOOL_ARG_GUARD: Readonly<ToolArgLimits> = Object.freeze({
   maxBytes: 262_144,
   maxRun: 64,
   maxRepeats: 256,
   window: 2,
+  maxSpace: 1024,
 })
 
 /**
@@ -100,11 +107,11 @@ const MAX_KEY_CHARS = 64
 /** What tripped, with no raw argument text. */
 export interface GuardTrip {
   tool: string
-  /** Last object key at depth 1, escaped. Absent when unknown. */
+  /** Last object key at depth 1, escaped. Absent when unknown, and for the `space` rule. */
   field?: string
   /** Argument bytes read when the guard tripped. */
   bytes: number
-  /** The repeated code points as `U+XXXX`. Empty for the `bytes` rule. */
+  /** The repeated code points as `U+XXXX`. Empty for the `space` and `bytes` rules. */
   codePoints: string[]
   rule: ToolArgGuardRule
 }
@@ -167,6 +174,11 @@ const SIMPLE_ESCAPES: Readonly<Record<string, number>> = {
 const OPEN_OBJECT = 0x7b
 const OPEN_ARRAY = 0x5b
 
+/** True for the four whitespace characters that JSON permits between tokens. */
+function isJsonSpace(c: number): boolean {
+  return c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09
+}
+
 /** The state machine behind {@link createToolArgGuard}. */
 class Scanner implements ToolArgScanner {
   bytes = 0
@@ -181,6 +193,7 @@ class Scanner implements ToolArgScanner {
   private keyBuf: string | null = null
   private lastString: string | null = null
   private field: string | undefined
+  private space = 0
   private run = 0
   private runCps: number[] = []
   private recent: number[] = []
@@ -224,6 +237,12 @@ class Scanner implements ToolArgScanner {
   }
 
   private structural(c: number): void {
+    if (isJsonSpace(c)) {
+      this.space++
+      if (this.space >= this.opts.maxSpace) this.tripWith("space", [])
+      return
+    }
+    this.space = 0
     switch (c) {
       case 0x22:
         this.inString = true
@@ -349,9 +368,11 @@ class Scanner implements ToolArgScanner {
   }
 
   private tripWith(rule: ToolArgGuardRule, cps: readonly number[]): void {
+    // Whitespace between tokens is in no field: the last value can be correct.
+    const field = rule === "space" ? undefined : this.field
     this.trip = {
       tool: safeName(this.opts.tool),
-      ...(this.field !== undefined ? { field: this.field } : {}),
+      ...(field !== undefined ? { field } : {}),
       bytes: this.bytes,
       codePoints: cps.map(codePointLabel),
       rule,
@@ -367,6 +388,7 @@ function withDefaults(opts: { tool: string } & Partial<ToolArgLimits>): ToolArgG
     maxRun: opts.maxRun ?? DEFAULT_TOOL_ARG_GUARD.maxRun,
     maxRepeats: opts.maxRepeats ?? DEFAULT_TOOL_ARG_GUARD.maxRepeats,
     window: opts.window ?? DEFAULT_TOOL_ARG_GUARD.window,
+    maxSpace: opts.maxSpace ?? DEFAULT_TOOL_ARG_GUARD.maxSpace,
   }
 }
 
