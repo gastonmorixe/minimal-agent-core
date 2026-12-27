@@ -63,6 +63,7 @@ import { CoreError } from "../../errors/core-error.ts"
 import {
   type ClassifiedError,
   classifyError,
+  isRunaway,
   MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
   type RetryCurve,
   type RetryPolicyOptions,
@@ -256,7 +257,9 @@ export function noteRecoveryFailed(
 
 /**
  * Retry `makeAttempt` forever on `transient` errors. Every other error
- * (recoverable, permanent, unclassified, abort) is thrown to the caller.
+ * (recoverable, permanent, unclassified, abort) is thrown to the caller. So
+ * is a stream guard error ({@link isRunaway}): a side call has no turn note, so
+ * a retry would send the same request to a model that repeats its output.
  * A wrap-up abort of `opts.signal` throws {@link WrapUpAbortError}.
  * Yields the attempt text deltas and returns the successful attempt's
  * `StreamedResponse`.
@@ -295,7 +298,7 @@ export async function* withRetry(
     } catch (err) {
       if (isWrapUpAbort(opts.signal)) throw new WrapUpAbortError()
       const c = classifyError(err, clock.now())
-      if (c?.errorClass !== "transient") {
+      if (c?.errorClass !== "transient" || isRunaway(c)) {
         // Post-tool terminal-less close: never send the same body again.
         if (c?.cause === TERMINAL_LESS_TAG) {
           diagnostics.warn(

@@ -273,6 +273,15 @@ describe("decideNext: tool_args_runaway (D4, one retry)", () => {
     expect(d).toMatchObject({ kind: "stop", outcome: "waiting" })
   })
 
+  it("output_runaway has the same bound, with the same count", () => {
+    const output = error({ errorClass: "transient", cause: "output_runaway" })
+    expect(decideNext(fresh, output)).toMatchObject({ row: 9, kind: "retry" })
+    expect(decideNext({ ...fresh, runawayRetries: 1 }, output)).toMatchObject({
+      row: 11,
+      outcome: "waiting",
+    })
+  })
+
   it("the runaway count does not stop other transient errors", () => {
     const other = error({ errorClass: "transient", cause: "overloaded_error" })
     expect(decideNext({ ...fresh, runawayRetries: 3 }, other).kind).toBe("retry")

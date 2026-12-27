@@ -19,17 +19,22 @@ export const TOOL_TEXT_CONTRACT = "text.tools"
 export const TEMPLATE_CONTRACT = "prompts.template"
 
 /**
- * Synthetic kinds with no production call site in core. They are not
- * required: a missing owner never empties a request.
+ * Synthetic kinds that a host does not need at boot: kinds with no production
+ * call site in core, and kinds with a safe result when the text is absent. A
+ * missing owner never empties a request.
  *
  * Rule: a kind with a core call site is required. A new kind with no call
  * site yet goes here until core calls it.
  *
  * The 3 `compact.*` kinds left this list in 15d.4 (spec Q11), and
  * `tool_result.non_tool_result` and `tool_result.invalid_input` in 15e.1a:
- * core calls them, so they are required. The list is empty now.
+ * core calls them, so they are required.
+ *
+ * `runtime.output_runaway` has a call site, but no text is safe: the turn stops
+ * with no retry. It is here so that a host with older text plugins boots. Move
+ * it out when ma-turn-recovery-plugin owns it.
  */
-export const UNREQUIRED_SYNTHETIC_KINDS: readonly SyntheticKind[] = []
+export const UNREQUIRED_SYNTHETIC_KINDS: readonly SyntheticKind[] = ["runtime.output_runaway"]
 
 /** The synthetic kinds that have a core call site. */
 export const REQUIRED_SYNTHETIC_KINDS: readonly SyntheticKind[] = SYNTHETIC_KINDS.filter(

@@ -136,7 +136,8 @@ describe("TEXT_CONTRACTS", () => {
     ])
     expect(REQUIRED_SYNTHETIC_KINDS).toHaveLength(77)
     expect(TEXT_CONTRACTS).toHaveLength(81)
-    expect(UNREQUIRED_SYNTHETIC_KINDS).toEqual([])
+    // Optional until the text plugin owns it: with no text the turn stops.
+    expect(UNREQUIRED_SYNTHETIC_KINDS).toEqual(["runtime.output_runaway"])
     // 15e.1a: the 2 tool_result kinds with a new call site are required.
     for (const k of ["tool_result.non_tool_result", "tool_result.invalid_input"] as const) {
       expect(TEXT_CONTRACTS).toContain(syntheticContract(k))

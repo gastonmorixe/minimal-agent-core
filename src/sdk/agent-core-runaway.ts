@@ -8,7 +8,7 @@
 
 import { closeInterruptedToolCalls } from "../agent/history-repair.ts"
 import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
-import { addToolArgsRunawayNote } from "../agent/synthetic-texts.ts"
+import { addRunawayNote } from "../agent/synthetic-texts.ts"
 import type { ToolBatchRound } from "../agent/tool-batch-gate.ts"
 import { fatalErrorFields } from "../llm/error-hint.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
@@ -37,7 +37,7 @@ export interface RoundStopState {
 
 /** The loop state of one round that the attempt-error decision reads. */
 export interface AttemptErrorState extends RoundStopState {
-  /** `tool_args_runaway` retries sent in this round. The decision counts it up. */
+  /** Runaway retries (arguments, text, reasoning) sent in this round. The decision counts it up. */
   runawayRetries: number
   /** `schema_enforcement_failed` retries sent in this round. The decision counts it up. */
   schemaRetries: number
@@ -97,9 +97,11 @@ export interface HistoryHost {
 }
 
 /**
- * Decide what to do after a failed attempt. A retry of a runaway tool
- * argument (D4) gets `addNote`, which adds the turn note to the last user
- * message, so the retry request differs from the first only by the note.
+ * Decide what to do after a failed attempt. A retry of a runaway response
+ * (D4: tool arguments, text or reasoning) gets `addNote`, which adds the turn
+ * note to the last user message, so the retry request differs from the first
+ * only by the note. The failed response is not in history, and its completed
+ * tool calls did not run: tools run only after a response is complete.
  * The loop calls it after the retry wait: an abort in the wait leaves no
  * note. With no note text (bare core) the same request must not go again:
  * the round stops `waiting` (row 11).
@@ -136,7 +138,7 @@ export function decideAttemptError(
   }
   // Build the note on a copy of history. History gets it only from `addNote`.
   const scratch = host.messages.slice()
-  const noted = addToolArgsRunawayNote(host.syntheticText, scratch, error)
+  const noted = addRunawayNote(host.syntheticText, scratch, error)
   if (noted === false) {
     return { row: 11, kind: "stop", outcome: "waiting", error, streaks: d.streaks }
   }

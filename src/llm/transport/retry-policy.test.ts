@@ -11,6 +11,7 @@ import {
   DEFAULT_RETRY_CEILING_MS,
   LONG_RETRY_AFTER_MS,
   MAX_SLEEP_SLICE_MS,
+  OUTPUT_RUNAWAY_TAG,
   retryDelayMs,
   sliceSleep,
   TOOL_ARGS_RUNAWAY_TAG,
@@ -198,6 +199,13 @@ describe("retryDelayMs", () => {
     const d = retryDelayMs(mid, 1, { random: () => 0 })
     expect(d.curve).toBe("terminal-less-midstream")
     expect(d.delayMs).toBeGreaterThanOrEqual(1_000)
+  })
+})
+
+describe("output_runaway", () => {
+  it("the tag alone is transient, with the tag as the cause", () => {
+    const err = Object.assign(new Error("runaway"), { streamErrorType: OUTPUT_RUNAWAY_TAG })
+    expect(classifyError(err)).toMatchObject({ errorClass: "transient", cause: "output_runaway" })
   })
 })
 

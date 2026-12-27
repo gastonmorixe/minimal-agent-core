@@ -9,7 +9,7 @@
  */
 
 import type { ContentBlock, Message } from "../llm/messages.ts"
-import { TOOL_ARGS_RUNAWAY_TAG } from "../llm/transport/retry-policy.ts"
+import { isRunaway, OUTPUT_RUNAWAY_TAG } from "../llm/transport/retry-policy.ts"
 
 import {
   EMPTY_SYNTHETIC_TEXT,
@@ -30,6 +30,7 @@ export const MARKER_KIND = Object.freeze({
   maxTokensContinue: "max-tokens-continue",
   toolCallsNotRun: "tool-calls-not-run",
   toolArgsRunaway: "tool-args-runaway",
+  outputRunaway: "output-runaway",
 } as const)
 
 /**
@@ -45,6 +46,42 @@ export function toolArgsRunawayText(
 }
 
 /**
+ * `runtime.output_runaway`: the turn note of the one retry after a stream
+ * guard stopped output that repeats without end. The facts hold no raw output.
+ */
+export function outputRunawayText(
+  resolver: SyntheticTextResolver,
+  facts: { where: string; rule: string; limit: number; tool: string; field: string },
+): string {
+  return resolver.resolve("runtime.output_runaway", facts)
+}
+
+/**
+ * The note block of a runaway error, or `null` with no text. The
+ * `tool_args_runaway` text speaks of characters that do not show in a tool
+ * field. That is wrong for text, for reasoning and for a visible loop in an
+ * argument, so those three use `runtime.output_runaway`.
+ */
+function runawayNote(
+  resolver: SyntheticTextResolver,
+  error: { cause: string; error: unknown },
+): ContentBlock | null {
+  const e = (error.error ?? {}) as Readonly<Record<string, unknown>>
+  const str = (v: unknown) => (typeof v === "string" ? v : "")
+  const num = (v: unknown) => (typeof v === "number" ? v : 0)
+  const [tool, field, rule] = [str(e.tool), str(e.field), str(e.rule)]
+  const inOutput = error.cause === OUTPUT_RUNAWAY_TAG
+  if (inOutput || rule === "loop") {
+    const where = inOutput ? str(e.where) : "tool_input"
+    // The guards read one character at a time, so the count at the trip is the limit.
+    const facts = { where, rule, limit: num(e.repeated), tool, field }
+    return textBlockOrNull(outputRunawayText(resolver, facts), MARKER_KIND.outputRunaway)
+  }
+  const facts = { tool, field, bytes: num(e.bytes) }
+  return textBlockOrNull(toolArgsRunawayText(resolver, facts), MARKER_KIND.toolArgsRunaway)
+}
+
+/**
  * D4: add the runaway turn note to the last user message, so the retry
  * request differs from the first only by the note (no second user turn).
  *
@@ -52,19 +89,13 @@ export function toolArgsRunawayText(
  *   when the note was added, `false` when the note text is "" (bare core):
  *   the caller must not resend the same request.
  */
-export function addToolArgsRunawayNote(
+export function addRunawayNote(
   resolver: SyntheticTextResolver,
   messages: Message[],
   error: { cause: string; error: unknown },
 ): boolean | undefined {
-  if (error.cause !== TOOL_ARGS_RUNAWAY_TAG) return undefined
-  const e = (error.error ?? {}) as { tool?: unknown; field?: unknown; bytes?: unknown }
-  const facts = {
-    tool: typeof e.tool === "string" ? e.tool : "",
-    field: typeof e.field === "string" ? e.field : "",
-    bytes: typeof e.bytes === "number" ? e.bytes : 0,
-  }
-  const note = textBlockOrNull(toolArgsRunawayText(resolver, facts), MARKER_KIND.toolArgsRunaway)
+  if (!isRunaway(error)) return undefined
+  const note = runawayNote(resolver, error)
   if (!note) return false
   const last = messages.at(-1)
   if (last?.role !== "user") {

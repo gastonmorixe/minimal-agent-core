@@ -35,6 +35,7 @@ import {
 } from "../transport/stream-delta.ts"
 import type { StreamBlockEdge, StreamedResponse } from "../transport/types.ts"
 
+import { OutputGuard, OutputRunawayError } from "./output-guard.ts"
 import {
   DEFAULT_TOOL_ARG_GUARD,
   ToolArgGuard,
@@ -170,6 +171,9 @@ class ResponseBuilder {
   /** Text block indexes already stored, so a late `text_stop` cannot add one twice. */
   private readonly storedTextIndexes = new Set<number>()
   private readonly toolArgLimits: StreamAssemblerHooks["toolArgLimits"]
+  /** The guards of the open text and thinking block. A new block gets a new guard. */
+  private textGuard = new OutputGuard("text")
+  private thinkingGuard = new OutputGuard("thinking")
 
   constructor(toolArgLimits?: StreamAssemblerHooks["toolArgLimits"]) {
     this.toolArgLimits = toolArgLimits
@@ -201,12 +205,14 @@ class ResponseBuilder {
 
   openText(index: number): void {
     this.close()
+    this.textGuard = new OutputGuard("text")
     this.open = { kind: "text", index, text: "" }
   }
 
   openThinking(): void {
     this.close()
     this.progress = { ...this.progress, sawReasoning: true }
+    this.thinkingGuard = new OutputGuard("thinking")
     this.open = { kind: "thinking", thinking: "", signature: "" }
   }
 
@@ -228,7 +234,9 @@ class ResponseBuilder {
     try {
       step()
     } catch (err) {
-      if (err instanceof ToolArgsRunawayError) attachAttemptProgress(err, { ...this.progress })
+      if (err instanceof ToolArgsRunawayError || err instanceof OutputRunawayError) {
+        attachAttemptProgress(err, { ...this.progress })
+      }
       throw err
     }
   }
@@ -237,6 +245,7 @@ class ResponseBuilder {
   appendText(text: string): void {
     this.progress = { ...this.progress, sawText: true }
     assertWithinCap(this.text.length, text.length)
+    this.guarded(() => this.textGuard.feed(text))
     if (this.open?.kind === "text") {
       assertWithinCap(this.open.text.length, text.length)
       this.open.text += text
@@ -254,6 +263,8 @@ class ResponseBuilder {
 
   appendThinking(text: string): void {
     this.progress = { ...this.progress, sawReasoning: true }
+    // The host shows each delta, also one with no open block.
+    this.guarded(() => this.thinkingGuard.feed(text))
     if (this.open?.kind !== "thinking") return
     assertWithinCap(this.open.thinking.length, text.length)
     this.open.thinking += text
@@ -285,6 +296,7 @@ class ResponseBuilder {
     const text = ev.finalText ?? ""
     if (text.trim().length === 0) return
     this.progress = { ...this.progress, sawText: true }
+    this.guarded(() => new OutputGuard("text").feed(text))
     this.storeText(ev.index, text)
   }
 

@@ -54,6 +54,22 @@ export const TERMINAL_LESS_TAG = "stream_closed_without_terminal"
 export { TOOL_ARGS_RUNAWAY_TAG }
 
 /**
+ * Tag of a runaway text or reasoning block (`llm/codec/output-guard.ts`): the
+ * model repeated the same output without end. The same policy as
+ * {@link TOOL_ARGS_RUNAWAY_TAG}, with a different turn note.
+ */
+export const OUTPUT_RUNAWAY_TAG = "output_runaway"
+
+/**
+ * True for an error of a stream guard. The same request must not go again
+ * with no change: the model can repeat its output again, and each attempt is
+ * billed.
+ */
+export function isRunaway(error: Pick<ClassifiedError, "cause">): boolean {
+  return error.cause === TOOL_ARGS_RUNAWAY_TAG || error.cause === OUTPUT_RUNAWAY_TAG
+}
+
+/**
  * Retries of a transient error that carries an unknown provider code and
  * came after the provider ran (todo 004). One more stops the loop `waiting`,
  * or throws in `withRetry`. Every error without `unknownProviderCode` (a
@@ -105,6 +121,7 @@ const TRANSIENT_TAGS: ReadonlySet<string> = new Set([
   TERMINAL_LESS_TAG,
   "rate_limit_error",
   TOOL_ARGS_RUNAWAY_TAG,
+  OUTPUT_RUNAWAY_TAG,
   SCHEMA_ENFORCEMENT_FAILED_TAG,
 ])
 

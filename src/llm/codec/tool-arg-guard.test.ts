@@ -59,6 +59,7 @@ describe("ToolArgGuard", () => {
       maxRepeats: 256,
       window: 2,
       maxSpace: 1024,
+      maxLoop: 32_768,
     })
   })
 

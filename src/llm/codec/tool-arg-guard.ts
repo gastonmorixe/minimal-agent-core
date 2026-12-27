@@ -14,6 +14,7 @@ export {
   createToolArgGuard,
   DEFAULT_TOOL_ARG_GUARD,
   type GuardTrip,
+  MAX_TOOL_ARG_LOOP_CHARS,
   scanToolArgs,
   TOOL_ARGS_RUNAWAY_TAG,
   ToolArgGuard,

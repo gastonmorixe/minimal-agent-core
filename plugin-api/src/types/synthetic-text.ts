@@ -24,6 +24,13 @@
  * path, "" when unknown), `bytes` (the argument bytes at the trip). The turn
  * note of the one retry after the stream guard stopped runaway tool
  * arguments. Facts never hold a raw `Cf` character.
+ * `runtime.output_runaway`: `where` (`text`, `thinking` or `tool_input`),
+ * `rule` (`loop`: one short unit repeated, `space`: only white space),
+ * `limit` (the characters in a row that trip the rule), `tool` and `field` (only
+ * for `tool_input`, else ""; `field` is also "" when unknown). The turn note of
+ * the one retry after a stream guard stopped output that repeats without end.
+ * With no text core sends no retry, and the turn stops. Facts hold no raw
+ * output.
  *
  * Family `tool_output.*` (output caps and previews, core keeps the content):
  * `tool_output.preview`: `shown`, `total`, `tool`, `bash` (tool is Bash),
@@ -156,6 +163,7 @@ export const SYNTHETIC_KINDS = [
   "runtime.stream_interrupted",
   "runtime.hook_denied",
   "runtime.tool_args_runaway",
+  "runtime.output_runaway",
   "tool_output.preview",
   "tool_output.truncated",
   "tool_output.streak",

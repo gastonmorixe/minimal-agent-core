@@ -688,6 +688,24 @@ describe("withRetry", () => {
     expect(events.some((e) => e.source === "api.retry-unknown-code-stop")).toBe(true)
   })
 
+  it("throws a stream guard error with no retry: a side call has no turn note", async () => {
+    for (const tag of ["output_runaway", "tool_args_runaway"]) {
+      let calls = 0
+      const run = drain(
+        withRetry(
+          async function* () {
+            calls++
+            yield "again"
+            throw tagged(tag)
+          },
+          { clock: INSTANT_CLOCK },
+        ),
+      )
+      await expect(run).rejects.toThrow(tag)
+      expect(calls).toBe(1)
+    }
+  })
+
   it("keeps the unlimited retry for a known transient fault (todo 004)", async () => {
     // Same shape, but the tag is a known transient: 40 failures still retry
     // and the 41st attempt succeeds. No limit applies.

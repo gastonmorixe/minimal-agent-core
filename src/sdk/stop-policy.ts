@@ -31,9 +31,10 @@
  * the loop also shows a warning. The count is for the whole turn: no row sets
  * it back, also not a good tool call.
  *
- * One check runs before row 9 (D4): a `tool_args_runaway` error after
- * {@link MAX_RUNAWAY_RETRIES} retry in the round gives row 11, stop
- * `waiting`. The first runaway retries under row 9, with a turn note.
+ * One check runs before row 9 (D4): a `tool_args_runaway` or `output_runaway`
+ * error after {@link MAX_RUNAWAY_RETRIES} retry in the round gives row 11, stop
+ * `waiting`. The two tags have one count. The first runaway retries under row
+ * 9, with a turn note.
  *
  * A second check runs before row 9: a `schema_enforcement_failed` response
  * (the loop discards it and makes a transient error) after
@@ -67,11 +68,11 @@
 import { TOOL_CALLS_NOT_RUN } from "../llm/canonical-events.ts"
 import {
   type ClassifiedError,
+  isRunaway,
   MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
   type RecoveryAction,
   SCHEMA_ENFORCEMENT_FAILED_TAG,
   TERMINAL_LESS_TAG,
-  TOOL_ARGS_RUNAWAY_TAG,
 } from "../llm/transport/retry-policy.ts"
 
 /** Row 4 guard (D20): more `max_tokens` continuations in a row than this end the turn. */
@@ -112,7 +113,7 @@ export interface LoopState {
   streaks: Streaks
   /** Recovery actions already run in this round. */
   recoveriesTried: readonly RecoveryAction[]
-  /** `tool_args_runaway` retries already sent in this round (D4). Absent: 0. */
+  /** Runaway retries (arguments, text, reasoning) already sent in this round (D4). Absent: 0. */
   runawayRetries?: number
   /** `schema_enforcement_failed` retries already sent in this round. Absent: 0. */
   schemaRetries?: number
@@ -123,7 +124,7 @@ export interface LoopState {
   unknownCodeRetries?: number
 }
 
-/** D4: retries of a runaway tool argument in one round. One more stops `waiting`. */
+/** D4: retries of a runaway response in one round. One more stops `waiting`. */
 export const MAX_RUNAWAY_RETRIES = 1
 
 /** Retries of a `schema_enforcement_failed` response in one round. One more stops `waiting`. */
@@ -218,11 +219,8 @@ export function decideNext(state: LoopState, result: AttemptResult): StopDecisio
       const error = result.error
       switch (error.errorClass) {
         case "transient":
-          // Before row 9 (D4): a runaway tool argument retries once only.
-          if (
-            error.cause === TOOL_ARGS_RUNAWAY_TAG &&
-            (state.runawayRetries ?? 0) >= MAX_RUNAWAY_RETRIES
-          ) {
+          // Before row 9 (D4): a runaway response retries once only.
+          if (isRunaway(error) && (state.runawayRetries ?? 0) >= MAX_RUNAWAY_RETRIES) {
             return { row: 11, kind: "stop", outcome: "waiting", error, streaks }
           }
           // Before row 9: a schema enforcement failure retries a fixed number of times.

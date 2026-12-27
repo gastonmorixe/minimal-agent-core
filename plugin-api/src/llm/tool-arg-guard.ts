@@ -3,7 +3,7 @@
  *
  * A model can loop inside a JSON string of a tool call and stream invisible
  * characters (`U+200B U+FEFF ...`) until the output cap. The guard reads the
- * argument JSON chunk by chunk and trips on one of four rules:
+ * argument JSON chunk by chunk and trips on one of five rules:
  *
  * 1. `run`: `maxRun` code points in a row of `\p{Cf}` (format characters)
  *    inside one JSON string. Any other code point resets the run.
@@ -15,11 +15,14 @@
  *    so a model that cannot continue a string can loop there with no end.
  * 4. `bytes`: the argument is larger than `maxBytes` (UTF-8), for all
  *    content.
+ * 5. `loop`: one unit of 1 to 64 code points of any content, repeated with no
+ *    change for `maxLoop` code points in a row inside one JSON string
+ *    (`loop-scan.ts`). `Write` and `Edit` do not have this rule.
  *
  * Whitespace inside a string and visible text never trip rules 1 to 3: a file
  * can hold long indents, `----` rules, base64 and repeated words.
  *
- * Only the inside of JSON strings counts for rules 1 and 2. `\uXXXX` escapes
+ * Only the inside of JSON strings counts for rules 1, 2 and 5. `\uXXXX` escapes
  * are decoded first, so `"\u200b"` counts as `U+200B`. The field is the last
  * object key at depth 1, when known.
  *
@@ -38,12 +41,29 @@
  */
 
 import type { ErrorClass } from "./errors.ts"
+import { LoopScan } from "./loop-scan.ts"
 
 /** `streamErrorType` of a runaway tool argument. The retry policy reads it. */
 export const TOOL_ARGS_RUNAWAY_TAG = "tool_args_runaway"
 
+/**
+ * Code points in a row that trip the `loop` rule in a tool argument. It is 4
+ * times the limit for text and reasoning (`MAX_OUTPUT_LOOP_CHARS` in core),
+ * because an argument of any tool can hold file content that repeats
+ * legitimately (a heredoc in a shell command, a file tool of an MCP server, a
+ * report), and core cannot know which fields do. A false trip can occur again
+ * on the one retry, and then the turn stops. The cost: a real loop runs 4 times
+ * longer. For example, at the rate of one recorded runaway (about 700
+ * characters each second) the trip comes after about 47 s. Other rates occur.
+ *
+ * Known limit: legitimate content that repeats one unit for 32,768 or more code
+ * points still trips in each tool that is not exempt (only `Write` and `Edit`
+ * are, see {@link toolArgLimitsFor}).
+ */
+export const MAX_TOOL_ARG_LOOP_CHARS = 32_768
+
 /** The rule that tripped. */
-export type ToolArgGuardRule = "run" | "repeat" | "space" | "bytes"
+export type ToolArgGuardRule = "run" | "repeat" | "space" | "bytes" | "loop"
 
 /** Limits of one guard. One guard is for one tool call. */
 export interface ToolArgGuardOptions {
@@ -59,6 +79,11 @@ export interface ToolArgGuardOptions {
   window: number
   /** Most JSON whitespace characters in a row outside a string. */
   maxSpace: number
+  /**
+   * Code points in a row inside a string that repeat one unit of 1 to 64 code
+   * points. 256 or more. `Infinity`: no loop rule.
+   */
+  maxLoop: number
 }
 
 /** The tunable limits, with no tool. */
@@ -68,6 +93,7 @@ export type ToolArgLimits = Omit<ToolArgGuardOptions, "tool">
  * Default limits (SPEC phase 2, tunable). 256 KB per call, 64 code points
  * in a row, 256 repeats, windows of 1 and 2 code points (PLAN U1 step 2), and
  * 1,024 whitespace characters between two tokens (more than any normal indent).
+ * `maxLoop`: see {@link MAX_TOOL_ARG_LOOP_CHARS}.
  */
 export const DEFAULT_TOOL_ARG_GUARD: Readonly<ToolArgLimits> = Object.freeze({
   maxBytes: 262_144,
@@ -75,17 +101,19 @@ export const DEFAULT_TOOL_ARG_GUARD: Readonly<ToolArgLimits> = Object.freeze({
   maxRepeats: 256,
   window: 2,
   maxSpace: 1024,
+  maxLoop: MAX_TOOL_ARG_LOOP_CHARS,
 })
 
 /**
  * Per-tool limit overrides. `Write` and `Edit` carry whole files, so their
- * byte cap is 4 MiB (under the 5 MiB block cap). One place to tune: the core
- * stream assembler and provider translators read it through
+ * byte cap is 4 MiB (under the 5 MiB block cap), and they have no loop rule: a
+ * file can repeat one unit legitimately. One place to tune: the core stream
+ * assembler and provider translators read it through
  * {@link toolArgLimitsFor}.
  */
 const TOOL_ARG_LIMITS: Readonly<Record<string, Partial<ToolArgLimits>>> = Object.freeze({
-  Write: { maxBytes: 4 * 1024 * 1024 },
-  Edit: { maxBytes: 4 * 1024 * 1024 },
+  Write: { maxBytes: 4 * 1024 * 1024, maxLoop: Number.POSITIVE_INFINITY },
+  Edit: { maxBytes: 4 * 1024 * 1024, maxLoop: Number.POSITIVE_INFINITY },
 })
 
 /**
@@ -111,9 +139,16 @@ export interface GuardTrip {
   field?: string
   /** Argument bytes read when the guard tripped. */
   bytes: number
-  /** The repeated code points as `U+XXXX`. Empty for the `space` and `bytes` rules. */
+  /**
+   * The repeated code points as `U+XXXX`. Empty for the `space` and `bytes`
+   * rules. For the `loop` rule: the first 8 code points of the unit.
+   */
   codePoints: string[]
   rule: ToolArgGuardRule
+  /** Only for the `loop` rule: code points in one unit. */
+  unit?: number
+  /** Only for the `loop` rule: code points in a row that repeat the unit. */
+  repeated?: number
 }
 
 /** The incremental guard. */
@@ -198,10 +233,13 @@ class Scanner implements ToolArgScanner {
   private runCps: number[] = []
   private recent: number[] = []
   private readonly matches: number[] = [0, 0, 0, 0, 0]
+  /** Absent: this tool has no loop rule. */
+  private readonly loop: LoopScan | undefined
 
   constructor(opts: ToolArgGuardOptions) {
     this.opts = opts
     this.windowMax = Math.min(MAX_WINDOW, Math.max(1, Math.floor(opts.window)))
+    this.loop = Number.isFinite(opts.maxLoop) ? new LoopScan(opts.maxLoop) : undefined
   }
 
   push(chunk: string): GuardTrip | null {
@@ -328,6 +366,7 @@ class Scanner implements ToolArgScanner {
     this.runCps = []
     this.recent = []
     this.matches.fill(0)
+    this.loop?.reset()
   }
 
   private codePoint(cp: number): void {
@@ -365,9 +404,20 @@ class Scanner implements ToolArgScanner {
     }
     recent.push(cp)
     if (recent.length > MAX_WINDOW) recent.shift()
+    const loop = this.loop
+    if (loop?.push(cp)) {
+      this.tripWith("loop", loop.unitCodePoints(MAX_LISTED_CODE_POINTS), {
+        unit: loop.unit,
+        repeated: loop.length,
+      })
+    }
   }
 
-  private tripWith(rule: ToolArgGuardRule, cps: readonly number[]): void {
+  private tripWith(
+    rule: ToolArgGuardRule,
+    cps: readonly number[],
+    counts: Pick<GuardTrip, "unit" | "repeated"> = {},
+  ): void {
     // Whitespace between tokens is in no field: the last value can be correct.
     const field = rule === "space" ? undefined : this.field
     this.trip = {
@@ -376,6 +426,7 @@ class Scanner implements ToolArgScanner {
       bytes: this.bytes,
       codePoints: cps.map(codePointLabel),
       rule,
+      ...counts,
     }
   }
 }
@@ -389,6 +440,7 @@ function withDefaults(opts: { tool: string } & Partial<ToolArgLimits>): ToolArgG
     maxRepeats: opts.maxRepeats ?? DEFAULT_TOOL_ARG_GUARD.maxRepeats,
     window: opts.window ?? DEFAULT_TOOL_ARG_GUARD.window,
     maxSpace: opts.maxSpace ?? DEFAULT_TOOL_ARG_GUARD.maxSpace,
+    maxLoop: opts.maxLoop ?? DEFAULT_TOOL_ARG_GUARD.maxLoop,
   }
 }
 
@@ -413,7 +465,7 @@ export function scanToolArgs(
 /**
  * The tagged error of a runaway tool argument: `streamErrorType`
  * {@link TOOL_ARGS_RUNAWAY_TAG}, class `transient`. The message holds only
- * the tool, the field, the byte count and `U+XXXX` labels.
+ * the tool, the field, the rule, the counts and `U+XXXX` labels.
  */
 export class ToolArgsRunawayError extends Error {
   readonly streamErrorType = TOOL_ARGS_RUNAWAY_TAG
@@ -423,12 +475,18 @@ export class ToolArgsRunawayError extends Error {
   readonly bytes: number
   readonly codePoints: string[]
   readonly rule: ToolArgGuardRule
+  /** Only for the `loop` rule: code points in a row that repeat the unit. */
+  readonly repeated: number | undefined
 
   constructor(trip: GuardTrip) {
     const where = trip.field !== undefined ? `${trip.tool}.${trip.field}` : trip.tool
     const cps = trip.codePoints.length > 0 ? ` (${trip.codePoints.join(" ")})` : ""
+    const loop =
+      trip.rule === "loop"
+        ? `, ${trip.repeated} characters in a row that repeat a unit of ${trip.unit}`
+        : ""
     super(
-      `${TOOL_ARGS_RUNAWAY_TAG}: ${trip.rule} rule tripped in ${where} at ${trip.bytes} bytes${cps}`,
+      `${TOOL_ARGS_RUNAWAY_TAG}: ${trip.rule} rule tripped in ${where} at ${trip.bytes} bytes${loop}${cps}`,
     )
     this.name = "ToolArgsRunawayError"
     this.tool = trip.tool
@@ -436,6 +494,7 @@ export class ToolArgsRunawayError extends Error {
     this.bytes = trip.bytes
     this.codePoints = [...trip.codePoints]
     this.rule = trip.rule
+    this.repeated = trip.repeated
   }
 }
 
