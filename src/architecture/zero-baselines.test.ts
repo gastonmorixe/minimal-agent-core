@@ -54,6 +54,14 @@ import { formatSdkViolations, scanSdkPortBoundaries } from "./sdk-port-boundarie
 const REPO_ROOT = join(import.meta.dirname, "..", "..")
 const SRC_ROOT = join(REPO_ROOT, "src")
 
+/**
+ * The limit for a test that scans all core source files. Each such test
+ * starts one Node child process that reads every file with the TypeScript
+ * AST API. Measured: 2.0 to 2.4 s on a quiet Raspberry Pi 5 (core 9b53a3c4),
+ * and the time grows with the load. The limit is about 8 times that time.
+ */
+const WHOLE_CORE_SCAN_TIMEOUT_MS = 20_000
+
 describe("zero baselines (S44)", () => {
   it("core imports no host folder", () => {
     expect(scanCoreHostImports(SRC_ROOT, DEFAULT_HOST_ROOTS, CORE_HOST_EXEMPT)).toEqual([])
@@ -63,9 +71,13 @@ describe("zero baselines (S44)", () => {
     expect(scanCorePluginImports(SRC_ROOT, DEFAULT_PLUGIN_ROOTS, CORE_PLUGIN_EXEMPT)).toEqual([])
   })
 
-  it("no engine file writes directly", () => {
-    expect(scanDirectWrites(REPO_ROOT, directWriteScope(REPO_ROOT))).toEqual([])
-  })
+  it(
+    "no engine file writes directly",
+    () => {
+      expect(scanDirectWrites(REPO_ROOT, directWriteScope(REPO_ROOT))).toEqual([])
+    },
+    WHOLE_CORE_SCAN_TIMEOUT_MS,
+  )
 
   it("the diag call-site inventory is empty and the scan agrees", () => {
     expect([...DIAG_CALL_SITE_INVENTORY]).toEqual([])
@@ -85,14 +97,18 @@ describe("zero baselines (S44)", () => {
     expect(entry?.reason).toContain("S44 exception")
   })
 
-  it("the public closure reaches no stdio and no host folder", () => {
-    const closure = walkPublicClosure(REPO_ROOT)
-    const bad = [...closure.findings].filter(([, f]) => f.cliFile || f.stdio > 0)
-    expect(bad).toEqual([])
-    for (const file of closure.reached) {
-      expect(CLOSURE_FORBIDDEN_FOLDERS.some((folder) => file.startsWith(folder))).toBe(false)
-    }
-  })
+  it(
+    "the public closure reaches no stdio and no host folder",
+    () => {
+      const closure = walkPublicClosure(REPO_ROOT)
+      const bad = [...closure.findings].filter(([, f]) => f.cliFile || f.stdio > 0)
+      expect(bad).toEqual([])
+      for (const file of closure.reached) {
+        expect(CLOSURE_FORBIDDEN_FOLDERS.some((folder) => file.startsWith(folder))).toBe(false)
+      }
+    },
+    WHOLE_CORE_SCAN_TIMEOUT_MS,
+  )
 
   it("the provider token baseline is empty (decision 39)", () => {
     expect([...LEGACY_PROVIDER_TOKEN_BASELINE]).toEqual([])
