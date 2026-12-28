@@ -14,6 +14,7 @@
 
 import type { ProxySpeedupConfig } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 
+import type { ToolInputFault } from "../../../plugin-api/src/llm/tool-arguments.ts"
 import type { AuthResult } from "../../auth/auth.ts"
 import type { PluginEventsPort } from "../../bus/plugin-events-port.ts"
 import type { StatusPort } from "../../bus/status-port.ts"
@@ -255,6 +256,14 @@ export interface SendOptions {
   proxySpeedup?: ProxySpeedupConfig
 }
 
+/** One tool call of a response whose arguments were not a JSON object. */
+export interface FaultyToolInput {
+  /** The id of the `tool_use` block. Its `input` is `{}`. */
+  id: string
+  /** What the arguments were. The text that the model sent is not here. */
+  got: ToolInputFault
+}
+
 /**
  * Structured response the transport returns after streaming completes.
  *
@@ -271,6 +280,11 @@ export interface StreamedResponse {
   stopReason: string | null
   /** At max_tokens, at least one tool lacked a completion signal. Run no calls. */
   truncatedToolBatch?: boolean
+  /**
+   * The calls whose arguments were not a JSON object. Do not run them: give
+   * each one an error result. Absent: none.
+   */
+  toolInputFaults?: readonly FaultyToolInput[]
   /**
    * Set to `true` when the provider adapter stripped thinking blocks in-flight
    * to recover from a request rejection, signaling core to latch strip mode

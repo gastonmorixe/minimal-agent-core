@@ -61,6 +61,7 @@ import {
   type StopDetails,
   type StopReason,
   TOOL_CALLS_NOT_RUN,
+  type ToolUseStopEvent,
 } from "./canonical-events.ts"
 import {
   type AudioBlock,
@@ -82,9 +83,10 @@ import {
 import type { CanonicalRequest } from "./canonical-request.ts"
 import type { ProviderAuth } from "./provider-auth.ts"
 import type { ProviderValidationResult } from "./provider-plugin.ts"
+import { readToolArguments } from "./tool-arguments.ts"
 import { hoistToolResultMedia } from "./tool-result-media.ts"
 import type { ModelView } from "../types/host-capabilities.ts"
-import { SSE_DONE } from "../utils/sse-parser.ts"
+import { SSE_DONE, SSE_FRAME_LOST } from "../utils/sse-parser.ts"
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -107,7 +109,7 @@ export interface OpenAIChatChunk {
         index: number
         id?: string
         type?: "function"
-        function?: { name?: string; arguments?: string }
+        function?: { name?: string; arguments?: string | null }
       }>
     }
     finish_reason?: string | null
@@ -148,11 +150,14 @@ export interface OpenAIChatChunk {
  *   stream `function.arguments` fragments.
  * - One text "block" for the content deltas up to the next tool call (Chat has
  *   no separate start/stop markers within the assistant message).
- * - finish_reason → canonical StopReason.
+ * - finish_reason → canonical StopReason. The last one wins, but none replaces
+ *   a `length` that closed a tool call.
  * - No finish_reason: the tool calls stop only when `chunks` returns
  *   {@link SSE_DONE} (the end mark, with no malformed frame before it) and each
  *   call is complete (see {@link completeToolBatch}).
  *   Without a stop, the consumer runs no call.
+ * - A malformed frame ({@link SSE_FRAME_LOST}) in a reply with a tool call:
+ *   `lostToolData`, also after a finish_reason. The consumer runs no call.
  * - Final usage chunk (`choices: []` + `usage`) → MessageDeltaEvent.
  * - Tool calls that the server refused (`mtplx_stats.tool_calls_dropped`) →
  *   `stopDetails` of type {@link TOOL_CALLS_NOT_RUN}, with the reason code as
@@ -170,11 +175,15 @@ export async function* translateOpenAIChatStream(
   const toolBlockIndex = new Map<number, number>()
   const toolNames = new Map<number, string>()
   const toolJson = new Map<number, string>()
+  // The first fragment of a call that is not text, and the calls with a `null`.
+  const toolBad = new Map<number, unknown>()
+  const toolNull = new Set<number>()
   // The id and the name that the provider sent on the first chunk of each call.
   const toolSent = new Map<number, SentToolCall>()
   let toolConflict = false
   let sawError = false
-  let sawDone = false
+  let end: unknown
+  let sawTool = false
   let nextBlockIndex = 0
   let stopReason: StopReason | null = null
   let truncatedToolBatch = false
@@ -184,7 +193,29 @@ export async function* translateOpenAIChatStream(
 
   // `for await` drops the return value of `chunks`, so read it here.
   async function* source(): AsyncIterable<OpenAIChatChunk> {
-    sawDone = (yield* chunks) === SSE_DONE
+    end = yield* chunks
+  }
+
+  /** The stop event of a call. */
+  const toolStop = (tcIndex: number, index: number): ToolUseStopEvent => {
+    const raw = toolJson.get(tcIndex) ?? ""
+    const stop = { type: "tool_use_stop", index } as const
+    // The server sent a value that is not text. With no usable value, the
+    // consumer refuses the call.
+    if (toolBad.has(tcIndex)) {
+      const value = toolBad.get(tcIndex)
+      const isObject = typeof value === "object" && !Array.isArray(value)
+      return { ...stop, ...(isObject ? {} : { input: value }), inputSource: "final" }
+    }
+    if (raw.trim() === "") {
+      return toolNull.has(tcIndex)
+        ? { ...stop, input: null, inputSource: "final" }
+        : { ...stop, input: {}, inputSource: "default" }
+    }
+    // Arguments that are not a JSON object give no input. The consumer has
+    // the same text from the deltas, and does not run the call.
+    const { input } = readToolArguments(raw)
+    return { ...stop, ...(input ? { input } : {}) }
   }
 
   for await (const chunk of source()) {
@@ -299,6 +330,7 @@ export async function* translateOpenAIChatStream(
         thinkingIndex = null
       }
       producedEvent = true
+      sawTool ||= delta.tool_calls.length > 0
       for (const tc of delta.tool_calls) {
         // First chunk for this tool-call index: open the block.
         const sent = toolSent.get(tc.index)
@@ -326,15 +358,15 @@ export async function* translateOpenAIChatStream(
         if (tc.function?.name && toolNames.get(tc.index) === "unknown") {
           toolNames.set(tc.index, tc.function.name)
         }
-        // Stream the arguments JSON fragment.
-        if (tc.function?.arguments) {
+        // Stream the arguments JSON fragment. The wire can break its type.
+        const args: unknown = tc.function?.arguments
+        if (args === null) toolNull.add(tc.index)
+        else if (typeof args === "string" && args !== "") {
           const blockIdx = toolBlockIndex.get(tc.index) ?? -1
-          toolJson.set(tc.index, (toolJson.get(tc.index) ?? "") + tc.function.arguments)
-          yield {
-            type: "tool_use_input_delta",
-            index: blockIdx,
-            partialJson: tc.function.arguments,
-          }
+          toolJson.set(tc.index, (toolJson.get(tc.index) ?? "") + args)
+          yield { type: "tool_use_input_delta", index: blockIdx, partialJson: args }
+        } else if (args !== undefined && args !== "" && !toolBad.has(tc.index)) {
+          toolBad.set(tc.index, args)
         }
       }
     }
@@ -342,7 +374,9 @@ export async function* translateOpenAIChatStream(
     // Finish reason → close any open blocks + record stop reason.
     if (choice.finish_reason) {
       producedEvent = true
-      stopReason = mapFinishReason(choice.finish_reason)
+      // A server can send a second reason. It must not hide that the output
+      // limit closed a call: the arguments of that call can be incomplete.
+      if (!truncatedToolBatch) stopReason = mapFinishReason(choice.finish_reason)
       if (thinkingIndex !== null) {
         yield { type: "thinking_stop", index: thinkingIndex }
         thinkingIndex = null
@@ -353,20 +387,13 @@ export async function* translateOpenAIChatStream(
       }
       // Chat has no separate tool stop. Valid JSON does not prove completion.
       if (stopReason === "max_tokens" && toolBlockIndex.size > 0) truncatedToolBatch = true
-      for (const [tcIndex, blockIdx] of toolBlockIndex.entries()) {
-        const raw = toolJson.get(tcIndex) ?? ""
-        let input: unknown
-        try {
-          input = raw ? JSON.parse(raw) : {}
-        } catch {
-          input = { _raw: raw }
-        }
-        yield { type: "tool_use_stop", index: blockIdx, input }
-      }
+      for (const [tcIndex, blockIdx] of toolBlockIndex) yield toolStop(tcIndex, blockIdx)
       toolBlockIndex.clear()
       toolJson.clear()
       toolNames.clear()
       toolSent.clear()
+      toolBad.clear()
+      toolNull.clear()
     }
 
     // Keepalive / no-op chunk: a choice was present but its delta carried no
@@ -381,7 +408,7 @@ export async function* translateOpenAIChatStream(
 
   // The server ended the reply with no finish_reason and no error. One decision
   // for the full batch: one bad call, and no call gets a stop.
-  if (sawDone && stopReason === null && !sawError && !toolConflict) {
+  if (end === SSE_DONE && stopReason === null && !sawError && !toolConflict && !toolBad.size) {
     const inputs = completeToolBatch(toolSent, toolJson)
     if (inputs) {
       stopReason = "tool_use"
@@ -391,11 +418,14 @@ export async function* translateOpenAIChatStream(
     }
   }
 
+  // The lost frame can hold a call, or a part of one.
+  const lost = end === SSE_FRAME_LOST && (sawTool || stopReason === "tool_use")
   // Emit the terminal MessageDeltaEvent + MessageStopEvent.
   yield {
     type: "message_delta",
     stopReason,
     ...(truncatedToolBatch ? { truncatedToolBatch: true } : {}),
+    ...(lost ? { lostToolData: true } : {}),
     stopDetails: stopReason === "refusal" ? { type: "content_filter" } : notRun,
     usage: lastUsage,
   }
@@ -427,13 +457,9 @@ function completeToolBatch(
   for (const [index, { id, name }] of calls) {
     if (!Number.isInteger(index) || !id?.trim() || !name?.trim() || ids.has(id)) return undefined
     ids.add(id)
-    let input: unknown
-    try {
-      input = JSON.parse(json.get(index) ?? "")
-    } catch {
-      return undefined
-    }
-    if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
+    const raw = json.get(index) ?? ""
+    const { input } = readToolArguments(raw)
+    if (!input || raw.trim() === "") return undefined
     inputs.set(index, input)
   }
   return inputs.size > 0 ? inputs : undefined

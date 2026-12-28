@@ -45,6 +45,7 @@ import type { ToolCallGates, ToolConcurrencyPolicy, ToolExecResult } from "./por
 import {
   callContext,
   deliverToolResult,
+  executeToolCall,
   skipAbortedTool,
   type ToolCallHost,
   toolFlagOf,
@@ -363,7 +364,8 @@ export async function runToolCallsInWaves(
       const context = callContext(host, tool.id, opts.answerId)
       let result: ToolExecResult
       try {
-        result = await host.executor.execute(
+        result = await executeToolCall(
+          host,
           tool,
           runSignal,
           serial ? context : { ...context, gates, concurrent: true },

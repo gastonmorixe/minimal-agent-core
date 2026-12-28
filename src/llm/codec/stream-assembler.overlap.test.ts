@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test"
 
-import type { CanonicalEvent, StopReason } from "../canonical-events.ts"
+import type { CanonicalEvent, StopReason, ToolInputSource } from "../canonical-events.ts"
 import { readAttemptProgress } from "../transport/attempt-progress.ts"
 import { classifyError } from "../transport/retry-policy.ts"
 import { resetStreamDeltaAccumulator } from "../transport/stream-delta.ts"
@@ -50,10 +50,11 @@ const delta = (index: number, partialJson: string): CanonicalEvent => ({
   index,
   partialJson,
 })
-const stop = (index: number, input?: unknown): CanonicalEvent => ({
+const stop = (index: number, input?: unknown, inputSource?: ToolInputSource): CanonicalEvent => ({
   type: "tool_use_stop",
   index,
   input,
+  ...(inputSource ? { inputSource } : {}),
 })
 const end = (stopReason: StopReason | null = "tool_use"): CanonicalEvent[] => [
   { type: "message_delta", stopReason, usage },
@@ -308,7 +309,7 @@ describe("the guard is per open call", () => {
           ...(interleaved ? [start(1)] : []),
           ...(first === undefined ? [] : [delta(0, first)]),
           ...(interleaved ? [delta(1, "{}"), stop(1)] : []),
-          stop(0, { value: "A".repeat(65_536) }),
+          stop(0, { value: "A".repeat(65_536) }, "final"),
           ...end(),
         )
         expect(err.streamErrorType).toBe("tool_args_runaway")

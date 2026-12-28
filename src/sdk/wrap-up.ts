@@ -60,7 +60,11 @@ import { renderCoreBody } from "../sideband/core-render.ts"
 import type { SidebandApi } from "../sideband/types.ts"
 
 import { EMPTY_RESPONSE, toEventStopReason, toEventUsage } from "./agent-core-helpers.ts"
-import { type ResponseRecordDeps, recordModelResponse } from "./agent-core-round.ts"
+import {
+  dropTruncatedCalls,
+  type ResponseRecordDeps,
+  recordModelResponse,
+} from "./agent-core-round.ts"
 import type { AgentEvent } from "./events.ts"
 import type { LifecyclePort } from "./lifecycle.ts"
 import type { AttemptSend, RoundRequest } from "./send-attempt.ts"
@@ -357,8 +361,9 @@ export async function* runWrapUpTurn(
     }
     emit({ type: "turn_started", turn: round })
     turnOpen = true
-    const response = yield* sendFinal(host, finalReq, round, endsAt)
-    if (!response) return { ...EMPTY_RESPONSE, outcome: "truncated" }
+    const answer = yield* sendFinal(host, finalReq, round, endsAt)
+    if (!answer) return { ...EMPTY_RESPONSE, outcome: "truncated" }
+    const response = dropTruncatedCalls(answer)
     recordModelResponse(host.record, response, round)
     host.turnInput?.answered()
     const allowed = new Set((tools ?? []).map((t) => t.name))
@@ -366,7 +371,8 @@ export async function* runWrapUpTurn(
       (b): b is ToolUseBlock => b.type === "tool_use" && allowed.has(b.name),
     )
     if (calls.length > 0) {
-      const results = await runToolCalls(host.tools, calls, deadline)
+      const tools = { ...host.tools, inputFaults: response.toolInputFaults }
+      const results = await runToolCalls(tools, calls, deadline)
       messages.push({ role: "user", content: results })
     }
     // A call to a tool that the final request did not advertise never runs.

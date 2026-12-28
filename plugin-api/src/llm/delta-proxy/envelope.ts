@@ -398,7 +398,7 @@ function extractMessageText(content: unknown): string {
  */
 export function addToolCallDelta(
   calls: Map<number, StreamedToolCall>,
-  delta: { index: number; id?: string; function?: { name?: string; arguments?: string } },
+  delta: { index: number; id?: string; function?: { name?: string; arguments?: string | null } },
 ): void {
   let call = calls.get(delta.index)
   if (!call) {

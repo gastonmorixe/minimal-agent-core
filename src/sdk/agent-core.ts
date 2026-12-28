@@ -52,6 +52,7 @@ import {
   advertisedToolSchemas,
   appendInitialUserTurn,
   buildRoundUserContent,
+  dropTruncatedCalls,
   type RoundUserContentDeps,
   recordModelResponse,
   responseRecordDeps,
@@ -1003,9 +1004,7 @@ export class AgentCore {
       }
 
       // Remove the whole batch before history and dispatch. Row 3 or 4 counts it once.
-      lastResponse = response.truncatedToolBatch
-        ? { ...response, blocks: response.blocks.filter((b) => b.type !== "tool_use") }
-        : response
+      lastResponse = dropTruncatedCalls(response)
       const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) => this.emit(e))
       recordModelResponse(record, lastResponse, rounds)
       this.turnInput.answered()
@@ -1109,7 +1108,11 @@ export class AgentCore {
       } else if (lastResponse.stopReason === "max_tokens") {
         emitNotice({ kind: "max_tokens_salvaged", severity: "warn" })
       }
-      const toolResults = await runToolCalls(this.toolCallHost(), toolBlocks, signal)
+      const toolResults = await runToolCalls(
+        { ...this.toolCallHost(), inputFaults: lastResponse.toolInputFaults },
+        toolBlocks,
+        signal,
+      )
       // Row 2 effect: one successful tool call resets the max_tokens streak.
       if (toolResults.some((r) => !r.is_error)) streaks = { ...streaks, maxTokens: 0 }
 
@@ -1155,7 +1158,9 @@ export class AgentCore {
   /**
    * One round trip with no tools: append the user text and stream one reply.
    * It does not loop and does not retry; a
-   * failure throws. Tool-using turns go through {@link AgentCore.run}.
+   * failure throws. Tool-using turns go through {@link AgentCore.run}. The
+   * calls of a batch that the output limit cut are not in the answer:
+   * `truncatedToolBatch` tells the caller.
    *
    * @yields Cleaned text deltas.
    */
@@ -1166,14 +1171,15 @@ export class AgentCore {
     this.messages.push({ role: "user", content: [{ type: "text", text: userText }] })
     const sent = yield* this.sendAttempt({ sendOpts: opts ?? {} }, 0)
     if (sent.kind === "error") throw sent.err
-    if (sent.response.blocks.length > 0) {
-      const id = sent.response.providerMessageId
+    const response = dropTruncatedCalls(sent.response)
+    if (response.blocks.length > 0) {
+      const id = response.providerMessageId
       this.messages.push(
         id
-          ? { role: "assistant", content: sent.response.blocks, providerMessageId: id }
-          : { role: "assistant", content: sent.response.blocks },
+          ? { role: "assistant", content: response.blocks, providerMessageId: id }
+          : { role: "assistant", content: response.blocks },
       )
     }
-    return sent.response
+    return response
   }
 }

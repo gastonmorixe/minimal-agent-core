@@ -11,6 +11,7 @@ import {
   parseSse,
   responsesReplyComplete,
   SSE_DONE,
+  SSE_FRAME_LOST,
 } from "./sse-parser.ts"
 
 const chatHasUsage = (chunk: { usage?: unknown }) => chunk.usage != null
@@ -157,7 +158,10 @@ describe("parseSse line forms and the end mark", () => {
   it("does not return SSE_DONE after a malformed data frame", async () => {
     for (const bad of ["data: {bad}\n\n", "data:{bad}\n\n"]) {
       for (const text of [`${bad}data: {"a":1}\n\n`, `data: {"a":1}\n\n${bad}`]) {
-        expect(await read(`${text}data: [DONE]\n\n`)).toEqual({ chunks: [{ a: 1 }], end: undefined })
+        expect(await read(`${text}data: [DONE]\n\n`)).toEqual({
+          chunks: [{ a: 1 }],
+          end: SSE_FRAME_LOST,
+        })
       }
     }
   })

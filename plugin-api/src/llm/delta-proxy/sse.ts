@@ -10,7 +10,7 @@
 
 import type { CanonicalEvent } from "../canonical-events.ts"
 import { type OpenAIChatChunk, translateOpenAIChatStream } from "../openai-chat.ts"
-import { assertDecodableEncoding } from "../../utils/sse-parser.ts"
+import { assertDecodableEncoding, isCutDataLine } from "../../utils/sse-parser.ts"
 
 import type { DeltaDone, StreamedToolCall } from "./envelope.ts"
 import { deltaFrameError, TERMINAL_LESS_TAG } from "./errors.ts"
@@ -425,8 +425,10 @@ export async function* readDeltaSse(
     if (!last) {
       buffer += decoder.decode()
       assertSseBufferLimit(buffer)
-      const chunk = parseDeltaSseLine(buffer, onDone, opts.onMalformed)
+      // Only the end of the body cuts a line. After a grace the reply is complete.
+      const chunk = parseDeltaSseLine(buffer, onDone, eof ? opts.onMalformed : undefined)
       if (chunk !== undefined) yield chunk
+      else if (eof && isCutDataLine(buffer)) opts.onMalformed?.()
     }
   } catch (err) {
     if (!grace) throw err
@@ -487,6 +489,10 @@ export class LateContent {
   private usage: OpenAIChatChunk["usage"]
   private stats: OpenAIChatChunk["mtplx_stats"]
   private readonly lateTools = new Set<number>()
+  /** A tool call came after the last finish reason. */
+  private openTool = false
+  /** The output limit closed a tool call: no later finish reason replaces it. */
+  private cut = false
 
   /** Observe one chunk of the reply. */
   observe(chunk: OpenAIChatChunk): void {
@@ -498,8 +504,11 @@ export class LateContent {
       if (choice || chunk.usage) this.changed = true
       for (const tc of choice?.delta?.tool_calls ?? []) this.lateTools.add(tc.index ?? 0)
     }
+    if (choice?.delta?.tool_calls?.length) this.openTool = true
     if (choice?.finish_reason) {
-      this.finish = choice.finish_reason
+      if (!this.cut) this.finish = choice.finish_reason
+      this.cut ||= this.openTool && choice.finish_reason === "length"
+      this.openTool = false
       this.complete = true
     }
   }

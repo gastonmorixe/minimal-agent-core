@@ -247,7 +247,7 @@ describe("assembleStreamedResponse tool_use_stop input", () => {
     ])
   })
 
-  it("keeps the delta input when deltas parse, and does not merge the stop input", async () => {
+  it("does not merge a stop input that differs from the deltas, and does not guess", async () => {
     const { response } = await drain([
       START,
       { type: "tool_use_start", index: 0, id: "call_a", name: "Bash" },
@@ -256,17 +256,16 @@ describe("assembleStreamedResponse tool_use_stop input", () => {
       { type: "tool_use_stop", index: 0, input: { command: "other", extra: 1 } },
       ...END,
     ])
-    expect(response.blocks).toEqual([
-      { type: "tool_use", id: "call_a", name: "Bash", input: { command: "ls" } },
-    ])
+    expect(response.blocks).toEqual([{ type: "tool_use", id: "call_a", name: "Bash", input: {} }])
+    expect(response.toolInputFaults).toEqual([{ id: "call_a", got: "conflicting values" }])
   })
 
-  it("uses the stop input when the deltas do not parse", async () => {
+  it("uses the final value of the server when the deltas do not parse", async () => {
     const { response } = await drain([
       START,
       { type: "tool_use_start", index: 0, id: "call_a", name: "Bash" },
       { type: "tool_use_input_delta", index: 0, partialJson: '{"command":"l' },
-      { type: "tool_use_stop", index: 0, input: { command: "ls" } },
+      { type: "tool_use_stop", index: 0, input: { command: "ls" }, inputSource: "final" },
       ...END,
     ])
     expect(response.blocks).toEqual([

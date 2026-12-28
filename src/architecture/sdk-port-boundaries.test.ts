@@ -698,6 +698,10 @@ describe("SDK port boundaries scanner", () => {
     // +1 (native delta-proxy speedup): sdk/ports.ts type-imports
     // `ProxySpeedupConfig` from `@minimal-agent/core/plugin-api/llm/delta-proxy`.
     // No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(184)
+    // +2 (tool arguments that are not a JSON object): sdk/ports.ts type-imports
+    // `ToolInputFault` (plugin-api/llm/tool-arguments), and sdk/tool-calls.ts
+    // type-imports `FaultyToolInput` (llm/transport/types). No forbidden
+    // boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(186)
   })
 })

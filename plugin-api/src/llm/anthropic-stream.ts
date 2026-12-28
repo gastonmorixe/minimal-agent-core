@@ -37,6 +37,7 @@ import type {
   StopDetails,
   StopReason,
 } from "./canonical-events.ts"
+import { readToolArguments } from "./tool-arguments.ts"
 
 // ---------------------------------------------------------------------------
 // Anthropic wire types (subset we consume)
@@ -143,26 +144,56 @@ interface StopDetailsWire {
 // Translator
 // ---------------------------------------------------------------------------
 
+/** Options for {@link translateAnthropicStream}. */
+export interface TranslateAnthropicOptions {
+  /**
+   * True when the reader skipped a malformed frame of this reply (`onMalformed`
+   * of `parseSse`). The translator asks at the end of the reply. A reply with a
+   * tool call then gets `lostToolData`, and none of its calls runs.
+   */
+  frameLost?: () => boolean
+}
+
 /**
  * Translate the Anthropic SSE event stream into canonical events.
  *
  * Maintains per-block bookkeeping for tool_use input-JSON assembly so
- * the final `ToolUseStopEvent` carries a parsed `input` payload.
+ * the final `ToolUseStopEvent` carries a parsed `input` payload. The input is
+ * a parse of the fragments, not a second value from the server. Only when no
+ * argument bytes arrive, it is the `input` of `content_block_start`.
  *
  * @yields Canonical events translated from each Anthropic SSE event.
  */
 export async function* translateAnthropicStream(
   events: AsyncIterable<AnthropicStreamEvent>,
+  opts: TranslateAnthropicOptions = {},
 ): AsyncIterable<CanonicalEvent> {
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   // Per-block index → accumulated tool_use JSON fragments.
   const toolJson = new Map<number, string>()
+  // Per-block index → the input of `content_block_start`. Normally `{}`.
+  const startInput = new Map<number, unknown>()
+  let sawTool = false
+  let lastStopReason: StopReason | null = null
+  let lossReported = false
   // Per-block index → tool name (so stop events can include it).
   const toolNames = new Map<number, string>()
   // Per-block index → kind, to emit the right *_stop.
   const blockKind = new Map<number, "text" | "thinking" | "tool_use" | "other">()
   // Per-block index → accumulated text for finalText reporting.
   const blockText = new Map<number, string>()
+
+  // A frame lost at or after the `message_delta`: report it at the end.
+  function* lateLoss(): Generator<CanonicalEvent> {
+    if (!sawTool || lossReported || !opts.frameLost?.()) return
+    lossReported = true
+    yield {
+      type: "message_delta",
+      stopReason: lastStopReason,
+      lostToolData: true,
+      usage: lastUsage,
+    }
+  }
 
   for await (const ev of events) {
     switch (ev.type) {
@@ -197,7 +228,9 @@ export async function* translateAnthropicStream(
           }
         } else if (cb.type === "tool_use") {
           blockKind.set(idx, "tool_use")
+          sawTool = true
           toolJson.set(idx, "")
+          startInput.set(idx, cb.input === undefined ? {} : cb.input)
           toolNames.set(idx, cb.name)
           yield { type: "tool_use_start", index: idx, id: cb.id, name: cb.name }
         } else {
@@ -233,14 +266,18 @@ export async function* translateAnthropicStream(
         } else if (kind === "thinking") {
           yield { type: "thinking_stop", index: idx }
         } else if (kind === "tool_use") {
+          // Arguments that are not a JSON object give no input. The consumer has
+          // the same text from the deltas, and does not run the call.
           const raw = toolJson.get(idx) ?? ""
-          let input: unknown
-          try {
-            input = raw ? JSON.parse(raw) : {}
-          } catch {
-            input = { _raw: raw }
+          const input = raw === "" ? startInput.get(idx) : readToolArguments(raw).input
+          // `{}` with no argument bytes is the placeholder of the API, not a value.
+          const isDefault = raw.trim() === "" && isEmptyObject(input)
+          yield {
+            type: "tool_use_stop",
+            index: idx,
+            ...(input === undefined ? {} : { input }),
+            ...(isDefault ? { inputSource: "default" as const } : {}),
           }
-          yield { type: "tool_use_stop", index: idx, input }
         }
         break
       }
@@ -249,9 +286,12 @@ export async function* translateAnthropicStream(
         lastUsage = usage
         const stopReason = mapStopReason(ev.delta.stop_reason)
         const stopDetails: StopDetails | null = ev.delta.stop_details ?? null
+        lastStopReason = stopReason
+        lossReported = (sawTool || stopReason === "tool_use") && opts.frameLost?.() === true
         yield {
           type: "message_delta",
           stopReason,
+          ...(lossReported ? { lostToolData: true } : {}),
           stopSequence: ev.delta.stop_sequence ?? null,
           stopDetails,
           usage,
@@ -262,6 +302,7 @@ export async function* translateAnthropicStream(
         break
       }
       case "message_stop": {
+        yield* lateLoss()
         yield { type: "message_stop" }
         break
       }
@@ -283,11 +324,18 @@ export async function* translateAnthropicStream(
       }
     }
   }
+  // The stream ended with no `message_stop`.
+  yield* lateLoss()
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function isEmptyObject(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  return Object.keys(value).length === 0
+}
 
 function mapUsage(wire?: AnthropicUsageWire): CanonicalUsage {
   if (!wire) return { inputTokens: 0, outputTokens: 0 }

@@ -15,6 +15,7 @@
 
 import type { ProxySpeedupConfig } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 
+import type { ToolInputFault } from "../../plugin-api/src/llm/tool-arguments.ts"
 import type { SidebandApi } from "../../plugin-api/src/types/sideband.ts"
 import type {
   SyntheticFacts,
@@ -127,6 +128,14 @@ export interface ToolExecContext {
    * runs alone, as before.
    */
   concurrent?: boolean
+  /**
+   * Set when the arguments that the model sent are not a JSON object. It says
+   * what they were, for example `invalid JSON` or `array`. The input of the call
+   * is then `{}`, which the model did not send: do not run the tool, and return
+   * an error result. Only an executor with
+   * {@link ToolExecutor.refusesFaultyInput} gets such a call.
+   */
+  inputFault?: ToolInputFault
 }
 
 /**
@@ -198,6 +207,12 @@ export interface ToolExecutor {
    * {@link ToolConcurrencyPolicy}). Omitted: every call is a serial call.
    */
   readonly concurrency?: ToolConcurrencyPolicy
+  /**
+   * True when this executor reads {@link ToolExecContext.inputFault} and does
+   * not run such a call. Omitted: the core makes the error result itself, and
+   * the executor does not get the call.
+   */
+  readonly refusesFaultyInput?: boolean
   execute(
     toolUse: ToolUseBlock,
     signal?: AbortSignal,

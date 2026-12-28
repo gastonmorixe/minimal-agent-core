@@ -66,7 +66,10 @@
  * number of schema errors), and per error `i` (0-based): `path.i` (`""` is
  * the root), `rule.i` (`enum` | `type` | `required` | `additional`),
  * `key.i` (required, additional), `expected.i` (type tokens joined with
- * `,`) and `got.i` (type).
+ * `,`) and `got.i` (type). Optional `malformed` (`true`): the arguments of a
+ * call of any tool were not a JSON object, and the tool did not run. Then
+ * `got.0` is `invalid JSON`, the JSON type, or `conflicting values` (the
+ * arguments arrived two times and were not equal).
  * `tool_result.policy_denied`: `hook` (today `tool.willInvoke`), a halt
  * with no reason.
  * `tool_result.policy_hook_failed`: `hook`, `detail` (the error message),

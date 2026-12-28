@@ -19,7 +19,10 @@ import {
   normalizeMaxConcurrentToolCalls,
 } from "../config/concurrency-cap.ts"
 import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
+import { errorResultText } from "../llm/error-result-text.ts"
 import type { ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
+import type { FaultyToolInput } from "../llm/transport/types.ts"
+import { malformedInputText } from "../tools/tool-result-text.ts"
 
 import type { AgentEvent } from "./events.ts"
 import type {
@@ -61,6 +64,11 @@ export interface ToolCallHost {
    * Omitted: `DEFAULT_MAX_CONCURRENT_TOOL_CALLS` (10). 1: the serial path.
    */
   maxConcurrentToolCalls?: number
+  /**
+   * The calls of the response whose arguments were not a JSON object
+   * (`StreamedResponse.toolInputFaults`). None of them runs.
+   */
+  inputFaults?: readonly FaultyToolInput[] | undefined
 }
 
 /**
@@ -141,6 +149,31 @@ export function callContext(host: ToolCallHost, callId: string, answerId: string
   }
 }
 
+/** What the arguments of this call were, when they were not a JSON object. */
+function inputFaultOf(host: ToolCallHost, tool: ToolUseBlock): FaultyToolInput["got"] | undefined {
+  return host.inputFaults?.find((f) => f.id === tool.id)?.got
+}
+
+/**
+ * Give one call to the executor. A call with an input fault never runs: an
+ * executor with `refusesFaultyInput` makes the error result, with its own gates
+ * and host view. For any other executor the error result is made here.
+ */
+export async function executeToolCall(
+  host: ToolCallHost,
+  tool: ToolUseBlock,
+  signal: AbortSignal | undefined,
+  context: ToolExecContext,
+): Promise<ToolExecResult> {
+  const inputFault = inputFaultOf(host, tool)
+  if (inputFault === undefined) return host.executor.execute(tool, signal, context)
+  if (host.executor.refusesFaultyInput === true) {
+    return host.executor.execute(tool, signal, { ...context, inputFault })
+  }
+  const text = malformedInputText(context.text, tool.name, inputFault)
+  return { content: errorResultText(text, true), isError: true }
+}
+
 /** The serial path: run the tool calls one after another, in order. */
 async function runToolCallsSerially(
   host: ToolCallHost,
@@ -161,7 +194,7 @@ async function runToolCallsSerially(
     host.emit({ type: "status", phase: "running_tool", toolName: tool.name })
     const startedAt = host.now()
     const context = callContext(host, tool.id, answerId)
-    const result = await host.executor.execute(tool, signal, context)
+    const result = await executeToolCall(host, tool, signal, context)
     const durationMs = Math.max(0, host.now() - startedAt)
     results.push(deliverToolResult(host, tool, inputSummary, result, durationMs))
   }
@@ -196,7 +229,10 @@ export function deliverToolResult(
   // Review W2 M2: core's own `SessionStorePersistence` reads the record of
   // this block through a private channel (not through the `outcome` key).
   withBlockOutcome(toolResult, outcome)
-  host.persistence?.appendToolResult(toolResult)
+  // No executor saved the result of a call that the core refused itself.
+  if (inputFaultOf(host, tool) !== undefined && host.executor.refusesFaultyInput !== true) {
+    persistSyntheticToolResult(host.persistence, toolResult)
+  } else host.persistence?.appendToolResult(toolResult)
   if (host.wantsToolOutput) host.emit(toolOutputEvent(tool, result.content))
   // The tool result joins back to its item_started on the SAME id (the
   // tool_use block id), per the frozen correlation contract.

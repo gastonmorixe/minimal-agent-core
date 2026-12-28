@@ -4,13 +4,41 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-27T20:51:00-0500"
+updated-at: "2026-12-27T21:14:00-0300"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
   - id: "2026-12-27-early-dynamic-tools"
     type: fix
     status: unreleased
     detail: "A tool that a prompt fragment registers while PluginLoader.load still runs is no longer lost. Before, the callback was an optional call on the loader object, and load waits for the host-mode imports before that object exists. With the acp plugin loaded, each user skill with metadata.tools (for example mail) lost all its tools with no log. The new function addDynamicTools writes to the tool index directly, and the public method registerDynamicTools uses it too. No new wait at startup. A malformed handler in that gap now fails in its own fragment, the same as after load."
+  - id: "2026-12-27-abort-before-plugin-tool"
+    type: fix
+    status: unreleased
+    detail: "A plugin tool no longer starts when the user aborts while the call waits for an approval, its admission, the host view or its start."
+  - id: "2026-12-27-broken-tool-arguments"
+    type: fix
+    status: unreleased
+    detail: "A tool call whose arguments are not a JSON object no longer runs with {}. The model gets an error result for that call, and the other calls of the reply run. Empty arguments stay {}. Chat arguments that are null with no text are an error. Chat arguments that are not a string are an error too. This affects a compatible server that sends null for a tool with no input. Very deep arguments no longer stop the turn. The Chat and Anthropic translators no longer send { _raw }: they leave input out. Additive: StreamedResponse.toolInputFaults, ToolExecContext.inputFault, ToolExecutor.refusesFaultyInput, and the malformed field of tool_result.invalid_input. An executor that does not set refusesFaultyInput never gets such a call: core makes the error result."
+  - id: "2026-12-27-final-tool-input"
+    type: fix
+    status: unreleased
+    detail: "The final tool input of the server wins over the streamed deltas, also when it is {}. A placeholder never replaces deltas. When the source is not known and the values differ, the call gets an error result (conflicting values). Additive: tool_use_stop.inputSource with the values final and default."
+  - id: "2026-12-27-lost-sse-frame"
+    type: fix
+    status: unreleased
+    detail: "After a malformed frame before the end of a Chat or Anthropic reply, no tool call of that reply runs. When the reply still reaches its end, the request is sent again at most 3 times. A malformed frame after message_stop of an Anthropic reply has no effect. In a Chat reply, a malformed frame after the finish reason still counts, until [DONE] or the end of the short wait. A last SSE line that is cut at the end of the body is a lost frame too. The wait after a complete reply has a hard limit. Additive: message_delta.lostToolData, the parseSse option onMalformed with the argument afterStop, the parseSse return value SSE_FRAME_LOST, and the translateAnthropicStream option frameLost. The plugins of the same release need this core."
+  - id: "2026-12-27-output-limit-tool-calls"
+    type: fix
+    status: unreleased
+    detail: "No tool call of a batch that the output limit cut runs or goes into the history, also in a wrap-up and in AgentCore.send(). A call with broken arguments at the output limit marks its batch as cut. When the output limit closed a tool call in a Chat reply, a later finish reason no longer hides it."
+  - id: "2026-12-27-repeat-run-limit-stop"
+    type: fix
+    status: unreleased
+    detail: "A turn now stops after 8 equal tool failures in a run, also when a successful call follows the failure in the same reply. A resume of a turn that reached this limit now stops before a request. Before, a scheduled /continue could start it again. Known limit: each later scheduled /continue starts a new count, and a process restart loses the stop. Transient provider errors keep their retries with no limit."
+  - id: "2026-12-27-run-context-turn-signal"
+    type: feat
+    status: unreleased
+    detail: "Additive. New optional field RunContext.turnSignal: it aborts with the turn, also while a tool runs. The signal stays active while a reply pauses for a tool."
   - id: "2026-12-25-continue-after-refused-tool-call"
     type: feat
     status: unreleased

@@ -211,7 +211,9 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
       input.signal?.addEventListener("abort", onSignalAbort, { once: true })
     }
 
-    const processLine = (rawLine: string): void => {
+    // The last line of a body can have no newline. The reader downstream must see
+    // that too, or a cut line looks complete.
+    const processLine = (rawLine: string, eol = "\n"): void => {
       const cleanLine = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
       if (isDoneLine(cleanLine)) {
         replyComplete = true
@@ -225,19 +227,19 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         return
       }
       if (!cleanLine.startsWith("data:")) {
-        enqueueDownstream(encoder.encode(`${cleanLine}\n`))
+        enqueueDownstream(encoder.encode(`${cleanLine}${eol}`))
         return
       }
       const data = cleanLine.slice(5).trim()
       if (data.length === 0) {
-        enqueueDownstream(encoder.encode(`${cleanLine}\n`))
+        enqueueDownstream(encoder.encode(`${cleanLine}${eol}`))
         return
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(data)
       } catch {
-        enqueueDownstream(encoder.encode(`${cleanLine}\n`))
+        enqueueDownstream(encoder.encode(`${cleanLine}${eol}`))
         return
       }
       if (parsed !== null && typeof parsed === "object") {
@@ -266,7 +268,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
           addToolCallDelta(streamedToolCalls, { ...tc, index: tc.index ?? 0 })
         }
       }
-      enqueueDownstream(encoder.encode(`${cleanLine}\n`))
+      enqueueDownstream(encoder.encode(`${cleanLine}${eol}`))
       if (chunk.choices?.[0]?.finish_reason) {
         replyComplete = true
         notifyReplyComplete()
@@ -327,7 +329,7 @@ export function splitDeltaSseStream(input: SplitDeltaSseInput): SplitDeltaSseOut
         buffer += decoder.decode()
         assertSseBufferLimit(buffer)
         if (buffer.length > 0) {
-          processLine(buffer)
+          processLine(buffer, buffer.endsWith("\r") ? "\n" : "")
         }
       }
     } catch (err) {
