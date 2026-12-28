@@ -11,7 +11,11 @@ import { join } from "node:path"
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 
-import { buildEffectiveModePermissions, ModeManager } from "../modes/modes.ts"
+import {
+  buildEffectiveModePermissions,
+  isToolAllowedByPermissions,
+  ModeManager,
+} from "../modes/modes.ts"
 import { SIBLING_REPO_ROOT } from "../test-utils/sibling-repo.ts"
 
 import { CORE_TOOLS, TOOL_HANDLER_BODY, toolManifest, writePackage } from "./loader.fixtures.ts"
@@ -109,18 +113,22 @@ describe.skipIf(!HAS_ASK_PLUGIN)(
       expect(mgr.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
     })
 
-    it("a user override gives the same result as before the fix", () => {
+    it("a user override decides the built-in tools as before the fix", () => {
       const parsed = parseAskMode()
       const { permissions: _dropped, ...beforeFix } = parsed
       const overrides = [
         { permissions: { deny: ["Write"] } },
         { permissions: { allow: ["Read"], deny: ["Bash"] } },
       ]
-      for (const o of overrides) {
-        expect(buildEffectiveModePermissions(parsed, o)).toEqual(
-          buildEffectiveModePermissions(beforeFix, o),
+      // Decisions, not rule lists: the shipped mode can also have group rules.
+      const runs = (mode: ManifestMode, o: (typeof overrides)[number]) =>
+        ["Read", "Edit", "Write", "Bash"].filter((tool) =>
+          isToolAllowedByPermissions(tool, buildEffectiveModePermissions(mode, o), {}, undefined),
         )
-      }
+      expect(overrides.map((o) => runs(parsed, o))).toEqual([["Read", "Edit", "Bash"], ["Read"]])
+      expect(overrides.map((o) => runs(beforeFix, o))).toEqual(
+        overrides.map((o) => runs(parsed, o)),
+      )
       const mgr = new ModeManager([parsed], "ask", undefined, undefined, () => overrides[0] ?? null)
       expect(mgr.isToolAllowed("Edit", undefined, undefined)).toEqual({ allowed: true })
       expect(mgr.isToolAllowed("Write", undefined, undefined).allowed).toBe(false)

@@ -1183,8 +1183,8 @@ export class PluginLoader {
   /** The declared `readOnly` value of a plugin tool (name or alias), for the mode gate. */
   toolReadOnly = (name: string): boolean | undefined => toolReadOnlyOf(this.toolHandler(name))
 
-  /** The plugin tools that declare `readOnly: false` at this time, late dynamic tools included. */
-  writeToolNames = (): string[] => writeToolNamesOf(this.toolIndex)
+  /** Names and aliases of the tools that declare `readOnly: false` at this time, late ones too. */
+  writeToolNames = (): string[] => writeToolNamesOf(this.toolIndex, this.aliasIndex)
 
   /** The handler of a plugin tool: the canonical name first, then an alias. */
   private toolHandler = (name: string): ResolvedHandler | undefined =>

@@ -105,21 +105,41 @@ export function addDynamicTools(
       logger(`dynamic tool "${name}" from ${pluginId} collides with existing tool; skipping`)
       continue
     }
+    const readOnly: unknown =
+      h.definition.trigger.type === "tool" && h.definition.trigger.tool.readOnly
+    if (readOnly != null && typeof readOnly !== "boolean") {
+      logger(
+        `dynamic tool "${name}" from ${pluginId}: readOnly is not a boolean; it counts as false`,
+      )
+    }
     toolIndex.set(name, h)
     const pkg = plugins.find((p) => p.manifest.id === pluginId)
     if (pkg) pkg.handlers.push(h)
   }
 }
 
-/** The declared `readOnly` value of one tool handler. `undefined`: no value, or no handler. */
+/**
+ * The declared `readOnly` value of one tool handler. `undefined`: no value, or
+ * no handler. A dynamic tool has no manifest check, so a value that is not a
+ * boolean can come here: it counts as `false`, the safe side.
+ */
 export function toolReadOnlyOf(handler: ResolvedHandler | undefined): boolean | undefined {
   const trigger = handler?.definition.trigger
-  return trigger?.type === "tool" ? trigger.tool.readOnly : undefined
+  const value: unknown = trigger?.type === "tool" ? trigger.tool.readOnly : undefined
+  return value == null ? undefined : value === true
 }
 
-/** The tools of the index that declare `readOnly: false`: the group `@writes` of a mode. */
-export function writeToolNamesOf(toolIndex: ReadonlyMap<string, ResolvedHandler>): string[] {
-  return [...toolIndex].filter(([, h]) => toolReadOnlyOf(h) === false).map(([name]) => name)
+/**
+ * The names of the tools that declare `readOnly: false`, then their aliases:
+ * the group `@writes` of a mode.
+ */
+export function writeToolNamesOf(
+  toolIndex: ReadonlyMap<string, ResolvedHandler>,
+  aliasIndex: ReadonlyMap<string, string>,
+): string[] {
+  const writes = (name: string) => toolReadOnlyOf(toolIndex.get(name)) === false
+  const aliases = [...aliasIndex].filter(([, name]) => writes(name)).map(([alias]) => alias)
+  return [...[...toolIndex.keys()].filter(writes), ...aliases]
 }
 
 /** Build the dynamic context supplied to plugin tool availability predicates. */

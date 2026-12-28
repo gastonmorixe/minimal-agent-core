@@ -206,8 +206,9 @@ export function buildEffectiveModePermissions(
     const userAllowTools = userAllow.map((t) => ({ tool: t, allow: true }))
     resultTools = [...userAllowTools, ...manifestDenyTools]
   } else if (userDeny != null) {
-    // Only deny set → manifest allow + user deny
-    resultTools = [...manifestAllowTools, ...mergeUserDeny(userDeny, manifestDenyTools)]
+    // Only deny set → manifest allow + user deny. The user wins for the same name.
+    const keptAllowTools = manifestAllowTools.filter((t) => !userDeny.includes(t.tool))
+    resultTools = [...keptAllowTools, ...mergeUserDeny(userDeny, manifestDenyTools)]
   } else {
     resultTools = manifestTools
   }

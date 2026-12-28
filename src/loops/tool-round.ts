@@ -515,10 +515,13 @@ export async function executeToolRound(
   // adapt : see ManifestMode.refusalHint. No spinner, no execution
   // side effects.
   const lifecycle = ctx.lifecycle ?? NOOP_LIFECYCLE
-  const readOnly = ctx.loader?.toolReadOnly?.(tool.name)
-  const gate = ctx.modeManager?.isToolAllowed(tool.name, execInput, readOnly) ?? {
-    allowed: true as const,
-  }
+  const modeGate = () =>
+    ctx.modeManager?.isToolAllowed(tool.name, execInput, ctx.loader?.toolReadOnly(tool.name)) ?? {
+      allowed: true as const,
+    }
+  const gate = modeGate()
+  // Known at the gate? A slow plugin can register the tool while the call waits.
+  const gatedTool = ctx.loader?.hasTool(tool.name) ?? false
   // A refused tool is refused whatever its input: the mode or CLI gate
   // wins over input validation, so the model never gets field-level
   // advice for a tool it may not call. Allowed tools are still validated
@@ -556,7 +559,7 @@ export async function executeToolRound(
     // else and picks up the trailing `<ma::agent::mode-active>` stamp
     // below.
     const active = ctx.modeManager.active()
-    const result = modeToolResult(ctx.modeManager, () => ctx.loader?.writeToolNames?.() ?? [])
+    const result = modeToolResult(ctx.modeManager, () => ctx.loader?.writeToolNames() ?? [])
     // Text only in M1 (lead decision L3): no `body.data` before M4.
     o = liftText(JSON.stringify(result, null, 2), { isError: false })
     isError = false
@@ -720,7 +723,7 @@ export async function executeToolRound(
                 : { type: "executed", tool: viewTool(), isError },
             )
           }
-        } else if (ctx.loader?.hasTool(tool.name)) {
+        } else if (ctx.loader?.hasTool(tool.name) && (gatedTool || modeGate().allowed)) {
           // Plugin-provided tool: delegate to the loader dispatcher. Plugin
           // handlers may draw their own interactive UI; we do not preview
           // their stdout here.

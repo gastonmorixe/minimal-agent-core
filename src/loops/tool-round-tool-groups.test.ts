@@ -14,9 +14,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { ToolUseBlock } from "../llm/messages.ts"
 import { ModeManager } from "../modes/modes.ts"
+import { TOOL_HANDLER_BODY, toolManifest, writePackage } from "../plugins/loader.fixtures.ts"
 import { PluginLoader } from "../plugins/loader.ts"
 import type { ManifestMode, ResolvedHandler } from "../plugins/types.ts"
-import { NOOP_LIFECYCLE } from "../sdk/lifecycle.ts"
+import { type LifecyclePort, NOOP_LIFECYCLE } from "../sdk/lifecycle.ts"
 import { ToolFeedbackTracker } from "../tools/feedback-tracker.ts"
 
 import { executeToolRound } from "./tool-round.ts"
@@ -40,7 +41,7 @@ const TEXT = {
 /** Names of the tools that really ran. */
 const ran: string[] = []
 
-function notesTool(name: string, readOnly?: boolean): ResolvedHandler {
+function notesTool(name: string, readOnly?: unknown): ResolvedHandler {
   return {
     definition: {
       id: name,
@@ -51,7 +52,7 @@ function notesTool(name: string, readOnly?: boolean): ResolvedHandler {
           name,
           description: "A notes tool",
           input_schema: { type: "object", properties: {} },
-          ...(readOnly === undefined ? {} : { readOnly }),
+          ...(readOnly === undefined ? {} : { readOnly: readOnly as boolean }),
         },
       },
       handler: { type: "module", path: "./f.ts", export: "default" },
@@ -64,12 +65,14 @@ function notesTool(name: string, readOnly?: boolean): ResolvedHandler {
   }
 }
 
+const logs: string[] = []
+
 async function loaderWith(...tools: ResolvedHandler[]): Promise<PluginLoader> {
   const loader = await PluginLoader.load({
     userDir: HOME,
     roots: { project: [join(ROOT, "nope")] },
     coreToolNames: new Set(["Read"]),
-    logger: () => {},
+    logger: (m) => logs.push(m),
   })
   loader.registerDynamicTools("notes", tools)
   return loader
@@ -77,7 +80,12 @@ async function loaderWith(...tools: ResolvedHandler[]): Promise<PluginLoader> {
 
 const notes = () => loaderWith(notesTool("NotesList", true), notesTool("NotesAdd", false))
 
-function round(loader: PluginLoader, name: string, mode: string | null) {
+function round(
+  loader: PluginLoader,
+  name: string,
+  mode: string | null,
+  lifecycle: LifecyclePort = NOOP_LIFECYCLE,
+) {
   const modeManager = new ModeManager([ASK], mode, "dark")
   modeManager.bindSyntheticText(TEXT)
   const block: ToolUseBlock = { type: "tool_use", id: `tu_${name}`, name, input: {} }
@@ -89,7 +97,7 @@ function round(loader: PluginLoader, name: string, mode: string | null) {
     feedbackTracker: new ToolFeedbackTracker(),
     model: "test-model",
     store: null,
-    lifecycle: NOOP_LIFECYCLE,
+    lifecycle,
   })
 }
 
@@ -112,6 +120,31 @@ describe("tool round with the group @writes", () => {
     const loader = await notes()
     ran.length = 0
     await round(loader, "NotesAdd", null)
+    expect(ran).toEqual(["NotesAdd"])
+  })
+
+  /** Registers NotesAdd while the call waits for an approval, after the mode gate. */
+  const registersLate = (loader: PluginLoader): LifecyclePort => ({
+    ...NOOP_LIFECYCLE,
+    async beforeTool(payload) {
+      loader.registerDynamicTools("notes", [notesTool("NotesAdd", false)])
+      return { action: "allow", payload }
+    },
+  })
+
+  test("ASK does not run a changing tool that registers after the gate", async () => {
+    const loader = await loaderWith()
+    ran.length = 0
+    const out = await round(loader, "NotesAdd", "ask", registersLate(loader))
+    expect(loader.hasTool("NotesAdd")).toBe(true)
+    expect(ran).toEqual([])
+    expect(out.is_error).toBe(true)
+  })
+
+  test("with no mode, a tool that registers after the gate still runs", async () => {
+    const loader = await loaderWith()
+    ran.length = 0
+    await round(loader, "NotesAdd", null, registersLate(loader))
     expect(ran).toEqual(["NotesAdd"])
   })
 
@@ -143,6 +176,33 @@ describe("loader facts", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("a value that is not a boolean counts as false, with one log line", async () => {
+    logs.length = 0
+    const loader = await loaderWith(notesTool("NotesAdd", "true"), notesTool("Plain", null))
+    expect(loader.toolReadOnly("NotesAdd")).toBe(false)
+    expect(loader.toolReadOnly("Plain")).toBeUndefined()
+    expect(logs.filter((l) => l.includes("readOnly"))).toHaveLength(1)
+    expect(logs.find((l) => l.includes("readOnly"))).toContain('"NotesAdd"')
+  })
+
+  test("a manifest tool and its alias have the value, and both names are members", async () => {
+    const manifest = toolManifest("pages", "PagesAdd", "./h.ts")
+    for (const { trigger } of manifest.headless.tools) {
+      if (trigger.type === "tool") {
+        Object.assign(trigger.tool, { readOnly: false, aliases: ["pages_add"] })
+      }
+    }
+    writePackage(HOME, "pages", manifest, { "h.ts": TOOL_HANDLER_BODY })
+    try {
+      const loader = await loaderWith()
+      expect(loader.toolReadOnly("PagesAdd")).toBe(false)
+      expect(loader.toolReadOnly("pages_add")).toBe(false)
+      expect(loader.writeToolNames()).toEqual(["PagesAdd", "pages_add"])
+    } finally {
+      rmSync(join(HOME, "plugins"), { recursive: true, force: true })
+    }
   })
 
   test("writeToolNames reads the index at each call", async () => {

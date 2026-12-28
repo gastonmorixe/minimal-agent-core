@@ -146,6 +146,18 @@ describe("user config", () => {
     })
   }
 
+  test("a user deny wins over a shipped allow of the same name", () => {
+    expect(allowed(manager(ASK, { deny: ["*"] }), TOOLS)).toEqual([])
+    const narrow: ManifestMode = {
+      id: "m",
+      permissions: [
+        { tool: "Read", allow: true },
+        { tool: "Bash", allow: true },
+      ],
+    }
+    expect(allowed(manager(narrow, { deny: ["Bash"] }), TOOLS)).toEqual(["Read"])
+  })
+
   test("a user deny of the group keeps the shipped hint", () => {
     const r = manager(ASK, { deny: ["@writes"] }).isToolAllowed("NotesAdd", {}, false)
     expect(r.allowed ? "" : r.message).toContain(GROUP_HINT)
