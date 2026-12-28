@@ -59,7 +59,7 @@ import type { ToolOwner } from "./prompt-blocks.ts"
 /**
  * Map each plugin tool name to its owner plugin. Reads `pkg.handlers`, so
  * it holds the canonical names (set at load) and the dynamic tools
- * (pushed by `registerDynamicTools`). Core tools are never in it.
+ * (pushed by {@link addDynamicTools}). Core tools are never in it.
  */
 export function collectToolOwners(plugins: readonly LoadedPlugin[]): Map<string, ToolOwner> {
   const out = new Map<string, ToolOwner>()
@@ -71,6 +71,44 @@ export function collectToolOwners(plugins: readonly LoadedPlugin[]): Map<string,
     }
   }
   return out
+}
+
+/** The loader state that {@link addDynamicTools} reads and changes. */
+export interface DynamicToolTarget {
+  plugins: readonly LoadedPlugin[]
+  toolIndex: Map<string, ResolvedHandler>
+  aliasIndex: ReadonlyMap<string, string>
+  coreToolNames: ReadonlySet<string>
+  logger: (message: string) => void
+}
+
+/**
+ * Add dynamic tools to the tool index and to the handlers of their plugin.
+ * A name that collides with a core tool, a plugin tool or an alias is
+ * dropped with a log line. It needs no loader object, so a prompt fragment
+ * can register while `PluginLoader.load` still runs.
+ */
+export function addDynamicTools(
+  target: DynamicToolTarget,
+  pluginId: string,
+  handlers: readonly ResolvedHandler[],
+): void {
+  const { plugins, toolIndex, aliasIndex, coreToolNames, logger } = target
+  for (const h of handlers) {
+    const name = h.definition.trigger.type === "tool" ? h.definition.trigger.tool.name : undefined
+    if (!name) continue
+    if (coreToolNames.has(name)) {
+      logger(`dynamic tool "${name}" from ${pluginId} collides with a core tool; skipping`)
+      continue
+    }
+    if (toolIndex.has(name) || aliasIndex.has(name)) {
+      logger(`dynamic tool "${name}" from ${pluginId} collides with existing tool; skipping`)
+      continue
+    }
+    toolIndex.set(name, h)
+    const pkg = plugins.find((p) => p.manifest.id === pluginId)
+    if (pkg) pkg.handlers.push(h)
+  }
 }
 
 /** Build the dynamic context supplied to plugin tool availability predicates. */

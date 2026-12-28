@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-25T20:09:17-0500"
+updated-at: "2026-12-27T20:51:00-0500"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-27-early-dynamic-tools"
+    type: fix
+    status: unreleased
+    detail: "A tool that a prompt fragment registers while PluginLoader.load still runs is no longer lost. Before, the callback was an optional call on the loader object, and load waits for the host-mode imports before that object exists. With the acp plugin loaded, each user skill with metadata.tools (for example mail) lost all its tools with no log. The new function addDynamicTools writes to the tool index directly, and the public method registerDynamicTools uses it too. No new wait at startup. A malformed handler in that gap now fails in its own fragment, the same as after load."
   - id: "2026-12-25-continue-after-refused-tool-call"
     type: feat
     status: unreleased

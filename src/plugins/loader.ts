@@ -800,13 +800,15 @@ export class PluginLoader {
     // Kick off async prompt fragments in parallel. We do NOT await them —
     // the TUI must boot instantly. Fragments are awaited the first time
     // the agent assembles a system prompt; see getPromptBlockAsync().
+    // A fragment can finish before the loader object exists (the host-mode
+    // imports below are awaited), so it registers its tools in the index directly.
+    const toolTarget = { plugins: finalPlugins, toolIndex, aliasIndex, coreToolNames, logger }
     const pendingFrags: PendingFragment[] = startPluginFragments({
       plugins: finalPlugins,
       logger,
       agent,
       modelInfoProvider: opts.modelInfoProvider,
-      registerDynamicTools: (pluginId, handlers) =>
-        loaderRef?.registerDynamicTools(pluginId, handlers),
+      registerDynamicTools: (pluginId, handlers) => addDynamicTools(toolTarget, pluginId, handlers),
       hostOptions: opts.hostOptions,
       stdio: opts.handlerStdio,
       relay,
@@ -1222,10 +1224,10 @@ export class PluginLoader {
   /**
    * Register dynamic tool handlers into the loader's tool index.
    *
-   * Called by prompt-fragment producers (e.g. the skills plugin) to push
-   * skill-declared tools into the model's function list at boot time —
-   * before any turn starts. Handlers registered here appear in
-   * {@link getExtraTools} and are dispatched by {@link dispatch} alongside
+   * The entry for a caller that has a loader. A prompt fragment (e.g. of
+   * the skills plugin) can run before the loader exists, so its
+   * `ctx.registerDynamicTools` calls `addDynamicTools` directly. Both add
+   * the tools to {@link getExtraTools} and {@link dispatch}, alongside the
    * manifest-declared tools.
    *
    * A handler whose name collides with an existing tool (core built-in
@@ -1235,21 +1237,8 @@ export class PluginLoader {
    * @param handlers - ResolvedHandler objects to register.
    */
   registerDynamicTools(pluginId: string, handlers: ResolvedHandler[]): void {
-    for (const h of handlers) {
-      const name = h.definition.trigger.type === "tool" ? h.definition.trigger.tool.name : undefined
-      if (!name) continue
-      if (this.coreToolNames.has(name)) {
-        this.logger(`dynamic tool "${name}" from ${pluginId} collides with a core tool; skipping`)
-        continue
-      }
-      if (this.toolIndex.has(name) || this.aliasIndex.has(name)) {
-        this.logger(`dynamic tool "${name}" from ${pluginId} collides with existing tool; skipping`)
-        continue
-      }
-      this.toolIndex.set(name, h)
-      const pkg = this.plugins.find((p) => p.manifest.id === pluginId)
-      if (pkg) pkg.handlers.push(h)
-    }
+    const { plugins, toolIndex, aliasIndex, coreToolNames, logger } = this
+    addDynamicTools({ plugins, toolIndex, aliasIndex, coreToolNames, logger }, pluginId, handlers)
   }
 
   /**
@@ -1461,6 +1450,7 @@ import {
 import { orderBootProviders } from "./loader/discovery.ts"
 import { type CountdownOption, resolveEventSubs, runFactOpts } from "./loader/event-subs.ts"
 import {
+  addDynamicTools,
   afterInstructionsSpans,
   CommandRegistry,
   collectEventSubscriptions,
