@@ -4,100 +4,123 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-27T21:14:00-0300"
+updated-at: "2026-12-27T23:00:55-0300"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
   - id: "2026-12-27-early-dynamic-tools"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A tool that a prompt fragment registers while PluginLoader.load still runs is no longer lost. Before, the callback was an optional call on the loader object, and load waits for the host-mode imports before that object exists. With the acp plugin loaded, each user skill with metadata.tools (for example mail) lost all its tools with no log. The new function addDynamicTools writes to the tool index directly, and the public method registerDynamicTools uses it too. No new wait at startup. A malformed handler in that gap now fails in its own fragment, the same as after load."
   - id: "2026-12-27-abort-before-plugin-tool"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A plugin tool no longer starts when the user aborts while the call waits for an approval, its admission, the host view or its start."
   - id: "2026-12-27-broken-tool-arguments"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A tool call whose arguments are not a JSON object no longer runs with {}. The model gets an error result for that call, and the other calls of the reply run. Empty arguments stay {}. Chat arguments that are null with no text are an error. Chat arguments that are not a string are an error too. This affects a compatible server that sends null for a tool with no input. Very deep arguments no longer stop the turn. The Chat and Anthropic translators no longer send { _raw }: they leave input out. Additive: StreamedResponse.toolInputFaults, ToolExecContext.inputFault, ToolExecutor.refusesFaultyInput, and the malformed field of tool_result.invalid_input. An executor that does not set refusesFaultyInput never gets such a call: core makes the error result."
   - id: "2026-12-27-final-tool-input"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "The final tool input of the server wins over the streamed deltas, also when it is {}. A placeholder never replaces deltas. When the source is not known and the values differ, the call gets an error result (conflicting values). Additive: tool_use_stop.inputSource with the values final and default."
   - id: "2026-12-27-lost-sse-frame"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "After a malformed frame before the end of a Chat or Anthropic reply, no tool call of that reply runs. When the reply still reaches its end, the request is sent again at most 3 times. A malformed frame after message_stop of an Anthropic reply has no effect. In a Chat reply, a malformed frame after the finish reason still counts, until [DONE] or the end of the short wait. A last SSE line that is cut at the end of the body is a lost frame too. The wait after a complete reply has a hard limit. Additive: message_delta.lostToolData, the parseSse option onMalformed with the argument afterStop, the parseSse return value SSE_FRAME_LOST, and the translateAnthropicStream option frameLost. The plugins of the same release need this core."
   - id: "2026-12-27-output-limit-tool-calls"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "No tool call of a batch that the output limit cut runs or goes into the history, also in a wrap-up and in AgentCore.send(). A call with broken arguments at the output limit marks its batch as cut. When the output limit closed a tool call in a Chat reply, a later finish reason no longer hides it."
   - id: "2026-12-27-repeat-run-limit-stop"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A turn now stops after 8 equal tool failures in a run, also when a successful call follows the failure in the same reply. A resume of a turn that reached this limit now stops before a request. Before, a scheduled /continue could start it again. Known limit: each later scheduled /continue starts a new count, and a process restart loses the stop. Transient provider errors keep their retries with no limit."
   - id: "2026-12-27-run-context-turn-signal"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. New optional field RunContext.turnSignal: it aborts with the turn, also while a tool runs. The signal stays active while a reply pauses for a tool."
   - id: "2026-12-25-continue-after-refused-tool-call"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Todo 035. When the server refused each tool call of a reply and ended it normally, AgentCore.run continues the turn one time. (1) translateOpenAIChatStream reads mtplx_stats.tool_calls_dropped and its reason, and gives stopDetails { type: tool_calls_not_run (new constant TOOL_CALLS_NOT_RUN), message: the reason code }. It never reads the text of the reply. The early message_delta of the delta proxy path has it too. (2) New rows 14 (continue) and 15 (stop completed) in the stop table, before row 13. Only for end_turn, no tool_use, and a reason in CONTINUED_NOT_RUN_REASONS, which has only undeclared_parameter. (3) The count is for one user turn (Streaks.notRun, maximum MAX_NOT_RUN_CONTINUATIONS = 1). No row sets it back, and the round checkpoint keeps it as the optional field notRunCount, so a resume does not continue again. (4) New TurnNotice kinds tool_calls_not_run_continuing and tool_calls_not_run_stopped. A host with an exhaustive switch over TurnNotice must add them. (5) New synthetic kind continue.tool_calls_not_run. It is a required text contract: core and the ma-turn-recovery-plugin must be updated together, or a host that requires TEXT_CONTRACTS does not boot. With no text, the turn ends as completed with the warning. A reply with no such field gives the same requests as before."
   - id: "2026-12-25-refresh-keeps-login"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "An OAuth refresh no longer writes over a login or a logout that came while its request ran. Before, a login as account B during the refresh of account A left the tokens of A in the store, and a logout was undone. New method AuthStore.setIf(providerId, name, secrets, accept) checks and writes under the store lock. The refresh stores its result only when the entry still has the exact secrets that were sent, and else uses the newer stored token. After a logout the turn that runs can use the new token, but nothing is written. The result goes to the entry that was read, also when the provider returns a different service id."
   - id: "2026-12-25-quota-wait-text"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "The api.retry warning shows a long wait as 1m 0s or 5d 12h, not as 475200.0s (todo 029). A quota wait with a known reset also shows its local time, and the date when the reset is not today: (reset at Fri 25 Dec 11:30). A wait below one minute stays in seconds. A reset time outside the range of Date is not shown. The structured fields (delay-ms, reset-at) do not change."
   - id: "2026-12-25-prime-stored-refresh"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. New optional field refreshStoredOAuth(credentialName) on ProviderSessionContext (todo 030). primeProviderSessionInfo gives it to ProviderPlugin.primeSessionInfo. It is the refresh that a model request uses after a 401: it holds the lock of the credential, uses the token of a session that did the refresh first, and stores the result. It gives null for a credential with no refresh. A prime that finds an expired token uses it and sends no refresh request of its own. fetchSessionInfo does not get it."
   - id: "2026-12-25-watchdog-abort-listener"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "withStreamWatchdog removes its abort listener from the signal of the caller at each end of the stream: a normal end, an error, a watchdog limit, a post-stop close, an abort and an early stop of the consumer (todo 032). Before, each model call of a turn left one listener on the signal until the turn ended."
   - id: "2026-12-25-oauth-refresh-lock"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Two sessions that get a 401 at the same time no longer both send the same OAuth refresh token (todo 018). (1) The stored refresh holds a lock for that one credential (<auth file>.refresh-<service>-<hash>.lock) around read, request and write. After the wait it reads the store again, and uses a token that a different session wrote. (2) On invalid_grant it reads the store one more time before the login message. (3) AuthStore set, patch, remove and clear hold a short lock (<auth file>.lock), so two sessions that write different credentials do not lose each other's change. (4) infra/lockfile.ts: the signal listeners are fan-outs now. Before, they ended the process at once, also when the host had its own SIGINT or SIGTERM listener. New option staleAfterMs and new function acquireLockSync. A lock of a dead process is removed. When a live process keeps a lock too long (30 s for a refresh, 2 s for a store write), the session continues without it. Known limit: an older build takes no lock."
   - id: "2026-12-25-thinking-history-status"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. The default thinking history stays strip (todo 010 is rejected). New method AgentCore.getThinkingHistoryStatus() gives the mode, the effective policy, modelAllowsKeep and fallbackLatched for the current target. A host uses it to decide if it shows a reminder about keep. CacheSummaryPayload has two new optional fields: strategy (keep_thinking_history or inspected_by_owner, after 3 fixable misses) and modelSupportsKeepThinking. The payload version stays 1."
   - id: "2026-12-25-delta-sse-abort-signal"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. New optional field signal on DeltaSseOptions, for readDeltaSse only. Before, a reply whose body does not react to the abort of the request stayed open until its next byte, and the session stayed in flight. Now an abort before the reply is complete throws its reason and cancels the body, also in the wait for the first gzip bytes. After a complete reply, a user abort ends the stream, and an abort of the stream watchdog still waits for delta.done. With no signal nothing changes. The reader keeps no listener on the signal after the reply, and no chunk of the reply in memory. The generic-endpoint plugin gives the signal of the request."
   - id: "2026-12-25-media-hints-repair"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Only an image with hints changes. No tool gives hints yet. (1) A PNG or WebP that its EXIF tag turns or mirrors gets no scale and no pointSize mark, also when the tag cannot be read, because Bun.Image does not read the tag of these formats. A JPEG with orientation 2 to 8 is always encoded again, upright and with no tag. (2) The preflight copy of the history (messageToMarkedCanonical) keeps each metadata mark of an image. Before, an answered preflight issue removed pointSize and scaleProved, and an old scale then counted after a switch to a smaller model. The request copy (messageToCanonical) has no mark, as before. (3) An image with transparent pixels over the byte limit first becomes a smaller PNG, while it keeps minPixelsPerPoint. Else, and when fewer than 1% of its pixels are not opaque (for example round window corners), it becomes a JPEG on a white ground (src/media/white-ground.ts). Before, a soft shadow became black and dark text on it was lost. (4) Each text with a scale says that pixel positions and points start at the top left corner of the image. (5) The text of an image that is not sent says that the number above it does not count. When the old fitter makes the image smaller, the line has the scale only, not the size factor too. Known limit: a version of core with no marks that opens a new session ignores pointSize and scaleProved. After a switch to a smaller model there, the scale in the text can be wrong."
   - id: "2026-12-25-tool-answer-id"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. New optional field answer_id on the tool trigger of a plugin handler (TUITrigger, ToolTrigger). Each tool call of one answer of the model has the same value, and each other answer has a different value, also after a resume, a compaction or a retry of the request, and in a sub-agent. The model wrote all the calls of one answer before it saw a result of them. The value is opaque: a handler only compares it for equality. A call that core runs again after recover() keeps it. A subprocess handler gets it in the trigger on stdin. Absent: the host does not know the answer. runToolCalls makes one random id for each answer and gives it to the executor as the new optional field ToolExecContext.answerId, so a host executor that wraps the core executor must pass the context on. The model does not see the id, and the session file does not hold it."
   - id: "2026-12-25-media-hints-fit"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. (1) New optional field MediaLimits.seen { maxSide, maxPixels?, patches? { size, max } }: the largest image that a model sees at its own size. A provider makes a larger image smaller with no message, and the model then gives its coordinates in the smaller image. Absent: unknown. (2) A plugin tool can put neutral hints on an image attachment: ToolAttachment.hints and ToolAttachmentWire.hints, type MediaHints { pointSize { width, height }, minPixelsPerPoint?, detail? 'full' }. Core then fits the image to the model (src/media/fit-for-model.ts), reads the size again from the bytes that it sends, and gives one scale, in points for each pixel. The general long edge is 1568 px, or more when the scale would be less than minPixelsPerPoint (default 1.037) pixels for each point. With detail 'full' the image is as large as the model can see. An image that has the correct size keeps its bytes. A PNG stays PNG up to 2,000,000 bytes at the final size, and always up to 1.1 million pixels. An image that can have transparency stays PNG up to the byte limit of the provider, because a JPEG makes a soft shadow black. Else it becomes a JPEG of quality 95. A JPEG that its EXIF tag turns by 90 degrees is always encoded again, upright and with no tag. Over the byte limit of the provider, core uses a lower quality (90, 80) and then a smaller size. (3) tool_text.Read.image_summary gets the optional facts scale and scaleProved, only for an image with hints. A model with no seen fact gets a small general size and scaleProved false. An image that core cannot encode and that is too large for the model gets no scale. An image with no hints has the same bytes, text and request body: golden tests src/media/no-hints-golden.test.ts and plugin-api/src/llm/tool-image-wire.test.ts. (4) An image with hints keeps the metadata field ImageBlock.pointSize, also in the session file. No provider gets it. Before each send, core keeps such an image inside the seen size and the learned limits of the present model. When the image changes, a text after it gives the new scale, and the model must not multiply. When core cannot fit the image, the text says that there is no proved scale. The history keeps the original, so a switch back sends it again. The metadata field ImageBlock.scaleProved says that the text of the image gives a proved scale. For a model with no seen fact, core then keeps the image inside the general size and adds one text that the scale can be wrong. An old session has no mark, and its images behave as before. (5) The media gate of a tool uses the provider id and the model id: resolveModelMediaContext takes an optional providerId."
   - id: "2026-12-24-many-image-limit"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "An image over a request limit of the provider no longer stops the session. Before, a request with more than 20 images and one image with a side over 3000 px got a 400 from Anthropic, and each later turn got the same 400. New optional field manyImages { threshold, maxDimension } on MediaLimits. (1) For a provider that declares it, core checks all the images of the history before each send, reads the size from the header, and resizes only an image that breaks a side limit. The declared byte value of one image is only the budget of a resized image: an image that is only over that value does not change before a send. This repairs a resumed session and a model switch. The session file and the history in memory keep the originals. (2) After a 400, 413, 415 or 422 that names an image limit (sides, bytes or count), core learns the limit for that provider and model, for the life of the session object, and sends again: first with the limit of the error, then with a small safe size (1568 px), then with a text in place of each image. A count error with no usable number keeps the newest half of the images, then only the newest image, then none. A number is used only when a limit word points to it, and not below 512 px or 100 KB. Without a clear number, core uses 1568 px, 1 MB or half of the images. Only the first 4000 characters of the error are read. A learned byte limit applies to each image. This is at most 3 more sends for one call, and each one is different. It also works for a provider with no declared limit. Errors about context length, tokens, rate, auth or thinking do not start it. (3) Read, tool attachments and user attachments resize a new image to the smallest side limit that can apply later (3000 px for Anthropic), so it does not change when the request passes 20 images. An image that is resized before a send, by Read or as a tool attachment has a text with the new size and the factor. For a resized user attachment, the model gets no size text. New diagnostic media.image-limit tells the user what changed. fitImageToBudget now limits both sides (a portrait image kept its height before) and reports the real output size and the factor. BEHAVIOR CHANGE for all providers: Read resizes an image over maxDimension, and does not refuse it. An image over 50 megapixels is still not decoded. PROMPT CACHE: an old image over 3000 px that entered the history before this fix changes one time, when the request passes 20 images, and the cache is lost from that image on. Known limits: a resumed session forgets a learned limit and can pay one more 400. The requests of a provider that does not declare manyImages do not change before an error."
   - id: "2026-12-24-delta-resume-after-failure"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A failed turn through the delta proxy continues from the last stored prefix. Before, the generic-endpoint plugin sent the full history after any failed turn, and that history has no reasoning, because only the proxy holds it. A provider that requires the reasoning of earlier replies then rejected each request, and the session was stuck. The full history now goes out when the failure can come from the prefix: after a rejection of the provider (400, 413, 422), after 2 failures with an unknown cause, or after 3 with a 507. If the full history is rejected too, or fails 3 times with a 507 or 2 times for another cause, the next request uses the prefix again. A user stop is not counted. BEHAVIOR CHANGE in the native overlay: before, it kept the prefix after each HTTP error. New exports in ./plugin-api/llm/delta-proxy: prefixBlame, openDeltaSession, deltaScopeKey, and the types PrefixBlame, FailedDeltaTurn, DeltaFrameError and DeltaTarget. markDeltaDirty takes the failed turn as a second argument. The stream watchdog aborts a time limit with TimeLimitError (kind time_limit). Its name, message and code are those of a default abort, so other providers see no change. Known limits: a message that always fails sends the full history in each second turn. After a new target or a lost session of the proxy, such a provider can still reject the full history. If a 507 never ends, each turn still fails: 3 requests with the prefix, then 3 with the full history, and so on, with one request for each attempt. Tested with a real proxy and a real engine: one 507, a cut stream, a user abort and a lost delta.done at about 42,000 tokens, one 507 at about 130,000 tokens, and a provider that requires the reasoning after one 400 or one 507. At 130,000 tokens, the turn after one 507 read 165 tokens again (before: 129,449), and its first token came after 0.58 s (before: 123.8 s), median of 2 sessions. After one 400 with a provider that requires the reasoning, one more turn fails before the session recovers (before: no recovery in 9 turns). Limits of these tests: only 2 sessions for each case, and delta-proxy 0.2.2 (25965cd), not 0.3.0. Three or more failures in a row, a 500 and images passed only with a simulated engine."
   - id: "2026-12-24-native-delta-proxy"
     type: feat
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "Additive. A native provider can send its chat requests through the delta proxy. New option proxySpeedup (endpoint, key, upstream, surface, upstreamProviderId) on AgentCoreConfig, SendOptions, the session options and BuildAgentCoreDeps. The provider keeps its credential, headers and model data. Only streaming conversation requests on the surface openai-chat-completions use the proxy, and also live forks. Quota, title, OAuth and compaction requests go directly to the provider. A model with a different surface gives a permanent error, and a target switch to it is refused with no change. With no upstream, the request URL of the provider is the upstream. An explicit upstream applies only to the start provider, so the credential of another provider does not go there. The history is sent in full again after a change of the provider, model, upstream or credential. A 401 that is not marked as a reply of the provider gives DeltaProxyAuthError and starts no OAuth refresh. The endpoint must use https, because the request carries the provider credential: plain http is permitted only for localhost, *.localhost, 127.0.0.0/8 and [::1]. A bad or refused endpoint gives a permanent ProviderError with the code delta_proxy.bad_endpoint, and nothing is sent. The generic-endpoint plugin does not use this check. New export ./plugin-api/llm/delta-proxy: the delta protocol, which the generic-endpoint plugin now shares, and withDeltaProxyTransport in ./host/network. A provider error in a delta stream uses the new proxy fields provider_code and provider_type: a billing error stops, a known overload is retried, and an unknown code is retried 3 times at most. The request inspector hides X-Delta-Proxy-Key and the secret parts of X-Delta-Upstream, and leaves out the image data. Known limits: a slow reader does not slow the stream, so a full reply can be in memory, and the net-dbg log has the full endpoint URL, with a password or query in it. The upstream URL can still use plain http. An older proxy does not mark a 401 of the provider, so an expired OAuth token is then not refreshed. If an adapter leaves an open reply with no read and no cancel, the next turns send the full history until the proxy closes that reply (todo 016). Tested live with opencode-go through a local build of the proxy. The deployed proxy and a live OAuth refresh were not tested."
   - id: "2026-12-24-user-rollback-draft-doubling"
     type: fix
-    status: unreleased
+    status: released
+    version: "0.1.3"
     detail: "A restored draft no longer doubles after a failed turn and a resume. The failed prompt stayed in the session file, so the next resume joined it with the prompt that was sent again. New session record user_rollback (reason: turn_error, turn_aborted or draft_replaced), written directly before the next user record, so a resume with no new prompt keeps the draft. On restore, draft_replaced removes all trailing user text. The other two reasons remove the user records in ids: the prompt and the turn notes of the failed turn (runaway, continue and wrap-up). A rollback never removes a tool_result or a message of the last applied compact. AgentCore.rollbackPendingTurn now also removes the failed prompt and its notes when they are in the same message as a tool_result, and keeps queued text that was sent with that tool round. New: AgentCore.notePendingDraftExtracted, and the optional port method SessionPersistence.appendUserRollback. Core 0.1.2 opens a session with this record and ignores the record, so it can still show the doubled draft. Text that doubled before this fix stays in the draft. Known limit: after a resume with a draft and a /continue, the unsent draft stays in the history of the next resume, and if that draft is sent later, the next resume shows it two times."
   - id: "2026-12-24-error-tool-result-media-hoist"
     type: fix
@@ -631,6 +654,10 @@ write-ups live under [`docs/changes/`](changes/); research handoffs under
 `private/*/PROGRESS.md` when present.
 
 ## [Unreleased]
+
+## [0.1.3] - 2026-12-27
+
+The entries in the frontmatter with `version: "0.1.3"` are the full list of the changes since 0.1.2.
 
 ## [0.1.2] - 2026-12-24 and earlier
 
