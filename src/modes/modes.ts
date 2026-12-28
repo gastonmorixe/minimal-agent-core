@@ -60,8 +60,10 @@ import {
   modeCliRefusalText,
   modeRefusalText,
 } from "./mode-text.ts"
+import { matchToolRule, mergeUserDeny, unknownToolGroups } from "./tool-groups.ts"
 
 export * from "./mode-style.ts"
+export { WRITES_GROUP } from "./tool-groups.ts"
 
 // ---------------------------------------------------------------------------
 // CLI-level tool filter (checked BEFORE mode permissions at dispatch)
@@ -136,16 +138,13 @@ function toolPermissionsFromMode(mode: ManifestMode): ToolPermission[] {
 }
 
 /**
- * Convert old {@link ModePermissions} into {@link ToolPermission}[].
+ * Convert old {@link ModePermissions} into {@link ToolPermission}[]. A name in
+ * the two lists is denied.
  */
 function modePermissionsToTools(mp: ModePermissions): ToolPermission[] {
   const tools: ToolPermission[] = []
   if (mp.allow && mp.allow.length > 0) {
-    if (mp.allow.includes("*")) {
-      tools.push({ tool: "*", allow: true })
-    } else {
-      for (const t of mp.allow) tools.push({ tool: t, allow: true })
-    }
+    for (const t of mp.allow) if (!mp.deny?.includes(t)) tools.push({ tool: t, allow: true })
   } else if (!mp.deny || mp.deny.length === 0) {
     tools.push({ tool: "*", allow: true })
   }
@@ -166,6 +165,7 @@ function modePermissionsToTools(mp: ModePermissions): ToolPermission[] {
  *
  * Allow and deny resolve independently: a user override that sets only
  * `allow` inherits `deny` from the manifest (or default), and vice versa.
+ * A user `deny` keeps the group rules of the manifest: {@link mergeUserDeny}.
  */
 export function buildEffectiveModePermissions(
   mode: ManifestMode,
@@ -198,18 +198,16 @@ export function buildEffectiveModePermissions(
   let resultTools: ToolPermission[]
 
   if (userAllow != null && userDeny != null) {
-    // Both set → user replaces entirely
-    resultTools = modePermissionsToTools(userOverride.permissions)
+    // Both set → user replaces both lists (group denies stay, see mergeUserDeny)
+    const userAllowTools = modePermissionsToTools(userOverride.permissions).filter((t) => t.allow)
+    resultTools = [...userAllowTools, ...mergeUserDeny(userDeny, manifestDenyTools)]
   } else if (userAllow != null) {
     // Only allow set → user allow + manifest deny
-    const userAllowTools = userAllow.includes("*")
-      ? [{ tool: "*", allow: true }]
-      : userAllow.map((t) => ({ tool: t, allow: true }))
+    const userAllowTools = userAllow.map((t) => ({ tool: t, allow: true }))
     resultTools = [...userAllowTools, ...manifestDenyTools]
   } else if (userDeny != null) {
     // Only deny set → manifest allow + user deny
-    const userDenyTools = userDeny.map((t) => ({ tool: t, allow: false }))
-    resultTools = [...manifestAllowTools, ...userDenyTools]
+    resultTools = [...manifestAllowTools, ...mergeUserDeny(userDeny, manifestDenyTools)]
   } else {
     resultTools = manifestTools
   }
@@ -220,37 +218,34 @@ export function buildEffectiveModePermissions(
 /**
  * Evaluate a tool name against an effective permissions policy.
  *
- * First-match wins by rule priority: exact tool name rules are checked
- * BEFORE wildcard `"*"` rules. Within each group, rule order in
+ * First-match wins by rule priority: the exact tool name, then the group of
+ * the tool (`@writes`), then `"*"`. For the same name, rule order in
  * `perms.tools` determines priority.
  *
  *   - `allow: true` → allowed.
  *   - `allow: false` → denied.
  *   - `allow: "match"` → defer to `rule.predicate(input)`. No predicate = deny.
  *   - No matching rule → denied.
+ *
+ * @param tool - Tool name.
+ * @param perms - Effective permissions of the mode.
+ * @param input - Tool input for a `"match"` rule.
+ * @param readOnly - The declared `readOnly` value of the tool. It is required:
+ *   a caller that forgets it would let a tool of a denied group run.
  */
 export function isToolAllowedByPermissions(
   tool: string,
   perms: EffectiveModePermissions,
-  input?: Record<string, unknown>,
+  input: Record<string, unknown> | undefined,
+  readOnly: boolean | undefined,
 ): boolean {
-  // Phase 1: exact tool name match (checked before wildcard)
-  for (const rule of perms.tools) {
-    if (rule.tool !== tool) continue
-    if (rule.allow === true) return true
-    if (rule.allow === false) return false
-    if (rule.predicate) return rule.predicate(input ?? {})
-    return false
-  }
-  // Phase 2: wildcard "*" fallback
-  for (const rule of perms.tools) {
-    if (rule.tool !== "*") continue
-    if (rule.allow === true) return true
-    if (rule.allow === false) return false
-    if (rule.predicate) return rule.predicate(input ?? {})
-    return false
-  }
-  return false
+  return ruleAllows(matchToolRule(tool, perms.tools, readOnly), input)
+}
+
+/** The answer of one rule for one input. No rule = denied. */
+function ruleAllows(rule: ToolPermission | undefined, input?: Record<string, unknown>): boolean {
+  if (rule?.allow === "match") return rule.predicate ? rule.predicate(input ?? {}) : false
+  return rule?.allow === true
 }
 
 /**
@@ -259,9 +254,9 @@ export function isToolAllowedByPermissions(
  *
  * First match wins: ONE seen set spans all rules in order, so the first rule
  * for a name (or for `"*"`) decides it and later rules for that name are
- * dropped. `allow: true` goes to allow, `allow: false` goes to deny,
- * `allow: "match"` with a predicate goes to match, and `"match"` without a
- * predicate goes to deny (core denies it).
+ * dropped. A group name stays a group name. `allow: true` goes to allow,
+ * `allow: false` goes to deny, `allow: "match"` with a predicate goes to
+ * match, and `"match"` without a predicate goes to deny (core denies it).
  */
 export function permissionsToAllowDeny(
   perms: EffectiveModePermissions,
@@ -499,6 +494,9 @@ export class ModeManager {
    */
   private cliToolFilter: ToolNamePolicy
 
+  private readonly diagnostics: Diagnostics
+  /** Unknown group names that already gave their one warning. */
+  private readonly warnedGroups = new Set<string>()
   /** The synthetic text resolver for the `mode.*` kinds (AgentCore's one resolver). */
   private text: SyntheticTextResolver
   /** True when the constructor got a resolver: {@link bindSyntheticText} keeps it. */
@@ -543,6 +541,7 @@ export class ModeManager {
     this.now = now ?? (() => new Date())
     this.getOverride = getOverride ?? (() => null)
     this.cliToolFilter = cliToolFilter ?? null
+    this.diagnostics = diagnostics
     this.text = text ?? EMPTY_SYNTHETIC_TEXT
     this.textFromConstructor = text !== undefined
     this.resolvedCache = this.modes.map((m) => {
@@ -617,7 +616,17 @@ export class ModeManager {
     if (cached) return cached
     const built = buildEffectiveModePermissions(this.modes[i], this.getOverride(modeId))
     this.permissionsCache[i] = built
+    this.warnUnknownGroups(modeId, built.tools)
     return built
+  }
+
+  /** A group that core does not know matches no tool: say so one time. */
+  private warnUnknownGroups(mode: string, rules: readonly ToolPermission[]): void {
+    for (const group of unknownToolGroups(rules)) {
+      if (this.warnedGroups.has(group)) continue
+      this.warnedGroups.add(group)
+      this.diagnostics.warn("modes.unknown-tool-group", "modes.unknown-tool-group", { mode, group })
+    }
   }
 
   /**
@@ -648,8 +657,12 @@ export class ModeManager {
     return [...this.modes]
   }
 
-  /** Live snapshot of the active mode, every mode's flattened rules, and the tool policy. */
-  policySnapshot(): HostPolicySnapshot {
+  /**
+   * Live snapshot of the active mode, every mode's flattened rules, and the tool policy.
+   *
+   * @param writes - The members of `@writes` at this time (`PluginLoader.writeToolNames`).
+   */
+  policySnapshot(writes: readonly string[]): HostPolicySnapshot {
     const modes: ModePolicyEntry[] = []
     for (const m of this.modes) {
       const perms = this.effectivePermissions(m.id)
@@ -663,6 +676,7 @@ export class ModeManager {
       activeModeId: this.active()?.id ?? null,
       modes,
       tools: toolsFromNamePolicy(this.cliToolFilter),
+      writes: [...writes],
     }
   }
 
@@ -757,15 +771,19 @@ export class ModeManager {
    * it synthesizes an `is_error: true` result with the refusal
    * message.
    *
-   * Evaluation iterates the mode's `ToolPermission[]` rules in order,
-   * first-match wins. See {@link isToolAllowedByPermissions}.
+   * The exact name wins over the group `@writes`, and the group wins over
+   * `"*"`. The hint of the rule that refused wins over the hint of the mode.
    *
    * @param toolName - Tool name (e.g. `"Bash"`).
-   * @param toolInput - Optional tool input for predicate evaluation.
+   * @param toolInput - Tool input for predicate evaluation.
+   * @param readOnly - The declared `readOnly` value of the tool, `undefined`
+   *   when it has none. Required, so that no caller can forget it: with no
+   *   value the tool is in no group.
    */
   isToolAllowed(
     toolName: string,
-    toolInput?: Record<string, unknown>,
+    toolInput: Record<string, unknown> | undefined,
+    readOnly: boolean | undefined,
   ): { allowed: true } | { allowed: false; message: string } {
     // Phase 1: name policy (CLI `--tools` / `--no-tools`) before mode rules.
     const nameGate = isToolNameAllowed(toolName, this.cliToolFilter)
@@ -779,7 +797,8 @@ export class ModeManager {
     if (!m) return { allowed: true }
     const perms = this.effectivePermissions(m.id)
     if (!perms) return { allowed: true }
-    if (isToolAllowedByPermissions(toolName, perms, toolInput)) return { allowed: true }
+    const rule = matchToolRule(toolName, perms.tools, readOnly)
+    if (ruleAllows(rule, toolInput)) return { allowed: true }
     const label = (m.label ?? m.id).toUpperCase()
     return {
       allowed: false,
@@ -787,7 +806,7 @@ export class ModeManager {
         toolName,
         modeId: m.id,
         label,
-        refusalHint: m.refusalHint,
+        refusalHint: rule?.refusalHint ?? m.refusalHint,
       }),
     }
   }

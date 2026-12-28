@@ -118,7 +118,7 @@ describe("AgentCore runtime texts from a stub provider", () => {
       own,
     )
     mgr.bindSyntheticText(createSyntheticTextResolver([], createDiagnostics({ emit: () => {} })))
-    const r = mgr.isToolAllowed("Write", {})
+    const r = mgr.isToolAllowed("Write", {}, undefined)
     expect(r.allowed).toBe(false)
     if (!r.allowed) expect(r.message.startsWith("STUB mode.refusal")).toBe(true)
   })

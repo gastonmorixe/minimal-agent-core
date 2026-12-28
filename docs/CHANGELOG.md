@@ -7,6 +7,10 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2026-12-27T23:00:55-0300"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-28-tool-group-writes"
+    type: feat
+    status: unreleased
+    detail: "Mode permissions can name the group @writes: every plugin or dynamic tool that declares the new optional field trigger.tool.readOnly: false. Order: exact name, group, *. A tool with no value is in no group, so nothing changes for it. The refusalHint of a rule now reaches the model and wins over the hint of the mode. User config: allow [*, X] now opens X (before, X was dropped), a name in allow and deny is denied (as the API text said), and a user deny list keeps the group rules of the manifest, unless it is empty. An unknown group matches nothing and gives one modes.unknown-tool-group warning. The Mode result has permissions.groups when a rule names the group. HostPolicySnapshot has the optional field writes. Changed signatures for a host: ModeManager.isToolAllowed and isToolAllowedByPermissions need the readOnly value, and policySnapshot needs the members (PluginLoader.writeToolNames()). It is a guard against accidents, not a sandbox."
   - id: "2026-12-27-early-dynamic-tools"
     type: fix
     status: released

@@ -111,6 +111,17 @@ export function addDynamicTools(
   }
 }
 
+/** The declared `readOnly` value of one tool handler. `undefined`: no value, or no handler. */
+export function toolReadOnlyOf(handler: ResolvedHandler | undefined): boolean | undefined {
+  const trigger = handler?.definition.trigger
+  return trigger?.type === "tool" ? trigger.tool.readOnly : undefined
+}
+
+/** The tools of the index that declare `readOnly: false`: the group `@writes` of a mode. */
+export function writeToolNamesOf(toolIndex: ReadonlyMap<string, ResolvedHandler>): string[] {
+  return [...toolIndex].filter(([, h]) => toolReadOnlyOf(h) === false).map(([name]) => name)
+}
+
 /** Build the dynamic context supplied to plugin tool availability predicates. */
 export function createToolAvailabilityContext(
   agent: AgentContext | undefined,

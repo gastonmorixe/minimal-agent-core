@@ -1,6 +1,6 @@
 /**
  * The optional boolean flags of a tool trigger in a plugin manifest
- * (`mayReturnBinary`, `concurrencySafe`). Split out of `manifest.ts` to keep
+ * (`mayReturnBinary`, `concurrencySafe`, `readOnly`). Split out of `manifest.ts` to keep
  * that file under the `max-lines` lint budget.
  *
  * @module plugins/manifest-tool-flags
@@ -26,4 +26,21 @@ export function optionalTrueFlags(
     if (obj[key] === true) out[key] = true
   }
   return out
+}
+
+/**
+ * Check one optional boolean key where `false` has a meaning too. Returns an
+ * object with the key and its value, or an empty object when it is absent.
+ */
+export function optionalBooleanFlag(
+  obj: Record<string, unknown>,
+  key: string,
+  prefix: string,
+  err: (msg: string) => void,
+): Record<string, boolean> {
+  const value = obj[key]
+  if (value == null) return {}
+  if (typeof value === "boolean") return { [key]: value }
+  err(`${prefix}${key} must be a boolean if present`)
+  return {}
 }

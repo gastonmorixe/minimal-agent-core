@@ -1180,6 +1180,12 @@ export class PluginLoader {
    */
   toolConcurrency = (name: string) => toolConcurrencyOf(this.toolHandler(name))
 
+  /** The declared `readOnly` value of a plugin tool (name or alias), for the mode gate. */
+  toolReadOnly = (name: string): boolean | undefined => toolReadOnlyOf(this.toolHandler(name))
+
+  /** The plugin tools that declare `readOnly: false` at this time, late dynamic tools included. */
+  writeToolNames = (): string[] => writeToolNamesOf(this.toolIndex)
+
   /** The handler of a plugin tool: the canonical name first, then an alias. */
   private toolHandler = (name: string): ResolvedHandler | undefined =>
     this.toolIndex.get(name) ?? this.toolIndex.get(this.aliasIndex.get(name) ?? "")
@@ -1477,6 +1483,8 @@ import {
   resolveHandler,
   runPluginSetups,
   type ToolOwner,
+  toolReadOnlyOf,
+  writeToolNamesOf,
 } from "./loader/late.ts"
 import { composeSessionContext, type SessionContextResult } from "./loader/session-context.ts"
 import * as promptBoot from "./loader/system-prompt-base-boot.ts"

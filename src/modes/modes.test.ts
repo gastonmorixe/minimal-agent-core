@@ -83,25 +83,25 @@ describe("ModeManager.isToolAllowed", () => {
   test("returns allowed:true when no mode is active", () => {
     const m = new TextModeManager([ASK_MODE])
     expect(m.active()).toBeNull()
-    expect(m.isToolAllowed("Edit")).toEqual({ allowed: true })
-    expect(m.isToolAllowed("Read")).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Edit", undefined, undefined)).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
   })
 
   test("returns allowed:true when active mode has no disallowedTools", () => {
     const m = new TextModeManager([DEBUG_MODE], "debug")
     expect(m.activeId()).toBe("debug")
-    expect(m.isToolAllowed("Edit")).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Edit", undefined, undefined)).toEqual({ allowed: true })
   })
 
   test("returns allowed:true for tools NOT on the deny list", () => {
     const m = new TextModeManager([ASK_MODE], "ask")
-    expect(m.isToolAllowed("Read")).toEqual({ allowed: true })
-    expect(m.isToolAllowed("Bash")).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Bash", undefined, undefined)).toEqual({ allowed: true })
   })
 
   textTest("returns allowed:false with refusal message including label and hint", () => {
     const m = new TextModeManager([ASK_MODE], "ask")
-    const r = m.isToolAllowed("Edit")
+    const r = m.isToolAllowed("Edit", undefined, undefined)
     expect(r.allowed).toBe(false)
     if (!r.allowed) {
       expect(r.message).toContain('Tool "Edit"')
@@ -112,7 +112,7 @@ describe("ModeManager.isToolAllowed", () => {
 
   textTest("returns allowed:false WITHOUT trailing hint when refusalHint is absent", () => {
     const m = new TextModeManager([PLAN_MODE], "plan")
-    const r = m.isToolAllowed("Bash")
+    const r = m.isToolAllowed("Bash", undefined, undefined)
     expect(r.allowed).toBe(false)
     if (!r.allowed) {
       expect(r.message).toBe('Tool "Bash" is not permitted in PLAN mode.')
@@ -121,7 +121,7 @@ describe("ModeManager.isToolAllowed", () => {
 
   textTest("uses uppercased id when label is omitted", () => {
     const m = new TextModeManager([{ id: "lockdown", disallowedTools: ["Bash"] }], "lockdown")
-    const r = m.isToolAllowed("Bash")
+    const r = m.isToolAllowed("Bash", undefined, undefined)
     expect(r.allowed).toBe(false)
     if (!r.allowed) expect(r.message).toContain("LOCKDOWN mode")
   })
@@ -159,11 +159,11 @@ describe("ModeManager.isToolAllowed with cliToolFilter", () => {
       kind: "deny-all",
     })
     expect(m.active()).toBeNull()
-    expect(m.isToolAllowed("Read")).toEqual({
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Read" is not permitted because --no-tools is active.',
     })
-    expect(m.isToolAllowed("Task")).toEqual({
+    expect(m.isToolAllowed("Task", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Task" is not permitted because --no-tools is active.',
     })
@@ -174,7 +174,7 @@ describe("ModeManager.isToolAllowed with cliToolFilter", () => {
       kind: "deny-all",
     })
     // ASK mode allows Read, but --no-tools blocks it first
-    expect(m.isToolAllowed("Read")).toEqual({
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Read" is not permitted because --no-tools is active.',
     })
@@ -185,13 +185,13 @@ describe("ModeManager.isToolAllowed with cliToolFilter", () => {
       kind: "allow-list",
       tools: ["Read", "Task"],
     })
-    expect(m.isToolAllowed("Read")).toEqual({ allowed: true })
-    expect(m.isToolAllowed("Task")).toEqual({ allowed: true })
-    expect(m.isToolAllowed("Grep")).toEqual({
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Task", undefined, undefined)).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Grep", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Grep" is not in the --tools allow-list.',
     })
-    expect(m.isToolAllowed("Bash")).toEqual({
+    expect(m.isToolAllowed("Bash", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Bash" is not in the --tools allow-list.',
     })
@@ -203,9 +203,9 @@ describe("ModeManager.isToolAllowed with cliToolFilter", () => {
       tools: ["Read"],
     })
     // Read is in the allow-list, so it passes CLI filter. Then ASK mode allows it.
-    expect(m.isToolAllowed("Read")).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
     // Edit is NOT in the allow-list, so CLI filter denies it before mode gets a say.
-    expect(m.isToolAllowed("Edit")).toEqual({
+    expect(m.isToolAllowed("Edit", undefined, undefined)).toEqual({
       allowed: false,
       message: 'Tool "Edit" is not in the --tools allow-list.',
     })
@@ -213,8 +213,8 @@ describe("ModeManager.isToolAllowed with cliToolFilter", () => {
 
   textTest("null cliToolFilter (default) does not affect mode permissions", () => {
     const m = new TextModeManager([ASK_MODE], "ask")
-    expect(m.isToolAllowed("Read")).toEqual({ allowed: true })
-    expect(m.isToolAllowed("Edit")).toEqual({
+    expect(m.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
+    expect(m.isToolAllowed("Edit", undefined, undefined)).toEqual({
       allowed: false,
       message: expect.stringContaining("ASK mode"),
     })
@@ -503,8 +503,8 @@ describe("isToolAllowedByPermissions", () => {
       ],
       source: "manifest" as const,
     }
-    expect(isToolAllowedByPermissions("Edit", perms)).toBe(false)
-    expect(isToolAllowedByPermissions("Read", perms)).toBe(true)
+    expect(isToolAllowedByPermissions("Edit", perms, undefined, undefined)).toBe(false)
+    expect(isToolAllowedByPermissions("Read", perms, undefined, undefined)).toBe(true)
   })
 
   test("wildcard allow permits anything not denied", async () => {
@@ -513,7 +513,7 @@ describe("isToolAllowedByPermissions", () => {
       tools: [{ tool: "*", allow: true }],
       source: "default" as const,
     }
-    expect(isToolAllowedByPermissions("AnythingAtAll", perms)).toBe(true)
+    expect(isToolAllowedByPermissions("AnythingAtAll", perms, undefined, undefined)).toBe(true)
   })
 
   test("whitelist mode: only listed tools pass", async () => {
@@ -525,10 +525,10 @@ describe("isToolAllowedByPermissions", () => {
       ],
       source: "manifest" as const,
     }
-    expect(isToolAllowedByPermissions("Read", perms)).toBe(true)
-    expect(isToolAllowedByPermissions("Grep", perms)).toBe(true)
-    expect(isToolAllowedByPermissions("Bash", perms)).toBe(false)
-    expect(isToolAllowedByPermissions("Edit", perms)).toBe(false)
+    expect(isToolAllowedByPermissions("Read", perms, undefined, undefined)).toBe(true)
+    expect(isToolAllowedByPermissions("Grep", perms, undefined, undefined)).toBe(true)
+    expect(isToolAllowedByPermissions("Bash", perms, undefined, undefined)).toBe(false)
+    expect(isToolAllowedByPermissions("Edit", perms, undefined, undefined)).toBe(false)
   })
 
   test("first-match wins: earlier deny beats later allow", async () => {
@@ -540,8 +540,8 @@ describe("isToolAllowedByPermissions", () => {
       ],
       source: "manifest" as const,
     }
-    expect(isToolAllowedByPermissions("Bash", perms)).toBe(false)
-    expect(isToolAllowedByPermissions("Read", perms)).toBe(true)
+    expect(isToolAllowedByPermissions("Bash", perms, undefined, undefined)).toBe(false)
+    expect(isToolAllowedByPermissions("Read", perms, undefined, undefined)).toBe(true)
   })
 
   test("predicate match: allow when predicate returns true", async () => {
@@ -557,8 +557,10 @@ describe("isToolAllowedByPermissions", () => {
       ],
       source: "manifest" as const,
     }
-    expect(isToolAllowedByPermissions("Bash", perms, { command: "ls" })).toBe(true)
-    expect(isToolAllowedByPermissions("Bash", perms, { command: "rm -rf /" })).toBe(false)
+    expect(isToolAllowedByPermissions("Bash", perms, { command: "ls" }, undefined)).toBe(true)
+    expect(isToolAllowedByPermissions("Bash", perms, { command: "rm -rf /" }, undefined)).toBe(
+      false,
+    )
   })
 
   test("no matching rule = denied", async () => {
@@ -567,7 +569,7 @@ describe("isToolAllowedByPermissions", () => {
       tools: [{ tool: "Read", allow: true }],
       source: "manifest" as const,
     }
-    expect(isToolAllowedByPermissions("Bash", perms)).toBe(false)
+    expect(isToolAllowedByPermissions("Bash", perms, undefined, undefined)).toBe(false)
   })
 })
 
@@ -589,9 +591,9 @@ describe("ModeManager.isToolAllowed via permissions overlay", () => {
       undefined,
       () => ({ permissions: { deny: ["Edit", "Bash"] } }),
     )
-    expect(m.isToolAllowed("Edit").allowed).toBe(false)
-    expect(m.isToolAllowed("Bash").allowed).toBe(false)
-    expect(m.isToolAllowed("Read").allowed).toBe(true)
+    expect(m.isToolAllowed("Edit", undefined, undefined).allowed).toBe(false)
+    expect(m.isToolAllowed("Bash", undefined, undefined).allowed).toBe(false)
+    expect(m.isToolAllowed("Read", undefined, undefined).allowed).toBe(true)
   })
 
   textTest("whitelist override blocks everything not listed", () => {
@@ -604,9 +606,9 @@ describe("ModeManager.isToolAllowed via permissions overlay", () => {
         permissions: { allow: ["Read", "Grep"] },
       }),
     )
-    expect(m.isToolAllowed("Read").allowed).toBe(true)
-    expect(m.isToolAllowed("Bash").allowed).toBe(false)
-    const r = m.isToolAllowed("Bash")
+    expect(m.isToolAllowed("Read", undefined, undefined).allowed).toBe(true)
+    expect(m.isToolAllowed("Bash", undefined, undefined).allowed).toBe(false)
+    const r = m.isToolAllowed("Bash", undefined, undefined)
     if (!r.allowed) expect(r.message).toContain("not permitted")
   })
 
@@ -621,18 +623,18 @@ describe("ModeManager.isToolAllowed via permissions overlay", () => {
       undefined,
       () => override,
     )
-    expect(m.isToolAllowed("Edit").allowed).toBe(false)
+    expect(m.isToolAllowed("Edit", undefined, undefined).allowed).toBe(false)
     override = { permissions: { deny: [] } }
-    expect(m.isToolAllowed("Edit").allowed).toBe(false)
+    expect(m.isToolAllowed("Edit", undefined, undefined).allowed).toBe(false)
     m.invalidatePermissions("ask")
-    expect(m.isToolAllowed("Edit").allowed).toBe(true)
+    expect(m.isToolAllowed("Edit", undefined, undefined).allowed).toBe(true)
   })
 })
 
 describe("isToolAllowed (ASK fixture keeps disallowedTools for backward compat)", () => {
   textTest("Edit is denied in ASK mode via legacy disallowedTools", () => {
     const m = new TextModeManager([ASK_MODE], "ask")
-    const r = m.isToolAllowed("Edit")
+    const r = m.isToolAllowed("Edit", undefined, undefined)
     expect(r.allowed).toBe(false)
     if (!r.allowed) {
       expect(r.message).toContain('Tool "Edit"')
@@ -643,7 +645,7 @@ describe("isToolAllowed (ASK fixture keeps disallowedTools for backward compat)"
 
   test("Read is allowed in ASK mode", () => {
     const m = new TextModeManager([ASK_MODE], "ask")
-    expect(m.isToolAllowed("Read").allowed).toBe(true)
+    expect(m.isToolAllowed("Read", undefined, undefined).allowed).toBe(true)
   })
 })
 

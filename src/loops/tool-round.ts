@@ -38,6 +38,7 @@ import type { Diagnostics } from "../diagnostics/hub.ts"
 import type { ContentBlock, ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 import { addToolAttachments, mediaBlockToLegacy } from "../media/tool-attachment.ts"
 import { resolveToolMediaContext } from "../media/tool-context.ts"
+import { modeToolResult } from "../modes/mode-tool.ts"
 import type { ModeManager } from "../modes/modes.ts"
 import type { PluginLoader } from "../plugins/loader.ts"
 import { cleanHookContext } from "../sdk/hook-context.ts"
@@ -514,7 +515,10 @@ export async function executeToolRound(
   // adapt : see ManifestMode.refusalHint. No spinner, no execution
   // side effects.
   const lifecycle = ctx.lifecycle ?? NOOP_LIFECYCLE
-  const gate = ctx.modeManager?.isToolAllowed(tool.name, execInput) ?? { allowed: true as const }
+  const readOnly = ctx.loader?.toolReadOnly?.(tool.name)
+  const gate = ctx.modeManager?.isToolAllowed(tool.name, execInput, readOnly) ?? {
+    allowed: true as const,
+  }
   // A refused tool is refused whatever its input: the mode or CLI gate
   // wins over input validation, so the model never gets field-level
   // advice for a tool it may not call. Allowed tools are still validated
@@ -551,25 +555,8 @@ export async function executeToolRound(
     // ships through the same `tool_result` shape as everything
     // else and picks up the trailing `<ma::agent::mode-active>` stamp
     // below.
-    const mm = ctx.modeManager
-    const active = mm.active()
-    const since = mm.activeSince()
-    const perms = active ? mm.effectivePermissions(active.id) : null
-    const result = {
-      id: active?.id ?? null,
-      label: active?.label ?? null,
-      since: since ? since.toISOString() : null,
-      permissions: perms
-        ? {
-            tools: perms.tools.map((t) => {
-              const entry: Record<string, unknown> = { tool: t.tool, allow: t.allow }
-              if (t.refusalHint) entry.refusalHint = t.refusalHint
-              return entry
-            }),
-            source: perms.source,
-          }
-        : { tools: [{ tool: "*", allow: true }], source: "default" },
-    }
+    const active = ctx.modeManager.active()
+    const result = modeToolResult(ctx.modeManager, () => ctx.loader?.writeToolNames?.() ?? [])
     // Text only in M1 (lead decision L3): no `body.data` before M4.
     o = liftText(JSON.stringify(result, null, 2), { isError: false })
     isError = false

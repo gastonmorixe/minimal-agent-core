@@ -34,7 +34,7 @@ import { parseModePermissions } from "./manifest-mode-permissions.ts"
 import { parseScripts } from "./manifest-scripts.ts"
 import { parseSidebandCodec, parseSidebandKinds } from "./manifest-sideband.ts"
 import { parseSyntheticText, parseToolText } from "./manifest-synthetic-text.ts"
-import { optionalTrueFlags } from "./manifest-tool-flags.ts"
+import { optionalBooleanFlag, optionalTrueFlags } from "./manifest-tool-flags.ts"
 import type {
   ColorRequest,
   ManifestCommand,
@@ -1031,6 +1031,7 @@ function parseTrigger(raw: unknown, at: string, manifestPath: string): ManifestT
           ? { reason: tool.reason }
           : {}),
         ...flags,
+        ...optionalBooleanFlag(tool, "readOnly", "tool.", err),
         ...(aliases ? { aliases } : {}),
       },
     }

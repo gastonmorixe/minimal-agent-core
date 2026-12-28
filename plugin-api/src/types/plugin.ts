@@ -2001,7 +2001,11 @@ export type ToolPermissionPredicate = (input: Record<string, unknown>) => boolea
  * @see ManifestMode.permissions
  */
 export interface ToolPermission {
-  /** Tool name to match (or `"*"` for wildcard). */
+  /**
+   * Tool name to match, a group, or `"*"` for every tool. The group
+   * `"@writes"` matches each tool that declares `readOnly: false`. An exact
+   * name wins over a group, and a group wins over `"*"`.
+   */
   tool: string
   /**
    * `true`: always allow. `false`: always deny. `"match"`: defer to
@@ -2009,7 +2013,7 @@ export interface ToolPermission {
    * `"match"` rule behaves as deny.
    */
   allow: boolean | "match"
-  /** Optional teaching hint shown on denial. */
+  /** Optional teaching hint shown on denial. It wins over {@link ManifestMode.refusalHint}. */
   refusalHint?: string
   /**
    * Predicate evaluated at dispatch time when `allow === "match"`.
@@ -2025,13 +2029,15 @@ export interface ToolPermission {
  */
 export interface ModePermissions {
   /**
-   * Whitelist of tool names that may run, or `["*"]` for "everything".
-   * Default `["*"]`.
+   * Whitelist of tool names and groups that may run. `"*"` means
+   * "everything", and a name next to it opens that tool when a shipped rule
+   * denies it. Default `["*"]`.
    */
   allow?: string[]
   /**
-   * Blacklist of tool names that may NOT run. Wins over `allow`.
-   * Default `[]`.
+   * Blacklist of tool names and groups that may NOT run. Wins over `allow`
+   * for the same name. In the user config it replaces the shipped tool names,
+   * and the shipped group rules stay, unless the list is empty. Default `[]`.
    */
   deny?: string[]
 }
@@ -2116,7 +2122,8 @@ export interface ManifestMode {
    * - `allow`: only these tools may run. Default `["*"]` (everything).
    * - `deny`:  these tools may NOT run. Default `[]` (nothing).
    *
-   * **Deny wins.** If a tool appears in both, it is denied. If `allow`
+   * **Deny wins** for the same name. An exact name wins over a group
+   * (`"@writes"`), and a group wins over `"*"`. If `allow`
    * is `["*"]` and `deny` is `[]`, the mode is fully unrestricted (same
    * as no mode active). If `allow` does not contain `"*"`, only tools
    * named explicitly in `allow` pass.
@@ -2357,6 +2364,14 @@ export type ManifestTrigger =
          * {@link ToolConcurrencySafe} to decide for each call from its input.
          */
         concurrencySafe?: boolean
+        /**
+         * `true`: the tool changes no user data and sends nothing. `false`:
+         * it can. A mode can refuse every `false` tool with the group
+         * `"@writes"` (see {@link ToolPermission.tool}). Absent: the tool is
+         * in no group. The value never reaches the model. It is a statement
+         * of the author, not a sandbox.
+         */
+        readOnly?: boolean
         aliases?: string[]
       }
     }

@@ -85,26 +85,28 @@ describe("parseMode keeps permissions (item 42)", () => {
     expect(rule?.allow).toBe("match")
     expect(rule?.predicate).toBeUndefined()
     const mgr = new ModeManager([mode], "m")
-    expect(mgr.isToolAllowed("Bash", { command: "ls" }).allowed).toBe(false)
-    expect(mgr.isToolAllowed("Read")).toEqual({ allowed: true })
+    expect(mgr.isToolAllowed("Bash", { command: "ls" }, undefined).allowed).toBe(false)
+    expect(mgr.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
   })
 })
 
 describe.skipIf(!HAS_ASK_PLUGIN)(
   `real ask mode manifest (sibling plugins checkout)${ASK_SKIP}`,
   () => {
-    it("parses deny equal to [Edit, Write]", () => {
-      const perms = parseAskMode().permissions as unknown as { deny?: string[] }
-      expect(perms.deny).toEqual(["Edit", "Write"])
+    // The two shapes are valid: the plugin can still ship the old object.
+    it("refuses Edit and Write, and at most the group @writes", () => {
+      const eff = buildEffectiveModePermissions(parseAskMode())
+      const denied = eff.tools.filter((t) => t.allow === false).map((t) => t.tool)
+      expect(denied.filter((t) => t !== "@writes")).toEqual(["Edit", "Write"])
     })
 
     it("ModeManager in ask refuses Edit and Write and allows Bash and Read", () => {
       const mgr = new ModeManager([parseAskMode()], "ask")
       expect(mgr.effectivePermissions("ask")?.source).toBe("manifest")
-      expect(mgr.isToolAllowed("Edit").allowed).toBe(false)
-      expect(mgr.isToolAllowed("Write").allowed).toBe(false)
-      expect(mgr.isToolAllowed("Bash")).toEqual({ allowed: true })
-      expect(mgr.isToolAllowed("Read")).toEqual({ allowed: true })
+      expect(mgr.isToolAllowed("Edit", undefined, undefined).allowed).toBe(false)
+      expect(mgr.isToolAllowed("Write", undefined, undefined).allowed).toBe(false)
+      expect(mgr.isToolAllowed("Bash", undefined, undefined)).toEqual({ allowed: true })
+      expect(mgr.isToolAllowed("Read", undefined, undefined)).toEqual({ allowed: true })
     })
 
     it("a user override gives the same result as before the fix", () => {
@@ -120,8 +122,8 @@ describe.skipIf(!HAS_ASK_PLUGIN)(
         )
       }
       const mgr = new ModeManager([parsed], "ask", undefined, undefined, () => overrides[0] ?? null)
-      expect(mgr.isToolAllowed("Edit")).toEqual({ allowed: true })
-      expect(mgr.isToolAllowed("Write").allowed).toBe(false)
+      expect(mgr.isToolAllowed("Edit", undefined, undefined)).toEqual({ allowed: true })
+      expect(mgr.isToolAllowed("Write", undefined, undefined).allowed).toBe(false)
     })
   },
 )

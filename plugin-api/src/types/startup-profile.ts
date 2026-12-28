@@ -86,7 +86,8 @@ export interface ModePolicyEntry {
    *
    * Evaluate tool `t` exactly as core does (exact name before `"*"`):
    * `t` in deny → denied; `t` in allow → allowed; `t` in match → input-dependent;
-   * else the same three checks for `"*"`; else denied.
+   * else the same three checks for `"@writes"` when `t` is in
+   * {@link HostPolicySnapshot.writes}; else for `"*"`; else denied.
    *
    * Input-dependent (`match`) is unknown without the tool input: treat it as
    * ALLOW when judging how wide a role's mode is, and as DENY when judging
@@ -106,4 +107,9 @@ export interface HostPolicySnapshot {
   readonly modes: readonly ModePolicyEntry[]
   /** Lead tool name policy (--tools/--no-tools). */
   readonly tools: StartupProfileTools
+  /**
+   * The tools that declare `readOnly: false` at call time: the members of the
+   * mode group `"@writes"`. Absent on a core that does not enforce groups.
+   */
+  readonly writes?: readonly string[]
 }
