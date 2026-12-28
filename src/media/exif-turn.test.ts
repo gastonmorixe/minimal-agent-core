@@ -26,7 +26,10 @@ const LIMITS = {
   seen: { maxSide: 1568, patches: { size: 28, max: 1568 } },
 }
 const MODALITIES = { image: true, audio: false, pdf: true, video: false }
-const LARGE = { width: 3000, height: 2000 }
+// LARGE has more patches than `LIMITS.seen` permits, so core must make it
+// smaller (to 1344x896). SMALL is inside the limits and keeps its bytes. More
+// pixels in LARGE prove nothing more: they only add decode time to each fit.
+const LARGE = { width: 1800, height: 1200 }
 const SMALL = { width: 1200, height: 800 }
 
 const full = ({ width, height }: Dimensions): MediaHints => ({
@@ -162,10 +165,14 @@ describe.skipIf(!canTransformImages())("a PNG or a WebP with an EXIF orientation
             webpWith(web, exif),
             webpWith(web, Buffer.concat([Buffer.from("Exif\0\0", "latin1"), exif])),
           ]
-          for (const bytes of sources) {
-            const r = await fitImageForModel(bytes, full(size), LIMITS)
+          // The 4 fits run at the same time: each one is a decode and an encode
+          // of the full picture, and 64 of them in sequence are slow.
+          const fits = await Promise.all(
+            sources.map((bytes) => fitImageForModel(bytes, full(size), LIMITS)),
+          )
+          for (const [i, r] of fits.entries()) {
             if (!r) throw new Error("no image")
-            const name = `${sniffMime(bytes)} ${orientation} ${little}`
+            const name = `${sniffMime(sources[i] ?? new Uint8Array())} ${i} ${orientation} ${little}`
             expect([name, r.scale !== undefined, r.proved]).toEqual([
               name,
               orientation === 1,

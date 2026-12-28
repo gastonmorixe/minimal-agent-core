@@ -8,10 +8,15 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 
 import { createSessionsReadApi } from "../plugins/host/providers/sessions-read.ts"
-import { perfBudgetMs } from "../test-utils/perf-budget.ts"
+import {
+  maxCallsOfOnePath,
+  meteredCatalogIo,
+  totalCalls,
+} from "../test-utils/metered-catalog-io.ts"
+import { GROSS_SLOWDOWN_LIMIT_MS, perfBudgetMs } from "../test-utils/perf-budget.ts"
 
 import { defaultSessionCatalogIo, listSessions, type SessionCatalogIo } from "./session-catalog.ts"
 import { parseSessionIndexText, readParsedSessionIndex } from "./session-index.ts"
@@ -384,9 +389,12 @@ describe("sessions:read list query", () => {
 // Performance
 // ---------------------------------------------------------------------------
 
-describe("titles performance", () => {
-  test("20k index lines + 5k title lines: parse and list stay under 200 ms (5x on CI)", () => {
-    const N = 20_000
+// The guard is a count of the io calls and of the parsed lines, not a time
+// (see the "listSessions cost" test in `session-catalog.cost.test.ts`). The time
+// limit is only a gross slowdown check for work in memory that no count sees.
+describe("titles cost", () => {
+  const N = 20_000
+  const body = (): void => {
     const index: string[] = []
     const meta: string[] = []
     for (let i = 0; i < N; i++) {
@@ -400,22 +408,58 @@ describe("titles performance", () => {
     }
     writeFileSync(indexFilePath(dir), `${index.join("\n")}\n`)
     writeFileSync(indexMetaFilePath(dir), `${meta.join("\n")}\n`)
-    for (let i = N - 40; i < N; i++) {
+    // One session file for each index line, as a real store has.
+    for (let i = 0; i < N; i++) {
       const path = sessionFilePath(sidOf(i), dir)
       writeFileSync(path, "{}\n")
       const t = new Date(iso(i + 1))
       utimesSync(path, t, t)
     }
-    const io = countingIo()
+    const { io, calls, reset } = meteredCatalogIo()
     listSessions({ dir, io, writeSummaries: false, liveness: dead }) // warm up the JIT
-    io.reads.length = 0
+    reset()
     const t0 = performance.now()
     const out = listSessions({ dir, io, writeSummaries: false, liveness: dead })
     const ms = performance.now() - t0
     expect(out.rows).toHaveLength(30)
     expect(out.rows[0].title).toBeDefined()
-    // Only the two index files: no extra read for titles.
-    expect(io.reads).toEqual([indexFilePath(dir), indexMetaFilePath(dir)])
-    expect(ms).toBeLessThan(perfBudgetMs(200))
-  })
+    expect({ total: out.total, hidden: out.hiddenCount, unknown: out.unknownCount }).toEqual({
+      total: N,
+      hidden: 0,
+      unknown: 0,
+    })
+    // Only the two index files, one time each: no extra read for titles.
+    expect(Object.fromEntries(calls.readFile)).toEqual({
+      [indexFilePath(dir)]: 1,
+      [indexMetaFilePath(dir)]: 1,
+    })
+    // At most one `stat` for each session, and more io only for the page.
+    expect(maxCallsOfOnePath(calls.stat)).toBe(1)
+    expect(totalCalls(calls.stat)).toBeLessThanOrEqual(N)
+    // The page is the 30 newest sessions. Only their files get more io.
+    const pageSids = Array.from({ length: 30 }, (_, k) => sidOf(N - 1 - k))
+    expect(out.rows.map((r) => r.sid)).toEqual(pageSids)
+    expect(out.rows.flatMap((r) => r.children)).toEqual([])
+    const pagePaths = new Set(pageSids.map((sid) => sessionFilePath(sid, dir)))
+    expect(maxCallsOfOnePath(calls.exists)).toBeLessThanOrEqual(1)
+    expect([...calls.exists.keys()].filter((p) => !pagePaths.has(p))).toEqual([])
+    expect(maxCallsOfOnePath(calls.readHead)).toBeLessThanOrEqual(1)
+    expect([...calls.readHead.keys()].filter((p) => !pagePaths.has(p))).toEqual([])
+    expect(Math.max(0, ...calls.headBytes)).toBeLessThanOrEqual(4096)
+    expect(totalCalls(calls.size)).toBe(0)
+    expect(calls.appends).toBe(0)
+    // One `JSON.parse` for each line of the two index files, plus the head
+    // of each returned row: no second parse of the same text.
+    const parse = spyOn(JSON, "parse")
+    try {
+      listSessions({ dir, io, writeSummaries: false, liveness: dead })
+      const lineCount = index.length + meta.length
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(lineCount + out.rows.length)
+    } finally {
+      parse.mockRestore()
+    }
+    expect(ms).toBeLessThan(perfBudgetMs(GROSS_SLOWDOWN_LIMIT_MS))
+  }
+  // The time limit of the test is for the 20k file writes and deletes.
+  test("20k index lines with a file each + 5k title lines: bounded io calls", body, 120_000)
 })

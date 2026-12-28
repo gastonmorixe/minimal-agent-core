@@ -17,11 +17,18 @@ import { join } from "node:path"
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
 
+import { SIBLING_REPO_ROOT, siblingPluginPresent } from "../../test-utils/sibling-repo.ts"
 import type { EventHandlerContext, ManifestPromptFragment, TUIContext } from "../types.ts"
 
 import { invokeEventSubprocess } from "./event-subs.ts"
 import { startFragment } from "./fragments.ts"
 import { invokeSubprocess } from "./helpers.ts"
+
+const ENV_INFO_PLUGIN = "ma-env-info-plugin"
+const HAS_ENV_INFO = siblingPluginPresent(ENV_INFO_PLUGIN)
+const ENV_INFO_SKIP = HAS_ENV_INFO
+  ? ""
+  : ` :: SKIPPED: no ${ENV_INFO_PLUGIN} in ${SIBLING_REPO_ROOT}. Check out minimal-agent-plugins next to minimal-agent-core.`
 
 let root = ""
 let project = ""
@@ -148,25 +155,25 @@ describe("plugin subprocesses do not read the project Bun files", () => {
     expect(text).toContain("dotenv=unset")
   })
 
-  it("the env-info probe reports the project folder through MINIMAL_AGENT_CWD", async () => {
-    clean()
-    const envInfo = join(
-      import.meta.dir,
-      "..",
-      "..",
-      "..",
-      "..",
-      "minimal-agent-plugins",
-      "ma-env-info-plugin",
-    )
-    expect(existsSync(join(envInfo, "gather.sh"))).toBe(true)
-    const frag: ManifestPromptFragment = {
-      id: "snapshot",
-      handler: { type: "subprocess", command: ["./gather.sh"] },
-      timeoutMs: 10_000,
-    }
-    const out = await startFragment(frag, envInfo, () => {}, undefined, "env-info", undefined)
-    expect(out).toContain(`cwd=${project}`)
-    expect(out).toContain("git_branch=main")
-  }, 15_000)
+  // The real probe is in the plugins repo. A core clone with no plugins
+  // checkout next to it skips this test (`MA_REQUIRE_PLUGINS=1` makes that an
+  // error). The 3 tests above prove the rule with a probe of their own.
+  const envInfoTitle = `the env-info probe reports the project folder through MINIMAL_AGENT_CWD${ENV_INFO_SKIP}`
+  it.skipIf(!HAS_ENV_INFO)(
+    envInfoTitle,
+    async () => {
+      clean()
+      const envInfo = join(SIBLING_REPO_ROOT, ENV_INFO_PLUGIN)
+      expect(existsSync(join(envInfo, "gather.sh"))).toBe(true)
+      const frag: ManifestPromptFragment = {
+        id: "snapshot",
+        handler: { type: "subprocess", command: ["./gather.sh"] },
+        timeoutMs: 10_000,
+      }
+      const out = await startFragment(frag, envInfo, () => {}, undefined, "env-info", undefined)
+      expect(out).toContain(`cwd=${project}`)
+      expect(out).toContain("git_branch=main")
+    },
+    15_000,
+  )
 })

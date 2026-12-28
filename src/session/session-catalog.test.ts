@@ -1,19 +1,10 @@
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { jsonLines } from "../test-utils/json-lines.ts"
-import { perfBudgetMs } from "../test-utils/perf-budget.ts"
 import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { defaultSessionCatalogIo, listSessions, type SessionCatalogIo } from "./session-catalog.ts"
@@ -853,72 +844,4 @@ describe("listSessions lazy summary", () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Item 8: performance.
-// ---------------------------------------------------------------------------
-
-describe("listSessions performance", () => {
-  test("20k index records with summaries: under 200 ms (5x on CI) and zero session-file reads", () => {
-    const N = 20_000
-    const lines: string[] = []
-    for (let i = 0; i < N; i++) {
-      const sid = sidOf(i)
-      const isChild = i % 4 === 3
-      lines.push(
-        JSON.stringify({
-          sid,
-          createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
-          cwd: `/Users/x/Projects/p${i % 37}`,
-          model: i % 2 ? "model-big-1" : "model-small-2",
-          argv: [
-            "/bin/bun",
-            "/x/src/index.ts",
-            "--model",
-            "model-big-1",
-            "--prompt",
-            "y".repeat(400),
-          ],
-          ...(isChild ? { leadSid: sidOf(i - 1), agentId: "A1", role: "worker" } : {}),
-        }),
-      )
-      lines.push(
-        JSON.stringify({
-          kind: "summary",
-          sid,
-          title: `task number ${i}`,
-          tokens: i * 10,
-          estimated: false,
-          turns: i % 10 === 0 ? 0 : 3,
-          endedAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000 + 30_000).toISOString(),
-          status: "done",
-        }),
-      )
-    }
-    writeFileSync(indexFilePath(dir), `${lines.join("\n")}\n`)
-    // Session files exist only for the newest rows the page needs.
-    for (let i = N - 80; i < N; i++) {
-      writeFileSync(sessionFilePath(sidOf(i), dir), "{}\n")
-      // mtime = endedAt of its summary line: the line is not stale (N2).
-      const t = new Date(Date.UTC(2026, 0, 1) + i * 60_000 + 30_000)
-      utimesSync(sessionFilePath(sidOf(i), dir), t, t)
-    }
-
-    const io = countingIo()
-    listSessions({ dir, io, writeSummaries: false }) // warm up the JIT
-    io.reads.length = 0
-    io.checks.length = 0
-    const t0 = performance.now()
-    const out = listSessions({ dir, io, writeSummaries: false })
-    const ms = performance.now() - t0
-
-    expect(out.rows).toHaveLength(30)
-    expect(out.rows[0].children.length).toBeGreaterThan(0)
-    expect(io.reads).toEqual([])
-    // existsSync only for the returned rows and their children.
-    const returned = out.rows.reduce((n, r) => n + 1 + r.children.length, 0)
-    expect(io.checks.length).toBeLessThanOrEqual(returned + 10)
-    expect(out.hiddenCount).toBeGreaterThan(0)
-    expect(ms).toBeLessThan(perfBudgetMs(200))
-    expect(existsSync(indexFilePath(dir))).toBe(true)
-  })
-})
+// Item 8 (the cost of a listing on a large index): `session-catalog.cost.test.ts`.
