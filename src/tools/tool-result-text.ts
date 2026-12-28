@@ -9,6 +9,7 @@
  * @module tools/tool-result-text
  */
 
+import type { ToolInputFault } from "../../plugin-api/src/llm/tool-arguments.ts"
 import type { SyntheticFacts, SyntheticKind } from "../../plugin-api/src/types/synthetic-text.ts"
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { SchemaError } from "../sdk/output-schema.ts"
@@ -336,6 +337,18 @@ export function schemaErrorFacts(errors: readonly SchemaError[]): Record<string,
  */
 export function invalidInputText(text: Text, tool: string, errors: readonly SchemaError[]): string {
   return say(text, "tool_result.invalid_input", { tool, ...schemaErrorFacts(errors) })
+}
+
+/**
+ * `tool_result.invalid_input` with the fact `malformed: true`: the arguments of
+ * a call, for any tool, were not a JSON object, so the tool did not run. `got`
+ * says what they were. The facts also name one `type` error at the root, so a
+ * provider that does not know `malformed` gives a correct text.
+ */
+export function malformedInputText(text: Text, tool: string, got: ToolInputFault): string {
+  const errors: SchemaError[] = [{ path: "", rule: "type", expected: ["object"], got }]
+  const facts = { tool, ...schemaErrorFacts(errors), malformed: true }
+  return say(text, "tool_result.invalid_input", facts)
 }
 
 /** `runtime.hook_denied`: the reason of a hook halt that gave none. */

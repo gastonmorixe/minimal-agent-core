@@ -209,6 +209,9 @@ export class ToolExecutorAdapter implements ToolExecutor {
     this.repeatBreaker = deps.repeatBreaker ?? new RepeatBreaker()
   }
 
+  /** The tool round refuses a call with `ToolExecContext.inputFault`. */
+  readonly refusesFaultyInput = true
+
   /** The repeat breaker of this executor (D3). The loop reads `tripped()`. */
   readonly repeatBreaker: RepeatBreaker
 
@@ -263,6 +266,7 @@ export class ToolExecutorAdapter implements ToolExecutor {
       ...(context?.text ? { text: context.text } : {}),
       ...(context?.gates ? { gates: context.gates } : {}),
       ...(context?.concurrent === true ? { concurrent: true } : {}),
+      ...(context?.inputFault ? { inputFault: context.inputFault } : {}),
       ...(chain && chain.length > 0 ? { toolResultChain: chain } : {}),
       ...(registry ? { sidebandRegistry: registry } : {}),
       ...(sideband ? { sideband } : {}),

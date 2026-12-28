@@ -250,7 +250,7 @@ describe("PluginLoader / dispatch external AbortSignal", () => {
     rmSync(join(HOME, "plugins", "abrt2"), { recursive: true })
   })
 
-  it("aborts immediately when externalSignal is already aborted on entry", async () => {
+  it("does not start the handler when externalSignal is already aborted on entry", async () => {
     writePackage(HOME, "abrt3", toolManifest("abrt3", "hang_tool3", "./h.ts"), {
       "h.ts": HANGING_HANDLER_BODY,
     })
@@ -274,7 +274,7 @@ describe("PluginLoader / dispatch external AbortSignal", () => {
     )
     const elapsed = Date.now() - t0
     if (result.kind !== "tool_result") throw new Error("wrong kind")
-    expect(result.content).toBe("aborted-via-ctx")
+    expect(result).toMatchObject({ content: "canceled", is_error: true })
     expect(elapsed).toBeLessThan(150)
     rmSync(join(HOME, "plugins", "abrt3"), { recursive: true })
   })

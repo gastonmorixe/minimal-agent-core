@@ -400,6 +400,9 @@ export async function* canonicalAttemptFn(
           // The session sideband API (AgentCore passes it on the send
           // options). A provider reads or renders tags with it.
           ...(opts.sideband ? { sideband: opts.sideband } : {}),
+          // The watchdog signal below ends with the attempt. This one also
+          // aborts while a tool of the turn runs.
+          ...(opts.signal ? { turnSignal: opts.signal } : {}),
         }
         // acceptDegrade: when the adapter can offer a cheaper-but-valid
         // variant (e.g. fast-mode requested on a model with no fast tier →

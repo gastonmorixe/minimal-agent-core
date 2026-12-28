@@ -204,7 +204,9 @@ export function repeatBreakerOf(executor: object): RepeatBreakerPort | undefined
 /**
  * At the start of a run. A new user run resets the breaker: the counts of an
  * earlier run never count toward a stop in this one. A resume of a paused
- * run (S50) keeps the counts of that run, and clears only an unread trip.
+ * run (S50) keeps the counts of that run. With an unread trip, the resume
+ * clears all counts and the trip: {@link startRunTools} read the trip before,
+ * and stops that resume.
  *
  * @param executor - The tool executor. One with no breaker is a no-op.
  * @param resuming - True when the run resumes a round checkpoint.
@@ -214,18 +216,32 @@ export function resetRepeatBreakerAtRunStart(executor: object, resuming: boolean
   if (!resuming || breaker?.tripped()) breaker?.reset()
 }
 
+/** The host message of a repeat-breaker stop. */
+function repeatStopMessage(trip: { tool: string; count: number }): string {
+  return `The tool ${trip.tool} failed ${trip.count} times with the same input. The turn stopped.`
+}
+
 /**
  * The tool side of a run start: reset the repeat breaker (see
  * {@link resetRepeatBreakerAtRunStart}). On a resume, a tool call that ran
  * at a kill also gets a synthetic error result (Decision 31). It never runs
  * again by itself. The model checks its effects.
  *
+ * A resume with an unread trip (an exception ended the round before
+ * {@link repeatBreakerStop} read it) stops here, before a request. A resume is
+ * not always a user action: a scheduled `/continue` resumes too. The stop
+ * resets the breaker, as {@link repeatBreakerStop} does, and the checkpoint
+ * stays, so a later resume continues the turn.
+ *
  * @param host - The history of the core.
  * @param executor - The tool executor.
  * @param resuming - True when the run resumes a round checkpoint.
+ * @throws Error with the code `repeated_tool_error` on a resume with an unread trip.
  */
 export function startRunTools(host: HistoryHost, executor: object, resuming: boolean): void {
+  const trip = resuming ? repeatBreakerOf(executor)?.tripped() : null
   resetRepeatBreakerAtRunStart(executor, resuming)
+  if (trip) throw Object.assign(new Error(repeatStopMessage(trip)), { code: REPEATED_TOOL_ERROR })
   if (!resuming) return
   for (const b of closeInterruptedToolCalls(host.messages, host.syntheticText))
     persistSyntheticToolResult(host.sessionPersistence, b)
@@ -260,7 +276,7 @@ export async function repeatBreakerStop(
   )
   host.emit({
     type: "error",
-    message: `The tool ${trip.tool} failed ${trip.count} times with the same input. The turn stopped.`,
+    message: repeatStopMessage(trip),
     code: REPEATED_TOOL_ERROR,
     error: { kind: REPEATED_TOOL_ERROR, fields: { tool: trip.tool, count: trip.count } },
     recoverable: true,

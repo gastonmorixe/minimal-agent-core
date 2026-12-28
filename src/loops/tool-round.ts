@@ -71,6 +71,7 @@ import type { ToolFeedbackTracker } from "../tools/feedback-tracker.ts"
 import { normalizeToolInput, validateToolInput } from "../tools/tool-input.ts"
 import {
   abortedText,
+  malformedInputText,
   nonToolResultText,
   policyDeniedText,
   policyHookFailedText,
@@ -202,6 +203,8 @@ export interface ToolRoundContext extends RepairFields {
    * also passed the per-input check. Omitted: the call runs alone.
    */
   concurrent?: boolean
+  /** What the arguments of the call were, when they were not a JSON object. The tool does not run. */
+  inputFault?: ToolExecContext["inputFault"]
   /**
    * Test seam. Default: the real {@link executeTool}. Not for hosts.
    * @internal
@@ -498,7 +501,11 @@ export async function executeToolRound(
   // Opt-in identifier repair (`x-ma-repair`) on the copy. History keeps the raw value.
   const repaired = roundRepair(tool.name, execInput, ctx)
   execInput = repaired.input
-  const prepError = validateToolInput(tool.name, execInput, ctx.text)
+  // Arguments that were not a JSON object: `execInput` is not what the model
+  // sent, for a plugin tool too.
+  const prepError = ctx.inputFault
+    ? malformedInputText(ctx.text, tool.name, ctx.inputFault)
+    : validateToolInput(tool.name, execInput, ctx.text)
 
   // Mode dispatch gate. Tools stay registered in the request body
   // (so the cached prefix is mode-independent), but the harness
@@ -671,13 +678,18 @@ export async function executeToolRound(
       // can show it at once. Other plugin tools can wait for the plugin
       // header text in the `plugin_result` event. `concurrent` only for a
       // call of a wave of 2 or more that passed the per-input check.
+      // With an abort while the call waited (an approval, the admission), the
+      // call does not start: no `started` event.
       const pluginTool = ctx.loader?.hasTool(tool.name) ?? false
-      await emit({
-        type: "started",
-        tool: viewTool(),
-        pluginTool,
-        ...(inWave && ctx.concurrent === true ? { concurrent: true } : {}),
-      })
+      const announced = signal?.aborted !== true
+      if (announced) {
+        await emit({
+          type: "started",
+          tool: viewTool(),
+          pluginTool,
+          ...(inWave && ctx.concurrent === true ? { concurrent: true } : {}),
+        })
+      }
       const toolStartedAt = Date.now()
       // Byte and stall activity is only for tools that STREAM chunks
       // (`STREAMING_BUILTIN_TOOLS` in tools.ts, today Bash). A tool that
@@ -707,7 +719,21 @@ export async function executeToolRound(
       )
 
       try {
-        if (ctx.loader?.hasTool(tool.name)) {
+        if (signal?.aborted) {
+          // The last check before each dispatch below: no wait may come between.
+          // The call ends as an aborted run with no output does, and a host that
+          // got `started` gets the same end events.
+          o = cancelWhenEmpty(liftText(abortedText(ctx.text), { isError: true, aborted: true }))
+          isError = true
+          await runAfterRun(async () => void (await chainPhase("clamp")))
+          if (announced) {
+            await emit(
+              pluginTool
+                ? { type: "plugin_result", tool: viewTool(), view: { suppressToolTime: false } }
+                : { type: "executed", tool: viewTool(), isError },
+            )
+          }
+        } else if (ctx.loader?.hasTool(tool.name)) {
           // Plugin-provided tool: delegate to the loader dispatcher. Plugin
           // handlers may draw their own interactive UI; we do not preview
           // their stdout here.

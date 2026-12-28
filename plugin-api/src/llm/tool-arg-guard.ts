@@ -524,9 +524,9 @@ export class ToolArgGuard {
     if (trip) throw new ToolArgsRunawayError(trip)
   }
 
-  /** Scan one complete argument JSON with a fresh state. Throws on a trip. */
-  check(json: string): void {
-    const trip = scanToolArgs(json, this.opts)
-    if (trip) throw new ToolArgsRunawayError(trip)
+  /** Scan one complete argument JSON, whole or in chunks, with a fresh state. Throws on a trip. */
+  check(json: string | Iterable<string>): void {
+    const fresh = new ToolArgGuard(this.opts)
+    for (const chunk of typeof json === "string" ? [json] : json) fresh.feed(chunk)
   }
 }

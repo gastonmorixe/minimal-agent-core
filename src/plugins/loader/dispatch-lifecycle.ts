@@ -142,12 +142,25 @@ async function raceWithAbort<T>(
   }
 }
 
-function invokeWithAbortRace(
-  handler: ResolvedHandler,
+/** The queued callback did not start its handler. */
+const NOT_STARTED = Symbol("handler not started")
+
+/**
+ * Start the handler and race it with the abort. The start is in a queued
+ * callback, so the user can abort first. A tool call then does not start. A tag
+ * handler only draws, and starts as before.
+ */
+async function invokeWithAbortRace(
+  { handler, trigger, externalSignal }: DispatchLifecycleInput,
   ctx: ToolHandlerContext,
   signal: AbortSignal,
 ): Promise<AbortRaceOutcome<ToolHandlerResult>> {
-  return raceWithAbort(() => handler.invoke(ctx), signal)
+  const outcome = await raceWithAbort<ToolHandlerResult | typeof NOT_STARTED>(
+    () => (trigger.type === "tool" && externalSignal?.aborted ? NOT_STARTED : handler.invoke(ctx)),
+    signal,
+  )
+  if (outcome.kind === "aborted" || outcome.value === NOT_STARTED) return { kind: "aborted" }
+  return { kind: "result", value: outcome.value }
 }
 
 function abortedToolResult(
@@ -189,7 +202,7 @@ async function runSingleAttempt(
   const ctx = buildToolHandlerContext(input, signal, guardedProgress)
 
   try {
-    const outcome = await invokeWithAbortRace(input.handler, ctx, signal)
+    const outcome = await invokeWithAbortRace(input, ctx, signal)
     if (outcome.kind === "aborted") {
       if (input.trigger.type !== "tool") return { kind: "rendered", ansi: "" }
       const timedOut = timeoutSignal.aborted && !input.externalSignal?.aborted

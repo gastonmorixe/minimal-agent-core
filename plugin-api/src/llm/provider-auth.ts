@@ -104,6 +104,17 @@ export interface RunContext {
    * it. When it is absent or not `ready`, a provider keeps the text as is.
    */
   sideband?: SidebandApi
+  /**
+   * The abort signal of the whole turn. It also aborts while a tool runs,
+   * when no request is in flight. `CanonicalRequest.signal` is for one
+   * attempt only and does not abort after the attempt ends.
+   *
+   * A provider that keeps a connection open between the requests of a turn
+   * uses it to close that connection. The signal can live longer than the
+   * turn, so remove your listener when the connection closes. Optional: it is
+   * absent when the host gives no signal, and in an older core.
+   */
+  turnSignal?: AbortSignal
 }
 
 /**

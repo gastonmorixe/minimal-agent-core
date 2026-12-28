@@ -119,6 +119,11 @@ export interface MessageDeltaEvent {
   stopReason: StopReason | null
   /** The output limit forced a tool stop without a separate completion signal. */
   truncatedToolBatch?: boolean
+  /**
+   * A part of the reply was lost, and a tool call can miss data. The consumer
+   * runs no call of the reply, also not a call that has a stop.
+   */
+  lostToolData?: boolean
   stopSequence?: string | null
   stopDetails?: StopDetails | null
   usage: CanonicalUsage
@@ -207,11 +212,33 @@ export interface ToolUseInputDeltaEvent {
   partialJson: string
 }
 
+/**
+ * Where the `input` of a {@link ToolUseStopEvent} comes from.
+ *
+ * - `"final"`: the server sent it as the complete value of the call, apart from
+ *   the deltas. It wins over the deltas, also when it is `{}`. With no `input`,
+ *   the server sent a final value that is not usable: the call does not run.
+ * - `"default"`: the translator put it in, because the server sent no
+ *   arguments. It never replaces argument deltas.
+ */
+export type ToolInputSource = "final" | "default"
+
 export interface ToolUseStopEvent {
   type: "tool_use_stop"
   index: number
-  /** Fully assembled input, when the provider reports it. */
+  /**
+   * Fully assembled input, when the provider reports it. Leave it out when the
+   * arguments are not a JSON object, and send their text as
+   * `tool_use_input_delta`. The consumer then refuses the call. Never send `{}`
+   * for arguments that did not parse: the tool runs with it.
+   */
   input?: unknown
+  /**
+   * Leave it out when `input` is a parse of the deltas, or when its source is
+   * not known. The consumer then uses `input` when no argument bytes arrived.
+   * When `input` differs from the deltas, it refuses the call.
+   */
+  inputSource?: ToolInputSource
 }
 
 // ---------------------------------------------------------------------------

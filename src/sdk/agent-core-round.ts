@@ -59,6 +59,16 @@ export function responseRecordDeps(
 }
 
 /**
+ * The response with no tool call when the output limit cut its batch
+ * (`truncatedToolBatch`). Use it before the response goes into history and
+ * before a dispatch: a cut call has arguments that the model did not finish.
+ */
+export function dropTruncatedCalls(response: StreamedResponse): StreamedResponse {
+  if (!response.truncatedToolBatch) return response
+  return { ...response, blocks: response.blocks.filter((b) => b.type !== "tool_use") }
+}
+
+/**
  * Record a model response: history, session log, and the item events.
  */
 export function recordModelResponse(

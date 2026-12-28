@@ -21,6 +21,13 @@
  * @module llm/codec/stream-assembler
  */
 
+import {
+  checkToolInput,
+  jsonChunks,
+  readToolArguments,
+  sameJson,
+  type ToolArguments,
+} from "../../../plugin-api/src/llm/tool-arguments.ts"
 import type { PluginEventsPort } from "../../bus/plugin-events-port.ts"
 import type { CanonicalEvent, CanonicalUsage } from "../canonical-events.ts"
 import type { ContentBlock } from "../messages.ts"
@@ -35,7 +42,7 @@ import {
   getStreamDeltaAccumulator,
   resetStreamDeltaAccumulator,
 } from "../transport/stream-delta.ts"
-import type { StreamBlockEdge, StreamedResponse } from "../transport/types.ts"
+import type { FaultyToolInput, StreamBlockEdge, StreamedResponse } from "../transport/types.ts"
 
 import { OutputGuard, OutputRunawayError } from "./output-guard.ts"
 import {
@@ -89,6 +96,7 @@ const STREAM_ERROR_TYPE_BY_CATEGORY: Record<string, string> = {
 }
 
 type StreamErrorEvent = Extract<CanonicalEvent, { type: "stream_error" }>
+type ToolStop = Extract<CanonicalEvent, { type: "tool_use_stop" }>
 
 /** The open text or thinking block. */
 type OpenBlock =
@@ -121,29 +129,34 @@ const EARLY_END_REASONS: ReadonlySet<string | null> = new Set([
 /** Index used for the text block that collects refusal deltas. */
 const REFUSAL_BLOCK_INDEX = -1
 
-/** Parse an accumulated tool-input fragment. Empty, invalid or non-object JSON gives undefined. */
-function parseToolJson(json: string): Record<string, unknown> | undefined {
-  if (json.trim().length === 0) return undefined
-  try {
-    const parsed: unknown = JSON.parse(json)
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
- * The `tool_use_stop.input` value, when it is usable. Only a plain object
- * counts. A translator's `{ _raw }` marker means "could not parse", so it
- * does not count.
+ * The input of a closed call, from its deltas and its stop event.
+ *
+ * 1. `"final"`: the value of the server, also `{}`. No value is a fault.
+ * 2. No argument bytes in the deltas: the value of the stop event, else `{}`.
+ * 3. A placeholder, or no value: the deltas.
+ * 4. A value with no known source: the deltas when the two are equal, else a
+ *    fault. No guess.
+ *
+ * A `{ _raw }` object with no source is the "could not parse" marker of an older
+ * translator. It is no value when its text is blank, else a fault.
  */
-function stopInput(input: unknown): Record<string, unknown> | undefined {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
-  const keys = Object.keys(input)
-  if (keys.length === 1 && keys[0] === "_raw") return undefined
-  return input as Record<string, unknown>
+function selectToolInput(json: string, stop: ToolStop): ToolArguments & { fromStop?: true } {
+  const deltas = readToolArguments(json)
+  const { input, inputSource } = stop
+  if (inputSource === "final") {
+    if (input === undefined) return deltas.fault ? deltas : { fault: "invalid JSON" }
+    return { ...checkToolInput(input), fromStop: true }
+  }
+  const isMarker =
+    typeof input === "object" && input && "_raw" in input && Object.keys(input).length === 1
+  const raw = isMarker ? (input as { _raw: unknown })._raw : input
+  if (raw === undefined || (typeof raw === "string" && raw.trim() === "")) return deltas
+  const value: ToolArguments = isMarker ? { fault: "invalid JSON" } : checkToolInput(input)
+  if (json.trim() === "") return { ...value, fromStop: true }
+  if (deltas.fault || inputSource === "default") return deltas
+  const same = value.input && sameJson(value.input, deltas.input)
+  return same ? deltas : { fault: "conflicting values" }
 }
 
 function assertWithinCap(current: number, added: number): void {
@@ -184,12 +197,16 @@ class ResponseBuilder {
   private readonly openTools = new Map<number, OpenToolCall>()
   /** Indexes of closed tool calls: a late event for one is a duplicate. */
   private readonly closedTools = new Set<number>()
-  /** True after a tool event for an index that never started: a call is missing. */
+  /** True after a tool event for an index that never started, or lost data: no call is safe. */
   private orphanTool = false
+  /** True when the provider adapter reported lost data. */
+  lostToolData = false
   private startUsage: CanonicalUsage | undefined
   private usage: CanonicalUsage | undefined
   /** Text block indexes already stored, so a late `text_stop` cannot add one twice. */
   private readonly storedTextIndexes = new Set<number>()
+  /** Closed calls whose arguments were not a JSON object. */
+  private faultyInputs: FaultyToolInput[] = []
   private readonly toolArgLimits: StreamAssemblerHooks["toolArgLimits"]
   /** The guards of the open text and thinking block. A new block gets a new guard. */
   private textGuard = new OutputGuard("text")
@@ -216,6 +233,11 @@ class ResponseBuilder {
   finish(ev: Extract<CanonicalEvent, { type: "message_delta" }>): void {
     this.stopReason = ev.stopReason
     this.stopDetails = ev.stopDetails ?? null
+    // Nobody knows which call lost data, as with an event of an unknown call.
+    if (ev.lostToolData) {
+      this.orphanTool = true
+      this.lostToolData = true
+    }
     if (ev.usage) this.usage = finalUsage(this.startUsage, ev.usage)
   }
 
@@ -342,25 +364,29 @@ class ResponseBuilder {
    * never changes a different call.
    * Only a closed tool_use counts as completed.
    *
-   * The streamed deltas win when they parse. When no delta arrived (or they do
-   * not parse), use `reported`, the input on `tool_use_stop`. The OpenAI
-   * Responses API can send the arguments only on
-   * `function_call_arguments.done` / `output_item.done`, often for parallel
-   * calls. Without this fallback the call runs with `{}`. The guard did not
-   * read that input yet, so it scans it here.
+   * {@link selectToolInput} says which input is used: the deltas, or the input
+   * of the stop event. The guard did not read the second one yet, so it scans
+   * it here.
+   *
+   * Blank arguments are `{}`. Arguments that are not a JSON object are a fault:
+   * the block gets `{}`, because the next request needs an object, and
+   * `toolInputFaults` tells the loop not to run the call. At `max_tokens` a
+   * fault marks the batch as truncated: a provider can send a stop for the call
+   * that the limit cut.
    */
-  closeToolUse(index: number, reported?: unknown): void {
+  closeToolUse(stop: ToolStop): void {
+    const { index } = stop
     const call = this.openTool(index)
     if (!call) return
-    let input = parseToolJson(call.json)
-    if (!input) {
-      const fallback = stopInput(reported)
-      if (fallback) this.guarded(() => call.guard.check(JSON.stringify(fallback)))
-      input = fallback ?? {}
+    const read = selectToolInput(call.json, stop)
+    if (read.fromStop && read.input) {
+      const { input } = read
+      this.guarded(() => call.guard.check(jsonChunks(input)))
     }
     this.openTools.delete(index)
     this.closedTools.add(index)
-    this.storeToolUse(call, input)
+    if (read.fault) this.faultyInputs.push({ id: call.id, got: read.fault })
+    this.storeToolUse(call, read.input ?? {})
     this.progress = {
       ...this.progress,
       completedToolCalls: this.progress.completedToolCalls + 1,
@@ -387,6 +413,7 @@ class ResponseBuilder {
     for (const [slot, block] of this.slots.entries()) {
       if (block?.type === "tool_use") this.slots[slot] = null
     }
+    this.faultyInputs = []
     this.progress = { ...this.progress, completedToolCalls: 0 }
   }
 
@@ -398,7 +425,7 @@ class ResponseBuilder {
   closeTruncated(): void {
     this.close()
     for (const call of this.openTools.values()) {
-      this.storeToolUse(call, parseToolJson(call.json) ?? {})
+      this.storeToolUse(call, readToolArguments(call.json).input ?? {})
     }
   }
 
@@ -438,9 +465,10 @@ class ResponseBuilder {
       stopReason: stop ? stop.stopReason : this.stopReason,
       ...(!stop &&
       this.stopReason === "max_tokens" &&
-      (this.forcedToolStop || this.incompleteToolBatch)
+      (this.forcedToolStop || this.incompleteToolBatch || this.faultyInputs.length > 0)
         ? { truncatedToolBatch: true }
         : {}),
+      ...(this.faultyInputs.length > 0 ? { toolInputFaults: this.faultyInputs } : {}),
       ...(this.thinkingStripped ? { thinkingStripped: true } : {}),
       stopDetails: stop ? stop.stopDetails : this.stopDetails,
       usage: this.usageRecord(),
@@ -549,7 +577,7 @@ const UNFINISHED_TOOL_CALL = "unfinished_tool_call"
 
 /**
  * The error of a stream that ended with an incomplete tool batch and no error
- * event. After `message_stop` (`ended`) the same request can give the same
+ * event. After `message_stop`, or with lost data (`ended`), the same request can give the same
  * reply again, so the error has a provider code: the agent loop and `withRetry`
  * limit the retries of such an error (`MAX_UNKNOWN_PROVIDER_CODE_RETRIES`).
  */
@@ -633,7 +661,7 @@ export async function* assembleStreamedResponse(
           b.appendToolInput(ev.index, ev.partialJson)
           break
         case "tool_use_stop":
-          b.closeToolUse(ev.index, ev.input)
+          b.closeToolUse(ev)
           break
         case "refusal_delta":
           b.appendRefusal(ev.text)
@@ -672,7 +700,7 @@ export async function* assembleStreamedResponse(
   // A tool call with no stop never runs. The Chat Completions translator ends
   // like this when the stream closes with no `finish_reason`.
   if (b.incompleteToolBatch) {
-    const cut = unfinishedToolCallError(b.completed)
+    const cut = unfinishedToolCallError(b.completed || b.lostToolData)
     b.completed = false
     const salvaged = salvageTerminalLess(b)
     if (salvaged) return salvaged

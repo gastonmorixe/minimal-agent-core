@@ -111,6 +111,27 @@ describe("RepeatBreaker: key and reset rules (review fix)", () => {
     expect(b.tripped()).toEqual({ tool: "Bash", count: REPEAT_RUN_CAP })
   })
 
+  it("a success does not clear the trip of the run limit, reset() does", () => {
+    for (const [tool, serial] of [
+      ["Task", false],
+      ["Task", true],
+      ["Edit", true],
+    ] as const) {
+      const b = new RepeatBreaker()
+      for (let i = 0; i < REPEAT_RUN_CAP; i++) {
+        b.record("Task", { id: "9z" }, "e", false)
+        b.record(tool, { id: "1a" }, "", true, serial)
+      }
+      expect(b.tripped()).toEqual({ tool: "Task", count: REPEAT_RUN_CAP })
+      // The count of equal failures in a row starts again, as before.
+      expect(b.record("Task", { id: "9z" }, "e", false).count).toBe(1)
+      b.reset()
+      expect(b.tripped()).toBeNull()
+      b.record("Task", { id: "9z" }, "e", false)
+      expect(b.tripped()).toBeNull()
+    }
+  })
+
   it("reset() clears the run counts too", () => {
     const b = new RepeatBreaker()
     for (let i = 1; i < REPEAT_RUN_CAP; i++) {

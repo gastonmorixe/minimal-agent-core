@@ -173,6 +173,25 @@ function inflateGzip(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Ar
  */
 export const SSE_DONE: unique symbol = Symbol("sse done")
 
+/**
+ * The return value of {@link parseSse} when it skipped a malformed frame. The
+ * reply can miss a part, also when `data: [DONE]` ended the stream.
+ */
+export const SSE_FRAME_LOST: unique symbol = Symbol("sse frame lost")
+
+/** The return value of {@link parseSse}. */
+export type SseEnd = typeof SSE_DONE | typeof SSE_FRAME_LOST | undefined
+
+/** A frame that {@link parseSse} skipped. */
+export interface MalformedFrame {
+  /**
+   * True when `stopAfter` matched before this frame. For a protocol whose end
+   * event is the last one (Anthropic, Responses), the frame is then not a part
+   * of the reply. In Chat and Gemini, content can follow the end mark.
+   */
+  readonly afterStop: boolean
+}
+
 /** Options for {@link parseSse}. */
 export interface ParseSseOptions<T = unknown> {
   /**
@@ -235,6 +254,12 @@ export interface ParseSseOptions<T = unknown> {
    * its debug log; engine code never writes to stdio (S25).
    */
   onGraceExpired?: (detail: { waitedMs: number; usageSeen: boolean }) => void
+  /**
+   * Called for each data line that is not valid JSON, before the next chunk.
+   * The parser skips the line. It can hold a part of a tool call. A last line
+   * that the end of the body cut is such a line too.
+   */
+  onMalformed?: (frame: MalformedFrame) => void
 }
 
 /**
@@ -265,9 +290,10 @@ export const GEMINI_CONTINUE_LIMIT_MS = 10 * 60_000
 export const STOP_GRACE_LIMIT_MS = 10_000
 
 /**
- * How long one read may take after the grace deadline. It is only for bytes
- * that already arrived while the consumer was slow. It is not 0, because such
- * bytes pass through several streams (the network tap, gunzip) first.
+ * How long all the reads after the grace deadline may wait together. They are
+ * only for bytes that already arrived while the consumer was slow. It is not 0,
+ * because such bytes pass through several streams (the network tap, gunzip)
+ * first. One total: a server that sends comments must not extend the wait.
  */
 const LATE_READ_WAIT_MS = 10
 
@@ -282,6 +308,13 @@ const EOF_WAIT_MS = 50
  * must not hold the turn.
  */
 const MAX_LATE_READS = 64
+
+/**
+ * The most lines that are taken from the buffer after the grace deadline. They
+ * are for a usage chunk that is already here. A provider sends fewer than 10
+ * lines between the end of the reply and its usage, so this has a large margin.
+ */
+const MAX_LATE_LINES = 256
 
 /**
  * Stop condition for {@link parseSse} on an OpenAI Chat Completions stream: the
@@ -374,6 +407,17 @@ function isRequestAbort(signal: AbortSignal | undefined, err?: unknown): boolean
 }
 
 /**
+ * True when `rest`, the last line of a body with no newline, is a data line that
+ * was cut before its value: a part of the field name (`dat`), or only white space
+ * after it. Only a data line starts so in the streams of the providers, and its
+ * content is lost. A complete empty data line has its line end (also a CR), so it
+ * is not cut.
+ */
+export function isCutDataLine(rest: string): boolean {
+  return (rest !== "" && "data:".startsWith(rest)) || /^data:[ \t]+$/.test(rest)
+}
+
+/**
  * Yield each `data:` JSON object from a ReadableStream<Uint8Array>.
  * Stops when the upstream closes or sends `data: [DONE]`.
  *
@@ -383,16 +427,17 @@ function isRequestAbort(signal: AbortSignal | undefined, err?: unknown): boolean
  *   through `opts.contentEncoding` and still carrying the gzip magic.
  * @param opts - Optional encoding metadata, see {@link ParseSseOptions}.
  * @yields Each parsed JSON object decoded from a complete `data:` line.
- * @returns {@link SSE_DONE} when `data: [DONE]` ended the stream and each data
- *   line before it was valid JSON, else `undefined`: a skipped line can hold an
- *   error or a part of a tool call. A `for await` loop does not see this value.
+ * @returns {@link SSE_FRAME_LOST} when a data line was not valid JSON: it can
+ *   hold an error or a part of a tool call. Else {@link SSE_DONE} when
+ *   `data: [DONE]` ended the stream, else `undefined`. A `for await` loop does
+ *   not see this value.
  * @throws Error when `content-encoding` is an unsupported encoding, or when a
  *   buffered line exceeds the 5 MB limit.
  */
 export async function* parseSse<T>(
   body: ReadableStream<Uint8Array>,
   opts?: ParseSseOptions<T>,
-): AsyncGenerator<T, typeof SSE_DONE | undefined, undefined> {
+): AsyncGenerator<T, SseEnd, undefined> {
   assertDecodableEncoding(opts?.contentEncoding)
 
   const source = body.getReader()
@@ -434,32 +479,97 @@ export async function* parseSse<T>(
   const hasUsage = opts?.hasUsage
   // Set once the reply is complete: the start of the two deadlines, their
   // total limit, and whether a usage chunk arrived at that chunk or after it.
-  let completedAt = 0
-  let continueUntil = 0
+  // Monotonic times: a change of the wall clock must not move a deadline.
+  let completedAt: number | undefined
+  let continueUntil: number | undefined
   let usageSeen = false
   let lateReads = 0
+  let lateLines = 0
+  let lateWaitMs = LATE_READ_WAIT_MS
   let skippedFrame = false
+
+  /** Read one line: its chunk, `"done"` for `[DONE]`, or `undefined` for no data. */
+  const readLine = (line: string): { chunk: T } | "done" | undefined => {
+    // The space after the colon is optional in SSE.
+    if (!line.startsWith("data:")) return undefined
+    const data = line.slice(5).trim()
+    if (data === "") return undefined
+    if (data === "[DONE]") return "done"
+    try {
+      return { chunk: JSON.parse(data) as T }
+    } catch {
+      lose()
+      return undefined
+    }
+  }
+
+  /** Note a frame that is skipped. */
+  const lose = (): void => {
+    skippedFrame = true
+    opts?.onMalformed?.({ afterStop: completedAt !== undefined })
+  }
+
+  /** Start or move the grace after a chunk went out. The finally cancels the wire. */
+  const observe = (chunk: T): void => {
+    if (completedAt === undefined) {
+      if (stopAfter?.(chunk)) completedAt = performance.now()
+    } else if (opts?.continuesReply?.(chunk)) {
+      // More content after the end mark: wait again, with one total limit.
+      continueUntil ??= completedAt + (opts.continueLimitMs ?? 0)
+      completedAt = performance.now()
+      usageSeen = false
+      if (completedAt < continueUntil) {
+        lateLines = 0
+        lateWaitMs = LATE_READ_WAIT_MS
+      }
+    }
+    if (completedAt !== undefined && hasUsage?.(chunk)) usageSeen = true
+  }
+
+  /** The time left before the grace deadline. No limit before the end of the reply. */
+  const graceLeft = (): number => {
+    if (completedAt === undefined) return Number.POSITIVE_INFINITY
+    const waitingForUsage = usageGraceMs > stopGraceMs && hasUsage !== undefined && !usageSeen
+    const deadline = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs)
+    return Math.min(deadline, continueUntil ?? deadline) - performance.now()
+  }
+
+  /** Report that a grace deadline ended the stream. */
+  const expire = (): void => {
+    try {
+      const logged: unknown = opts?.onGraceExpired?.({
+        waitedMs: Math.round(performance.now() - (completedAt ?? 0)),
+        usageSeen,
+      })
+      // An async callback can reject later.
+      void Promise.resolve(logged).catch(() => {})
+    } catch {
+      // A log line cannot fail a turn.
+    }
+  }
 
   /**
    * The next read, or `undefined` when the grace deadline passed. The deadline
    * is `usageGraceMs` while no usage arrived (with `hasUsage`), else
    * `stopGraceMs`. `continuesReply` moves it, up to `continueUntil`. After the
-   * deadline, only reads that are ready are taken: a slow
-   * consumer must not lose a usage chunk that is already here.
+   * deadline, only reads that are ready are taken, with one total wait of
+   * `LATE_READ_WAIT_MS`: a slow consumer must not lose a usage chunk that is
+   * already here.
    */
   const readWithGrace = async (): Promise<{ done: boolean; value?: Uint8Array } | undefined> => {
-    if (completedAt === 0) return reader.read()
-    const waitingForUsage = usageGraceMs > stopGraceMs && hasUsage !== undefined && !usageSeen
-    let deadline = completedAt + (waitingForUsage ? usageGraceMs : stopGraceMs)
-    if (continueUntil > 0) deadline = Math.min(deadline, continueUntil)
-    const left = deadline - Date.now()
-    if (left <= 0 && ++lateReads > MAX_LATE_READS) return undefined
+    if (completedAt === undefined) return reader.read()
+    const from = performance.now()
+    const left = graceLeft()
+    const late = left <= 0
+    if (late && (++lateReads > MAX_LATE_READS || lateWaitMs <= 0)) return undefined
     // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
-    const timer = AbortSignal.timeout(Math.max(left, LATE_READ_WAIT_MS))
+    const timer = AbortSignal.timeout(Math.ceil(late ? lateWaitMs : left))
     const wait = new Promise<undefined>((resolve) => {
       timer.addEventListener("abort", () => resolve(undefined), { once: true })
     })
-    return Promise.race([reader.read(), wait])
+    const result = await Promise.race([reader.read(), wait])
+    if (late) lateWaitMs -= performance.now() - from
+    return result
   }
 
   try {
@@ -468,28 +578,19 @@ export async function* parseSse<T>(
       try {
         result = await readWithGrace()
       } catch (err) {
-        if (completedAt === 0 || isRequestAbort(opts?.signal, err)) throw err
+        if (completedAt === undefined || isRequestAbort(opts?.signal, err)) throw err
         // The reply is complete, so a lost socket is only its end. An error
         // here would send (and bill) the request again.
         break
       }
       // An abort can also show as a clean end or as silence.
-      if (completedAt > 0 && !result?.value && isRequestAbort(opts?.signal)) {
+      if (completedAt !== undefined && !result?.value && isRequestAbort(opts?.signal)) {
         throw opts?.signal?.reason
       }
       if (result === undefined) {
         // A grace deadline passed with the socket still open: stop here. eof
         // stays false, so the finally cancels the wire.
-        try {
-          const logged: unknown = opts?.onGraceExpired?.({
-            waitedMs: Date.now() - completedAt,
-            usageSeen,
-          })
-          // An async callback can reject later.
-          void Promise.resolve(logged).catch(() => {})
-        } catch {
-          // A log line cannot fail a turn.
-        }
+        expire()
         break
       }
       const { done, value } = result
@@ -501,7 +602,7 @@ export async function* parseSse<T>(
       buffer += decoder.decode(value, { stream: true })
 
       if (buffer.length > MAX_BUFFER_LENGTH) {
-        if (completedAt > 0) break
+        if (completedAt !== undefined) break
         throw new Error(`stream_error: SSE line exceeded maximum length of ${MAX_BUFFER_LENGTH} bytes`)
       }
 
@@ -510,32 +611,32 @@ export async function* parseSse<T>(
         const line = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
 
-        // The space after the colon is optional in SSE.
-        if (!line.startsWith("data:")) continue
-        const data = line.slice(5).trim()
-        if (data === "") continue
-        if (data === "[DONE]") return skippedFrame ? undefined : SSE_DONE
-        let chunk: T
-        try {
-          chunk = JSON.parse(data) as T
-        } catch {
-          // Skip a malformed event, but do not report a clean end after it.
-          skippedFrame = true
-          continue
+        // A server can send so many frames that the buffer alone takes longer
+        // than the grace.
+        if (graceLeft() <= 0 && ++lateLines > MAX_LATE_LINES) {
+          if (isRequestAbort(opts?.signal)) throw opts?.signal?.reason
+          expire()
+          return skippedFrame ? SSE_FRAME_LOST : undefined
         }
-        yield chunk
-        // The reply completed: start the grace (a trailing usage chunk or
-        // [DONE]). The finally cancels the wire.
-        if (completedAt === 0) {
-          if (stopAfter?.(chunk)) completedAt = Date.now()
-        } else if (opts?.continuesReply?.(chunk)) {
-          // More content after the end mark: wait again, with one total limit.
-          if (continueUntil === 0) continueUntil = completedAt + (opts.continueLimitMs ?? 0)
-          completedAt = Date.now()
-          usageSeen = false
-        }
-        if (completedAt > 0 && hasUsage?.(chunk)) usageSeen = true
+        const read = readLine(line)
+        if (read === undefined) continue
+        if (read === "done") return skippedFrame ? SSE_FRAME_LOST : SSE_DONE
+        yield read.chunk
+        observe(read.chunk)
       }
+    }
+
+    // The body can end with no newline after the last line. After a grace or a
+    // lost socket, the reply is complete and the rest is dropped.
+    if (!eof) return skippedFrame ? SSE_FRAME_LOST : undefined
+    const rest = buffer + decoder.decode()
+    const read = readLine(rest)
+    if (read === "done") return skippedFrame ? SSE_FRAME_LOST : SSE_DONE
+    if (read !== undefined) {
+      yield read.chunk
+      observe(read.chunk)
+    } else if (isCutDataLine(rest)) {
+      lose()
     }
   } finally {
     // The reply is complete (the consumer stopped reading). Cancel the wire
@@ -556,5 +657,5 @@ export async function* parseSse<T>(
       reader.releaseLock()
     }
   }
-  return undefined
+  return skippedFrame ? SSE_FRAME_LOST : undefined
 }
