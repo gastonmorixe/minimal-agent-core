@@ -407,6 +407,13 @@ function scanParsedSdkSource(sourceFile: ts.SourceFile, file: string): SdkScanRe
       ...(member === undefined ? {} : { member }),
     })
   }
+  const checkBun = (node: ts.Node, property: string | undefined): void => {
+    if (property === "stdin" || property === "stdout" || property === "stderr") {
+      addAmbient(node, `Bun.${property}`, "SDK code must not access Bun terminal streams")
+    } else if (property === "env" && isDisplaySizeKey(memberAfterAccess(node))) {
+      addAmbient(node, "Bun.env", "SDK code must not read the terminal size from Bun.env")
+    }
+  }
   const addEscapeLiteral = (node: ts.Node, kind: string): void => {
     escapeLiterals.push({
       file,
@@ -511,12 +518,7 @@ function scanParsedSdkSource(sourceFile: ts.SourceFile, file: string): SdkScanRe
       } else if (member === "Bun" || member === "console") {
         const parentAccess = propertyAccess(node.parent as ts.Expression)
         const property = parentAccess?.base === node ? parentAccess.name : undefined
-        if (
-          member === "Bun" &&
-          property !== undefined &&
-          ["stdin", "stdout", "stderr"].includes(property)
-        )
-          addAmbient(node, `Bun.${property}`, "SDK code must not access Bun terminal streams")
+        if (member === "Bun") checkBun(node, property)
         if (member === "console" && property !== undefined && OUTPUT_CONSOLE_METHODS.has(property))
           addAmbient(
             node,
@@ -533,12 +535,7 @@ function scanParsedSdkSource(sourceFile: ts.SourceFile, file: string): SdkScanRe
     ) {
       const parentAccess = propertyAccess(node.parent as ts.Expression)
       const property = parentAccess?.base === node ? parentAccess.name : undefined
-      if (
-        node.text === "Bun" &&
-        property !== undefined &&
-        ["stdin", "stdout", "stderr"].includes(property)
-      )
-        addAmbient(node, `Bun.${property}`, "SDK code must not access Bun terminal streams")
+      if (node.text === "Bun") checkBun(node, property)
       if (node.text === "console" && property !== undefined && OUTPUT_CONSOLE_METHODS.has(property))
         addAmbient(
           node,
@@ -552,6 +549,11 @@ function scanParsedSdkSource(sourceFile: ts.SourceFile, file: string): SdkScanRe
 
   visit(sourceFile)
   return { imports, computedDynamicImports, ambientEscapes, typeImports, escapeLiterals }
+}
+
+/** Static environment keys for terminal dimensions. */
+export function isDisplaySizeKey(key: string | undefined): boolean {
+  return key === "COLUMNS" || key === "LINES"
 }
 
 /** One source to scan. `file` labels the results; the scan never reads it from disk. */

@@ -12,7 +12,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function fixture(): { dir: string; sid: string; ids: string[] } {
+function fixture(): { dir: string; sid: string; ids: string[]; store: SessionStore } {
   const dir = mkdtempSync(join(tmpdir(), "ma-history-edit-"))
   dirs.push(dir)
   const sid = "active-session"
@@ -27,8 +27,84 @@ function fixture(): { dir: string; sid: string; ids: string[] } {
   })
   const ids = [store.appendUser("first"), store.appendUser("second"), store.appendUser("third")]
   writeFileSync(join(dir, `${sid}.draft`), "draft")
-  return { dir, sid, ids }
+  return { dir, sid, ids, store }
 }
+
+function staged() {
+  const { dir, sid, ids, store } = fixture()
+  const targetUserId = ids[1]
+  const begun = beginHistoryEdit({ sid, targetUserId }, { dir })
+  if (!begun.ok) throw new Error(begun.message)
+  const input = { sid, targetUserId, backupSid: begun.backupSid }
+  const active = join(dir, `${sid}.jsonl`)
+  const backup = join(dir, `${begun.backupSid}.jsonl`)
+  function expectRefusal() {
+    const before = readFileSync(active, "utf8")
+    const archive = readFileSync(backup, "utf8")
+    expect(commitHistoryEdit(input, { dir })).toMatchObject({ ok: false, code: "backup_mismatch" })
+    expect(readFileSync(active, "utf8")).toBe(before)
+    expect(readFileSync(backup, "utf8")).toBe(archive)
+  }
+  return { store, active, backup, expectRefusal }
+}
+
+describe("history edit backup validation", () => {
+  it("refuses a prompt added after staging", () => {
+    const { store, expectRefusal } = staged()
+    store.appendUser("new prompt")
+    expectRefusal()
+  })
+
+  it("refuses a non-message event added after staging", () => {
+    const { store, expectRefusal } = staged()
+    store.appendUserRollback({ reason: "turn_aborted" })
+    expectRefusal()
+  })
+
+  it.each(["first", "second", "third"])("refuses changed content in %s", (text) => {
+    const { active, expectRefusal } = staged()
+    writeFileSync(active, readFileSync(active, "utf8").replace(`"${text}"`, '"other"'))
+    expectRefusal()
+  })
+
+  it.each([{ backup: false }, { sid: "other" }, { backupOfSid: "other" }])(
+    "refuses unrelated backup metadata %j even with identical records",
+    (patch) => {
+      const { backup, expectRefusal } = staged()
+      const { records } = parseLines(readFileSync(backup, "utf8"))
+      Object.assign(records[0], patch)
+      writeFileSync(backup, records.map((r) => JSON.stringify(r)).join("\n"))
+      expectRefusal()
+    },
+  )
+
+  it("refuses a backup with the target but no later prompt", () => {
+    const { backup, expectRefusal } = staged()
+    const lines = readFileSync(backup, "utf8").trimEnd().split("\n")
+    writeFileSync(backup, lines.slice(0, -1).join("\n"))
+    expectRefusal()
+  })
+
+  it.each(["active", "backup"] as const)("refuses a torn %s log", (key) => {
+    const edit = staged()
+    writeFileSync(edit[key], '{"kind":', { flag: "a" })
+    edit.expectRefusal()
+  })
+
+  it("accepts an unchanged timeline across attachment and metadata changes", () => {
+    const { dir, sid, ids, store } = fixture()
+    store.appendAttach()
+    store.appendNote("retain this in the backup")
+    const targetUserId = ids[1]
+    const begun = beginHistoryEdit({ sid, targetUserId }, { dir })
+    if (!begun.ok) throw new Error(begun.message)
+    store.appendDetach("exit")
+    const result = commitHistoryEdit({ sid, targetUserId, backupSid: begun.backupSid }, { dir })
+    expect(result).toEqual({ ok: true, droppedRecordCount: 5 })
+    const backup = readFileSync(join(dir, `${begun.backupSid}.jsonl`), "utf8")
+    expect(parseLines(backup).records.at(-1)).toMatchObject({ kind: "note" })
+  })
+})
 
 describe("history edit transaction", () => {
   it("creates a durable backup before touching the active transcript", () => {

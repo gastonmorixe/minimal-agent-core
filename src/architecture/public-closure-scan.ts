@@ -14,7 +14,8 @@
  *     or `src/input`. The terminal host left core for minimal-agent-cli in
  *     S34, so these folders must not come back.
  *   - `stdio`: it uses `process.stdin`, `process.stdout`, `process.stderr`,
- *     `Bun.stdin` / `Bun.stdout` / `Bun.stderr`, or `console` output.
+ *     `Bun.stdin` / `Bun.stdout` / `Bun.stderr`, `console` output, or static
+ *     `COLUMNS` / `LINES` access on `process.env` or `Bun.env`.
  *   - `ansi`: a string, template, or regex literal holds an ESC character,
  *     or the code reads the `ANSI_CODES` constants (decision 27: ANSI built
  *     from those constants holds no ESC literal in the file itself).
@@ -36,7 +37,11 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { join, posix } from "node:path"
 
 import { coreSourceFiles, inAreas } from "./direct-write-scan.ts"
-import { type SdkScanResult, scanSourcesWithTypeScript } from "./sdk-port-boundaries-scan.ts"
+import {
+  isDisplaySizeKey,
+  type SdkScanResult,
+  scanSourcesWithTypeScript,
+} from "./sdk-port-boundaries-scan.ts"
 
 /** The package name core imports itself by. */
 const CORE_PACKAGE = "@minimal-agent/core"
@@ -152,7 +157,12 @@ export function isStdioToken(token: string): boolean {
 export function findingFor(file: string, result: SdkScanResult | undefined): ClosureFinding {
   return {
     cliFile: inAreas(file, CLOSURE_FORBIDDEN_FOLDERS),
-    stdio: result?.ambientEscapes.filter((site) => isStdioToken(site.token)).length ?? 0,
+    stdio:
+      result?.ambientEscapes.filter(
+        ({ token, member }) =>
+          isStdioToken(token) ||
+          ((token === "process.env" || token === "Bun.env") && isDisplaySizeKey(member)),
+      ).length ?? 0,
     ansi: result?.escapeLiterals.length ?? 0,
   }
 }

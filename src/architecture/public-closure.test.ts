@@ -71,14 +71,26 @@ describe("walkPublicClosure (fixture tree)", () => {
     "src/llm/codes.ts",
     `import { ANSI_CODES } from "./table.ts"\nexport const d = (s: string) => ANSI_CODES.DIM + s + ANSI_CODES["RESET"]\nconst { BOLD } = ANSI_CODES\nexport const b = BOLD\n`,
   )
-  write("src/llm/table.ts", `export {}\n`)
   write("src/llm/type-only.ts", `export type B = 1\n`)
   write("src/llm/reexport.ts", `export { c } from "./chained.ts"\n`)
   write("src/llm/chained.ts", `export const c = process.stdout.columns\n`)
   write("src/llm/type-position.ts", `export type Q = 1\n`)
   write("src/llm/dynamic.ts", `import "${HOST_SPECIFIER}"\nimport "../llm/moving.ts"\n`)
   write("src/host/repl.ts", `console.log("x")\n`)
-  write("src/llm/moving.ts", `export {}\n`)
+  write(
+    "src/llm/moving.ts",
+    [
+      `export const size = [process.env.COLUMNS, process.env?.["LINES"]]`,
+      `export const bunSize = [Bun.env.LINES, globalThis.Bun.env["COLUMNS"]]`,
+    ].join("\n"),
+  )
+  write(
+    "src/llm/table.ts",
+    [
+      `export const other = [process.env.HOME, Bun.env.PATH, process.env[key], Bun.env[key]]`,
+      `export function local(process, Bun) { return [process.env.LINES, Bun.env.COLUMNS] }`,
+    ].join("\n"),
+  )
   write("src/llm/in-comment.ts", `export {}\n`)
   write("src/llm/in-string.ts", `export {}\n`)
   write("src/llm/unreached.ts", `process.stderr.write("x")\n`)
@@ -114,6 +126,7 @@ describe("walkPublicClosure (fixture tree)", () => {
       "src/host/repl.ts": { cliFile: true, stdio: 1, ansi: 0 },
       "src/llm/chained.ts": { cliFile: false, stdio: 1, ansi: 0 },
       "src/llm/codes.ts": { cliFile: false, stdio: 0, ansi: 3 },
+      "src/llm/moving.ts": { cliFile: false, stdio: 4, ansi: 0 },
     })
   })
 

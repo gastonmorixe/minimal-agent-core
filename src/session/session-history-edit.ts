@@ -1,4 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
+import { isDeepStrictEqual } from "node:util"
 
 import type { Message } from "../llm/messages.ts"
 
@@ -127,11 +128,30 @@ export function commitHistoryEdit(
   const path = sessionFilePath(input.sid, dir)
   const text = read(path)
   if (text === null) return failure("not_found", `session not found: ${input.sid}`)
-  const { records } = parseLines(text)
+  const { records, dropped } = parseLines(text)
   const targetIndex = records.findIndex((r) => r.kind === "user" && r.id === input.targetUserId)
   if (targetIndex < 0) return failure("target_not_found", "selected user prompt no longer exists")
-  if (read(sessionFilePath(input.backupSid, dir)) === null)
-    return failure("backup_not_found", "history edit backup is missing")
+  const backupText = read(sessionFilePath(input.backupSid, dir))
+  if (backupText === null) return failure("backup_not_found", "history edit backup is missing")
+  const backup = parseLines(backupText)
+  const sourceMeta = records[0]
+  const backupMeta = backup.records[0]
+  // Compare the full archived timeline, not the repaired model prefix. This
+  // checks the snapshots read above, not writes concurrent with replacement.
+  if (
+    dropped.length ||
+    backup.dropped.length ||
+    input.sid === input.backupSid ||
+    sourceMeta?.kind !== "meta" ||
+    sourceMeta.sid !== input.sid ||
+    backupMeta?.kind !== "meta" ||
+    backupMeta.sid !== input.backupSid ||
+    backupMeta.backup !== true ||
+    backupMeta.backupOfSid !== input.sid ||
+    !isDeepStrictEqual(records.filter(inBackup), backup.records.filter(inBackup))
+  ) {
+    return failure("backup_mismatch", "history edit backup does not match the active session")
+  }
   const prefix = records.slice(0, targetIndex)
   const droppedRecordCount = records.length - targetIndex
   const audit = {
@@ -159,6 +179,10 @@ function nextBackupSid(sid: string, dir: string): string {
   }
 }
 
+function inBackup(r: SessionRecord): boolean {
+  return r.kind !== "meta" && r.kind !== "attach" && r.kind !== "detach"
+}
+
 function makeBackupText(
   records: SessionRecord[],
   backupSid: string,
@@ -166,7 +190,7 @@ function makeBackupText(
   createdAt: string,
 ): string {
   return `${records
-    .filter((r) => r.kind !== "meta" && r.kind !== "attach" && r.kind !== "detach")
+    .filter(inBackup)
     .reduce<string[]>((lines, r, index) => {
       if (index === 0) {
         const sourceMeta = records.find((x): x is MetaRecord => x.kind === "meta")

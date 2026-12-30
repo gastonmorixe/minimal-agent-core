@@ -658,6 +658,8 @@ function closeOpenSgr(s: string): string {
  * `width / columns`, *not* `width / columns + 1`: we want "10 chars in an
  * 80-col terminal" → 1 row, "80 chars" → 1 row, "81 chars" → 2 rows. This
  * matches every modern terminal's wrap behavior.
+ *
+ * @deprecated For compatibility only. Keep row layout in the terminal host.
  */
 export function wrapRows(width: number, columns: number): number {
   if (columns <= 0) return 1
@@ -671,6 +673,8 @@ export function wrapRows(width: number, columns: number): number {
  * cells. The exact-fill cursor (col == columns) sits at the *end* of the
  * current row, not the start of the next, matching how terminals draw it
  * before the next character forces a wrap.
+ *
+ * @deprecated For compatibility only. Keep cursor layout in the terminal host.
  */
 export function cursorRowOffset(promptWidth: number, col: number, columns: number): number {
   if (columns <= 0) return 0
@@ -680,7 +684,11 @@ export function cursorRowOffset(promptWidth: number, col: number, columns: numbe
   return Math.floor(Math.max(0, total - 1) / columns)
 }
 
-/** Visual column inside the current physical row (0-based). */
+/**
+ * Visual column inside the current physical row (0-based).
+ *
+ * @deprecated For compatibility only. Keep cursor layout in the terminal host.
+ */
 export function cursorVisualCol(promptWidth: number, col: number, columns: number): number {
   if (columns <= 0) return 0
   const total = promptWidth + col
