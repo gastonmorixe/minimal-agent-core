@@ -326,7 +326,10 @@ export interface SubagentWillSpawnPayload {
  * (adapters absorb HookBus listener errors).
  */
 export interface LifecyclePort {
-  /** Before a queued user prompt is handed to the model (Tier 2 often owns this). */
+  /** Rewrite or block one mid-turn queue batch before media resolution (`prompt.willInject`). */
+  beforeQueuedPrompt?(payload: { text: string }): Promise<PolicyDecision<{ text: string }>>
+
+  /** Before a user prompt starts a new turn (Tier 2 often owns this). */
   beforeTurn?(payload: TurnWillStartPayload): Promise<PolicyDecision<TurnWillStartPayload>>
 
   /**

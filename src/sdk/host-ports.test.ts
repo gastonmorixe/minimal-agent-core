@@ -370,6 +370,85 @@ describe("AgentCore host ports (S17): inputQueue / compactSource", () => {
     expect(JSON.stringify(persisted.at(-1))).toContain('"type":"image"')
   })
 
+  async function runQueuedPrompt(queued: string | null, lifecycle: AgentCoreConfig["lifecycle"]) {
+    const sent: Message[][] = []
+    const resolved: string[] = []
+    const persisted: unknown[] = []
+    const injected: string[] = []
+    const sendFn: TransportFn = async function* (opts) {
+      sent.push(structuredClone(opts.messages))
+      if (sent.length === 1) {
+        return {
+          blocks: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+          text: "",
+          stopReason: "tool_use",
+        } as StreamedResponse
+      }
+      yield "done"
+      return ok
+    }
+    const { agent, events } = core(sendFn, {
+      lifecycle,
+      toolExecutor: { execute: async () => ({ content: "ok", isError: false }) },
+      ports: { inputQueue: { take: () => queued, injected: (text) => injected.push(text) } },
+      mediaResolver: {
+        resolveUserContent: async (text) => {
+          resolved.push(text)
+          return [{ type: "text", text }]
+        },
+      },
+      sessionPersistence: {
+        appendUser: (content) => {
+          persisted.push(content)
+          return "id"
+        },
+        appendAssistant: () => {},
+        appendToolResult: () => {},
+        appendNote: () => {},
+        appendRewind: () => {},
+      },
+    })
+    expect((await drain(agent.run("go"))).outcome).toBe("completed")
+    const queuedEvents = events.filter((e) => e.type === "user_message" && e.queued)
+    return { content: sent[1]?.at(-1)?.content, resolved, persisted, injected, queuedEvents }
+  }
+
+  it("resolves and persists the rewrite but reports the raw queued prompt", async () => {
+    const seen: string[] = []
+    const result = await runQueuedPrompt("raw", {
+      beforeQueuedPrompt: async ({ text }) => {
+        seen.push(text)
+        return { action: "allow", payload: { text: "rewritten" } }
+      },
+    })
+    expect(seen).toEqual(["raw"])
+    expect(result.resolved).toEqual(["go", "rewritten"])
+    const rewrite = { type: "text", text: "rewritten" }
+    expect(result.content).toMatchObject([{ type: "tool_result" }, rewrite])
+    expect(result.persisted.at(-1)).toEqual([rewrite])
+    expect(result.injected).toEqual(["raw"])
+    expect(result.queuedEvents).toMatchObject([{ text: "raw" }])
+  })
+
+  for (const queued of ["denied", "  ", null]) {
+    it(`keeps only tool results for queue input ${JSON.stringify(queued)}`, async () => {
+      const seen: string[] = []
+      const result = await runQueuedPrompt(queued, {
+        beforeQueuedPrompt: async ({ text }) => {
+          seen.push(text)
+          return { action: "deny", reason: "blocked" }
+        },
+      })
+      expect(seen).toEqual(queued === "denied" ? [queued] : [])
+      expect(result.resolved).toEqual(["go"])
+      expect(result.content).toHaveLength(1)
+      expect(result.content?.[0]).toMatchObject({ type: "tool_result", content: "ok" })
+      expect(result.persisted).toHaveLength(1)
+      expect(result.injected).toEqual([])
+      expect(result.queuedEvents).toEqual([])
+    })
+  }
+
   it("drains one compactSource request between rounds, never mid-round", async () => {
     let round = 0
     const sendFn: TransportFn = async function* () {

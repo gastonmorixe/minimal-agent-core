@@ -425,6 +425,16 @@ export const CHANNELS = [
     permission: "hooks:history.edit.expanded",
   },
   /**
+   * One fresh queue batch between tool rounds, before media resolution.
+   * Rewrite `{text}` for the model or halt just this injection. This is
+   * not a new turn. It excludes tool results, attachments and history.
+   */
+  {
+    name: "prompt.willInject",
+    shape: "chain",
+    permission: "hooks:prompt.willInject",
+  },
+  /**
    * Emitted after the user submits a non-empty prompt (queued for the agent).
    * Payload `{text, cwd, sid, exit, queuePos, source?}`.
    * `exit ∈ {submitted, canceled}`. `source` is a `PromptSource`

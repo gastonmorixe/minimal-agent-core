@@ -319,6 +319,7 @@ is not saved.
 | Channel | Shape | Known analogue | Wired? |
 |---------|-------|-----------------|--------|
 | `turn.willStart` | chain | UserPromptSubmit | Yes (REPL `repl-editor-hooks.ts`, headless, host mode) |
+| `prompt.willInject` | chain | Mid-turn queue batch | Yes (AgentCore, `beforeQueuedPrompt`) |
 | `turn.willStop` | chain | Stop | Yes (AgentCore, `TurnStopGate`) |
 | `session.willStart` | chain | SessionStart | Yes (host: startup/resume. AgentCore: compact) |
 | `tool.willInvoke` | chain | PreToolUse | Yes (`executeToolRound`) |
@@ -335,6 +336,13 @@ is not saved.
 | `editor.*` | sync/async | — | Yes (Tier 3) |
 
 `editor.submitted` is the typed editor line (for user-input consumers such as history); `prompt.submitted` is the queue event for any origin (see its `source`).
+
+`prompt.willInject` runs once for each nonblank batch that the input queue
+supplies between tool rounds. It takes `{text}` and requires
+`hooks:prompt.willInject`. Return `{payload: {text}}` to change the text
+before media resolution and session storage. Queue events keep the raw input.
+A halt drops only this batch, not tool results or attachments. It does not
+start a turn. Items that wait for a new turn use `turn.willStart` instead.
 
 Full static list: [`src/plugins/hooks/channels.ts`](../src/plugins/hooks/channels.ts).
 
@@ -405,7 +413,7 @@ loop (`AgentCoreConfig.sessionFacts`). A runtime `Session` gives its own
 
 | Tier | Owns |
 |------|------|
-| 1 AgentCore | `message.willSend`, tool will/did/batch, compact, `turn.willStop`, `session.willStart` (source `compact`) (via LifecyclePort) |
+| 1 AgentCore | `prompt.willInject`, `message.willSend`, tool will/did/batch, compact, `turn.willStop`, `session.willStart` (source `compact`) (via LifecyclePort) |
 | 2 InteractiveSession / host | `turn.willStart`, `session.willStart` (source `startup` / `resume`), session start/stop, queue, abort |
 | 3 Frontend | `editor.*`, keyboard, ANSI, compositor |
 

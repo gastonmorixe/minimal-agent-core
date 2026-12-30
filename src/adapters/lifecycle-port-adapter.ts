@@ -53,6 +53,10 @@ export function createLifecyclePort(hooks: Hooks | null | undefined): LifecycleP
 export class LifecyclePortAdapter implements LifecyclePort {
   constructor(private readonly hooks: Hooks) {}
 
+  async beforeQueuedPrompt(payload: { text: string }) {
+    return this.emitChain("prompt.willInject", payload, false)
+  }
+
   async beforeTurn(payload: TurnWillStartPayload) {
     return this.emitChain("turn.willStart", payload, false)
   }

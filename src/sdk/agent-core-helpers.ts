@@ -338,6 +338,8 @@ export function buildTurnSystemPrompt(deps: TurnSystemDeps) {
 
 /** The pieces {@link nextRoundContent} needs from the core. */
 export interface NextRoundContentDeps extends UserTextDeps {
+  /** Only fresh queue input goes through the mid-turn prompt chain. */
+  lifecycle?: AgentCoreConfig["lifecycle"]
   modeProvider?: { consumePendingAttachment?(): ContentBlock | null } | null
   promptContributors: PromptContributor[]
   /** The core's synthetic text resolver for the attachments. Omitted: "" (no provider). */
@@ -378,7 +380,12 @@ export async function nextRoundContent(
   }
   const queuedText = takeQueuedText(ports.inputQueue)
   if (queuedText) {
-    const queued = await resolveUserText(deps, queuedText)
+    // Rewrite only this batch. Queue events keep the original input, and
+    // a veto must not discard the tool results or the other attachments.
+    const decision = await deps.lifecycle?.beforeQueuedPrompt?.({ text: queuedText })
+    if (decision && decision.action !== "allow") return { content, queuedText: null }
+    const text = decision?.payload?.text
+    const queued = await resolveUserText(deps, typeof text === "string" ? text : queuedText)
     content.push(...queued)
     ports.inputQueue?.injected?.(queuedText)
   }

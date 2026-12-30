@@ -705,6 +705,7 @@ export class AgentCore {
   /** What the user message after a tool round reads from this core. */
   private roundUserContentDeps(): RoundUserContentDeps {
     return {
+      lifecycle: this.lifecycle,
       modeProvider: this.modeProvider,
       promptContributors: this.promptContributors,
       sessionPersistence: this.sessionPersistence,
