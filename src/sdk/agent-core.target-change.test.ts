@@ -9,6 +9,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test"
 
+import { MediaResolverAdapter } from "../adapters/media-resolver-adapter.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 import { clearModelRegistry, clearProviderRegistry } from "../llm/model-registry.ts"
@@ -16,6 +17,8 @@ import { clearProviderPlugins, registerProviderPlugin } from "../llm/provider-pl
 import { registerTestProvider } from "../llm/test-fixtures.ts"
 import type { RetryClock } from "../llm/transport/retry-policy.ts"
 import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transport/types.ts"
+import { getSessionMediaRegistry, resetSessionMediaRegistry } from "../media/session-registry.ts"
+import { formatMediaToken } from "../media/token.ts"
 
 import { AgentCore, type TurnResult } from "./agent-core.ts"
 import type { AgentEvent } from "./events.ts"
@@ -530,6 +533,40 @@ describe("onTargetChange", () => {
 })
 
 describe("the media resolver gets the live model", () => {
+  it("uses the selected provider for a shared model id after a switch", async () => {
+    for (const id of [P1, P2]) {
+      const modalities = { image: id === P1, audio: false, video: false, pdf: false }
+      registerTestProvider({ id, models: [{ id: "model-a", capabilities: { modalities } }] })
+    }
+    const sent: Sent[] = []
+    const { core } = build({
+      providerId: P2,
+      mediaResolver: new MediaResolverAdapter("model-a"),
+      sendFn: async function* (opts): AsyncGenerator<string, StreamedResponse, undefined> {
+        sent.push(record(opts))
+        yield "done"
+        return text("done")
+      },
+    })
+    try {
+      const item = await getSessionMediaRegistry().registerBytes(
+        Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+        "clipboard",
+        "image/png",
+      )
+      const prompt = `describe ${formatMediaToken(item)}`
+      await drain(core.run(prompt))
+      core.switchTarget({ providerId: P1, model: "model-a" })
+      await drain(core.run(prompt))
+      expect(sent.map((request) => request.providerId)).toEqual([P2, P1])
+      const image = expect.objectContaining({ type: "image" })
+      expect(sent[0]?.messages.at(-1)?.content).not.toContainEqual(image)
+      expect(sent[1]?.messages.at(-1)?.content).toContainEqual(image)
+    } finally {
+      resetSessionMediaRegistry()
+    }
+  })
+
   it("each turn gives the resolver the model of that turn", async () => {
     registerProviders()
     const seen: (string | undefined)[] = []

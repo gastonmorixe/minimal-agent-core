@@ -114,18 +114,7 @@ export async function appendInitialUserTurn(
 ): Promise<void> {
   const { userText, orphanRepair, turnMarker } = opts
   const session = deps.sessionContext.take(deps.sideband, deps.messages)
-  const initialUserContent = await buildInitialUserContent(
-    {
-      modeProvider: deps.modeProvider,
-      promptContributors: deps.promptContributors,
-      mediaResolver: deps.mediaResolver,
-      diagnostics: deps.diagnostics,
-      text: deps.text,
-      ...(deps.sideband ? { sideband: deps.sideband } : {}),
-      ...(deps.model ? { model: deps.model } : {}),
-    },
-    { ...opts, session },
-  )
+  const initialUserContent = await buildInitialUserContent(deps, { ...opts, session })
 
   const tp = deps.turnContentProviders
   if (tp.length > 0) {

@@ -51,9 +51,11 @@ export const DEFAULT_VISION_MODALITIES: ModalitySupport = {
 
 export interface BuildUserContentOptions {
   modelId?: string
+  /** Select the active provider's entry when multiple providers share a model id. */
+  providerId?: string
   /**
    * Override limits. Default: the active model's limits and accepted MIME
-   * types (`resolveModelMediaContext(modelId)`), else the neutral
+   * types (`resolveModelMediaContext(modelId, providerId)`), else the neutral
    * {@link defaultMediaLimits} floor when the model is not registered.
    */
   limits?: MediaLimits
@@ -91,7 +93,10 @@ export async function buildUserContent(
 ): Promise<UserContentResult> {
   // Same gate as the tool path: the active model's provider limits and its
   // accepted MIME types. The neutral floor is only for an unresolved model.
-  const model = opts.limits && opts.modalities ? undefined : resolveModelMediaContext(opts.modelId)
+  const model =
+    opts.limits && opts.modalities
+      ? undefined
+      : resolveModelMediaContext(opts.modelId, opts.providerId)
   const limits = opts.limits ?? model?.limits ?? defaultMediaLimits()
   const resolved = await resolveMediaTurn({
     text,
@@ -186,13 +191,12 @@ export async function ingestUserText(
  */
 export async function resolveUserTurnContent(
   userText: string,
-  opts: { modelId?: string; diagnostics?: Diagnostics; syntheticText?: SyntheticTextResolver } = {},
+  opts: Pick<BuildUserContentOptions, "modelId" | "providerId" | "syntheticText"> & {
+    diagnostics?: Diagnostics
+  } = {},
 ): Promise<LegacyContentBlock[]> {
-  const diagnostics = opts.diagnostics ?? processDiagnostics()
-  const ingested = await ingestUserText(userText, getSessionMediaRegistry(), {
-    modelId: opts.modelId,
-    ...(opts.syntheticText ? { syntheticText: opts.syntheticText } : {}),
-  })
+  const { diagnostics = processDiagnostics(), ...media } = opts
+  const ingested = await ingestUserText(userText, getSessionMediaRegistry(), media)
   for (const f of ingested.fitted) {
     diagnostics.info("media.fitted", `shrank an oversize image to fit (${f.strategy})`, {
       id: f.item.id,

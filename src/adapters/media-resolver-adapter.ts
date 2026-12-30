@@ -40,6 +40,7 @@ export class MediaResolverAdapter implements MediaResolver {
     return resolveUserTurnContent(userText, {
       // The core's live model wins: a target switch can change it after the build.
       modelId: ctx.modelId ?? this.modelId,
+      ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
       ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
       ...(ctx.syntheticText ? { syntheticText: ctx.syntheticText } : {}),
     })

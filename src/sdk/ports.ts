@@ -478,6 +478,8 @@ export interface MediaResolveContext {
    * one model uses this one, so the accepted formats follow a target switch.
    */
   readonly modelId?: string
+  /** The live provider disambiguates models that share an id. */
+  readonly providerId?: string
 }
 
 /** Resolves inline media references in user text. */

@@ -710,7 +710,7 @@ export class AgentCore {
       promptContributors: this.promptContributors,
       sessionPersistence: this.sessionPersistence,
       mediaResolver: this.mediaResolver,
-      model: this.model,
+      ...this.getTarget(),
       diagnostics: this.diagnostics,
       text: this.syntheticText,
       sideband: this.sideband,

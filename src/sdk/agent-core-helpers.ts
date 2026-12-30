@@ -195,8 +195,9 @@ export interface InitialUserContentDeps {
   diagnostics?: MediaResolveContext["diagnostics"]
   /** The core's synthetic text resolver (markers, media texts). Omitted: "" (no provider). */
   text?: SyntheticTextResolver
-  /** The core's live model, given to the media resolver per call. */
+  /** The core's live target, given to the media resolver per call. */
   model?: string
+  providerId?: string
   /**
    * The core's sideband API: renders the `policy` tags of the hook context,
    * and reads the kind of a turn attachment ({@link markAttachmentBlock}).
@@ -208,7 +209,7 @@ export interface InitialUserContentDeps {
 /** What {@link resolveUserText} reads from the core. */
 export type UserTextDeps = Pick<
   InitialUserContentDeps,
-  "mediaResolver" | "diagnostics" | "text" | "model"
+  "mediaResolver" | "diagnostics" | "text" | "model" | "providerId"
 >
 
 /**
@@ -223,6 +224,7 @@ export async function resolveUserText(deps: UserTextDeps, text: string): Promise
     ...(deps.diagnostics ? { diagnostics: deps.diagnostics } : {}),
     ...(deps.text ? { syntheticText: deps.text } : {}),
     ...(deps.model ? { modelId: deps.model } : {}),
+    ...(deps.providerId ? { providerId: deps.providerId } : {}),
   }
   return deps.mediaResolver.resolveUserContent(text, ctx)
 }
