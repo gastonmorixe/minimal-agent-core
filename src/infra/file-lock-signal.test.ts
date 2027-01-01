@@ -9,22 +9,48 @@
  *   an owner and the process stayed alive.
  * - With an untagged owner (for example the headless wrap-up), nothing
  *   exits until the owner exits. Then the `exit` hook removes the lock.
+ * - Both cleanups keep a lock file that a peer put in the place of ours.
  *
  * The plugin fan-outs are copies of the two plugin listeners (ma-hooks
  * `engine/runner.ts` `onCleanupSignal`, ma-background `lib/registry.ts`
  * `signalListener`): count the owners, and with no owner remove itself and
  * raise the signal again.
  *
+ * The last group also needs child processes: a lock name that is a symlink is
+ * never followed, so a link to a pipe cannot block the process.
+ *
  * @module infra/file-lock-signal.test
  */
 
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
-import { SIGNAL_FANOUT, signalOwnerCount } from "./file-lock.ts"
+import {
+  acquireLock,
+  buildHolder,
+  inspectLockFile,
+  listLocksUnder,
+  lockPathFor,
+  readLockFile,
+  SIGNAL_FANOUT,
+  serializeHolder,
+  signalOwnerCount,
+} from "./file-lock.ts"
 
 const LOCK_MODULE = join(import.meta.dir, "file-lock.ts")
 
@@ -118,6 +144,38 @@ describe("file-lock signal listener (fan-out protocol)", () => {
     }, 15_000)
   }
 
+  for (const how of ["exit", "SIGTERM"] as const) {
+    it(`keeps a lock that a peer replaced (${how})`, async () => {
+      const target = join(dir, "f.txt")
+      const host = spawnHost(target, how === "exit" ? "setTimeout(() => process.exit(0), 300)" : "")
+      await waitReady(host.stdout)
+      const own = JSON.parse(readFileSync(`${target}.locked`, "utf-8"))
+      const peer = JSON.stringify({ ...own, token: "peer" })
+      writeFileSync(`${target}.locked`, peer)
+      if (how === "SIGTERM") host.kill("SIGTERM")
+      expect(await exitWithin(host, 5000)).toBe(how === "exit" ? 0 : 143)
+      expect(readFileSync(`${target}.locked`, "utf-8")).toBe(peer)
+    }, 15_000)
+  }
+
+  for (const how of ["exit", "SIGTERM"] as const) {
+    it(`removes our lock in the old folder after a change of the parent link (${how})`, async () => {
+      for (const name of ["a", "b"]) mkdirSync(join(dir, name))
+      symlinkSync("a", join(dir, "link"))
+      const target = join(dir, "link", "f.txt")
+      const host = spawnHost(target, how === "exit" ? "setTimeout(() => process.exit(0), 300)" : "")
+      await waitReady(host.stdout)
+      expect(readdirSync(join(dir, "a"))).toEqual(["f.txt.locked"])
+      unlinkSync(join(dir, "link"))
+      symlinkSync("b", join(dir, "link"))
+      writeFileSync(`${target}.locked`, "peer")
+      if (how === "SIGTERM") host.kill("SIGTERM")
+      expect(await exitWithin(host, 5000)).toBe(how === "exit" ? 0 : 143)
+      expect(readdirSync(join(dir, "a"))).toEqual([])
+      expect(readFileSync(join(dir, "b/f.txt.locked"), "utf-8")).toBe("peer")
+    }, 15_000)
+  }
+
   it("with an untagged owner: no exit until the owner exits", async () => {
     const target = join(dir, "f.txt")
     const owner = [
@@ -135,5 +193,93 @@ describe("file-lock signal listener (fan-out protocol)", () => {
     // The owner exits. The `exit` hook removes the lock.
     expect(await exitWithin(host, 5000)).toBe(143)
     expect(existsSync(`${target}.locked`)).toBe(false)
+  }, 15_000)
+})
+
+describe("a lock name that is a symlink", () => {
+  const id = { sessionId: "s", tool: "Edit" }
+  let file: string
+  let lockPath: string
+  let outside: string
+
+  beforeEach(() => {
+    mkdirSync(join(dir, "work"))
+    file = join(dir, "work", "f.txt")
+    lockPath = lockPathFor(file)
+    outside = join(dir, "outside")
+  })
+
+  const acquireError = (): Promise<Error> =>
+    acquireLock(file, id, { timeoutMs: 60, backoffMs: [10], staleAfterMs: 1 }).then(
+      () => new Error("acquired"),
+      (e) => e,
+    )
+
+  it("to an old record: is not read and not removed, and gives a clear error", async () => {
+    const old = { ...buildHolder({ ...id, filePath: file, now: () => 0 }), host: "other" }
+    writeFileSync(outside, serializeHolder(old))
+    symlinkSync(outside, lockPath)
+    const err = await acquireError()
+    expect(err.message).toContain("cannot read the lock file")
+    expect(err.message).toContain("symbolic link")
+    expect(inspectLockFile(lockPath).kind).toBe("unreadable")
+    expect(readLockFile(lockPath)).toBeNull()
+    // The list skips a link.
+    expect(listLocksUnder(dir)).toEqual([])
+    expect(readlinkSync(lockPath)).toBe(outside)
+    expect(readFileSync(outside, "utf-8")).toBe(serializeHolder(old))
+  })
+
+  it("to a missing file: gives a clear error, not a timeout", async () => {
+    symlinkSync(outside, lockPath)
+    expect((await acquireError()).message).toContain("symbolic link")
+    expect(readlinkSync(lockPath)).toBe(outside)
+    expect(existsSync(outside)).toBe(false)
+  })
+
+  for (const how of ["a link to a pipe", "a pipe"]) {
+    it(`${how}: gives an error and does not block the process`, async () => {
+      const pipe = how === "a pipe" ? lockPath : outside
+      expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0)
+      if (pipe !== lockPath) symlinkSync(pipe, lockPath)
+      const script = join(dir, "acquire.ts")
+      writeFileSync(
+        script,
+        `import { acquireLock, listLocksUnder } from ${JSON.stringify(LOCK_MODULE)}
+        const opts = { timeoutMs: 200 }
+        const e = await acquireLock(${JSON.stringify(file)}, ${JSON.stringify(id)}, opts).catch((e) => e)
+        console.log(e.message, listLocksUnder(${JSON.stringify(dir)}).length)`,
+      )
+      const child = Bun.spawnSync([process.execPath, script], {
+        timeout: 4_000,
+        killSignal: "SIGKILL",
+      })
+      expect(child.stdout.toString()).toContain("cannot read the lock file")
+      expect(child.stdout.toString()).toEndWith(" 0\n")
+      expect(child.exitCode).toBe(0)
+      expect(readdirSync(join(dir, "work"))).toEqual(["f.txt.locked"])
+    }, 15_000)
+  }
+
+  it("to our own lock: is not held, and the release keeps the link", async () => {
+    const handle = await acquireLock(file, id)
+    renameSync(lockPath, outside)
+    symlinkSync(outside, lockPath)
+    expect(handle.stillHeld()).toBe(false)
+    handle.release()
+    expect(readlinkSync(lockPath)).toBe(outside)
+    // Not recovered as a leaked lock while it is a link.
+    expect((await acquireError()).message).toContain("symbolic link")
+    expect(readlinkSync(lockPath)).toBe(outside)
+  })
+
+  it("to our own lock: the exit cleanup keeps the link", async () => {
+    const host = spawnHost(file, "")
+    await waitReady(host.stdout)
+    renameSync(lockPath, outside)
+    symlinkSync(outside, lockPath)
+    host.kill("SIGTERM")
+    expect(await exitWithin(host, 5000)).toBe(143)
+    expect(readlinkSync(lockPath)).toBe(outside)
   }, 15_000)
 })

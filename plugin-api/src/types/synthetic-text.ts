@@ -56,7 +56,8 @@
  * error in a row). The note on a tool result when the repeat breaker trips.
  *
  * Family `tool_result.*` (a tool result that core makes):
- * `tool_result.aborted`: `site` (`runtime` or `orphan`).
+ * `tool_result.aborted`: `site` (`runtime` or `orphan`), `reason?`
+ * (`lock_aborted`: an Edit stopped while it waited for its lock).
  * `tool_result.interrupted_by_stop`: no facts.
  * `tool_result.unknown_tool`: `name`, `plugin?` (a plugin tool name).
  * `tool_result.handler_error`: `detail`.
@@ -82,7 +83,11 @@
  * `tool_result.policy_rewrite_note`: `keys` (the shown changed input key
  * names, comma-joined, may be ""), `dropped` (count of keys not shown).
  * `tool_result.subprocess_overflow`: `maxBytes`, `detail`.
- * `tool_result.lock_timeout`, `tool_result.lock_failed`: `tool`, `detail`.
+ * `tool_result.lock_timeout`: `tool`, `detail`. `tool_result.lock_failed`:
+ * `tool`, `detail`, `reason?` (`lock_error`: no lock, or `lock_lost`: the lock
+ * was lost before the write. In the two cases the tool did not write),
+ * `noAccess?` (`true`: no permission to make the lock file in the folder),
+ * `newFile?` (`true`: with `lock_lost`, the tool did not create the new file).
  *
  * Family `user_media.*`:
  * `user_media.rejected`: `site`, `reason`, `modelId?`, `kind?`, `mimeType?`,
@@ -114,12 +119,19 @@
  * `tool_text.Write.written`: `path`. `tool_text.Write.error`: `detail`.
  * `tool_text.Write.missing_path`, `tool_text.Write.missing_content`: no
  * facts. `tool_text.Write.arg_not_string`: `key`, `got`.
- * `tool_text.Write.not_read`, `tool_text.Edit.not_read`: `path` (a file
- * not read in this session). `tool_text.Write.stale`,
- * `tool_text.Edit.stale`: `path`, `status` (`missing` or `changed`).
- * `tool_text.Edit.not_found`: `path`. `tool_text.Edit.multiple`: `count`,
+ * `tool_text.Write.not_read`, `tool_text.Edit.not_read`: `path` (a file with
+ * no current Read record), `state?` when a Read cannot help: `absent` (Edit
+ * only, the last Read found no file) or `unreadable` (Read cannot make a
+ * record, because of the type or the size), `similar?`. `tool_text.Write.stale`,
+ * `tool_text.Edit.stale`: `path`, `status` (`missing` or `changed`),
+ * `similar?`. `similar` is the path of another file with a similar name that a
+ * Read of `path` opens. It is set only when `path` has a record and is gone.
+ * `tool_text.Edit.not_found`: `path`, `crlf?` (`true` when old_string matches
+ * with CRLF line breaks). `tool_text.Edit.multiple`: `count`,
  * `path`. `tool_text.Edit.edited`: `path`, `replacements`.
- * `tool_text.Edit.error`: `detail`.
+ * `tool_text.Edit.error`: `detail`, `reason?` (`no_op` or `invalid_input`).
+ * Providers can ignore `reason` and render `detail` as before. Older core
+ * versions send only `detail`.
  * `tool_text.Glob.no_files`, `tool_text.Glob.missing_pattern`: no facts.
  * `tool_text.Glob.arg_not_string`: `key`, `got`. `tool_text.Glob.error`:
  * `detail`. `tool_text.Glob.timeout`: `ms`, `skippedDirs`.

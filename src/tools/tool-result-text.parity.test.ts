@@ -424,11 +424,11 @@ const DOC: Partial<Record<SyntheticKind, string[]>> = {
     "maxToolOutputBytes",
   ],
   "tool_output.streak": ["tool", "threshold"],
-  "tool_result.aborted": ["site"],
+  "tool_result.aborted": ["site", "reason?"],
   "tool_result.unknown_tool": ["name", "plugin?"],
   "tool_result.no_executor": ["name", "site"],
   "tool_result.lock_timeout": ["tool", "detail"],
-  "tool_result.lock_failed": ["tool", "detail"],
+  "tool_result.lock_failed": ["tool", "detail", "reason?", "noAccess?", "newFile?"],
   "tool_text.Bash.cd_no_dir": ["path"],
   "tool_text.Bash.output_cap": ["maxBytes"],
   "tool_text.Bash.timed_out": ["timeoutMs", "clamped?"],
@@ -455,10 +455,10 @@ const DOC: Partial<Record<SyntheticKind, string[]>> = {
   "tool_text.Write.missing_path": [],
   "tool_text.Write.missing_content": [],
   "tool_text.Write.arg_not_string": ["key", "got"],
-  "tool_text.Edit.not_found": ["path"],
+  "tool_text.Edit.not_found": ["path", "crlf?"],
   "tool_text.Edit.multiple": ["count", "path"],
   "tool_text.Edit.edited": ["path", "replacements"],
-  "tool_text.Edit.error": ["detail"],
+  "tool_text.Edit.error": ["detail", "reason?"],
   "tool_text.Glob.no_files": [],
   "tool_text.Glob.missing_pattern": [],
   "tool_text.Glob.arg_not_string": ["key", "got"],
@@ -520,6 +520,25 @@ describe.skipIf(!hasFixture)("tool result text parity table", () => {
           expect(["number", "string", "boolean"]).toContain(typeof value)
         }
       }
+    })
+  }
+})
+
+describe("tool_text.Edit.error: the optional reason fact", () => {
+  const kind = "tool_text.Edit.error"
+  const detail = "edit failed"
+
+  it("sends only detail when the caller omits the reason", () => {
+    const rec = recording(kind)
+    expect(T.editErrorText(rec.text, detail)).toBe(`STUB ${kind}`)
+    expect(rec.calls).toStrictEqual([{ kind, facts: { detail } }])
+  })
+
+  for (const reason of ["no_op", "invalid_input"] as const) {
+    it(`sends ${reason} with the original detail`, () => {
+      const rec = recording(kind)
+      expect(T.editErrorText(rec.text, detail, reason)).toBe(`STUB ${kind}`)
+      expect(rec.calls).toStrictEqual([{ kind, facts: { detail, reason } }])
     })
   }
 })

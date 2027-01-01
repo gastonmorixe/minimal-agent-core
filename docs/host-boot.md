@@ -137,6 +137,16 @@ Each executor has its own feedback tracker. All executors share the boot's
 plugin loader and tool presentation. `options.statusPort` replaces the boot
 `statusPort` for that executor.
 
+`options.fileTrackingStore` is the Read record of the session
+(`FileTrackingStore` from `@minimal-agent/core/host-kit/file-tracking-store`).
+With it, `Edit` and `Write` refuse an existing file that the session did not
+read, or a file that changed after its Read. `Write` of a new file needs no
+Read. Without it, `Edit` and `Write` change a file with no Read. Make one
+store for each session, give it to each executor of that session, and never
+share it between sessions. A store with no `dir` is in memory only. A host
+that gives a `dir` must show `store.openError`: the saved records cannot be
+read, so the store is empty and each change needs a new Read.
+
 `host.toolExecutor` is the executor for `host.defaultModelId`, made once at
 boot. Use it only for a host with one model and one session. The media
 context resolves the model by id only, the same as in the CLI.

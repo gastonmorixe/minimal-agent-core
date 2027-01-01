@@ -22,7 +22,7 @@
  * @module tools
  */
 
-import { existsSync, mkdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, resolve } from "node:path"
 
@@ -35,20 +35,31 @@ import { childRegistry, registerChild } from "../infra/child-registry.ts"
 import type { ImageBlock } from "../llm/canonical-messages.ts"
 import { decideReadFile, type ReadFileMediaContext } from "../media/read-file.ts"
 import type { ToolEnvPort } from "../sdk/tool-env.ts"
-import {
-  type FileTrackingStore,
-  normalizeTrackedPath,
-  statMetadata,
-} from "../session/file-tracking-store.ts"
+import type { FileTrackingStore } from "../session/file-tracking-store.ts"
 import { buildEditDiff, buildFileDiff } from "../utils/diff.ts"
 
 import { resolveBashTimeout } from "./bash-timeout.ts"
-import { _resetFileLockConfigForTests, withFileLock } from "./file-lock.ts"
+import { countEditMatches, type EditLines, editMatchLines } from "./edit-matches.ts"
+import type { EditReason } from "./edit-reason.ts"
+import { _resetFileLockConfigForTests, type FileLockGuard, withFileLock } from "./file-lock.ts"
+import {
+  commitSnapshot,
+  type FileSnapshot,
+  readForDisplay,
+  StaleFileError,
+} from "./file-observation.ts"
+import { decodeForEdit, matchesWithCrlf, renderTextRead, splitForWrite } from "./file-text.ts"
 import { buildFilesStatsReport, formatFilesStatsReport } from "./files-stats.ts"
 import { resolveGlobExecArgs } from "./glob-input.ts"
 import { walkGlobMatches } from "./glob-walk.ts"
 import { jsGrep } from "./grep-js.ts"
-import { resolveWhitespaceConfusablePath } from "./path-heal.ts"
+import { assertAliasValid, observedPath, readMutationSnapshot } from "./observed-path.ts"
+import {
+  clearReadRefusal,
+  noteReadRefusal,
+  noteVirtualRead,
+  refuseMutation,
+} from "./read-refusals.ts"
 import { BUILTIN_TOOL_NAMES, buildToolDefinitions, TOOL_SPECS } from "./tool-definitions.ts"
 import { prepareBuiltInToolInput } from "./tool-input.ts"
 import * as T from "./tool-result-text.ts"
@@ -192,9 +203,11 @@ export interface ToolDefinition {
  * { content: "Read error: ENOENT", is_error: true }
  * ```
  */
-export interface ToolExecResult {
+export interface ToolExecResult extends EditLines {
   /** Tool output as a string (multi-line allowed). */
   content: string
+  /** Machine-readable reason for an Edit refusal. */
+  reason?: EditReason
   /**
    * Optional non-text content blocks (currently images) to attach to the
    * `tool_result` ALONGSIDE `content`. Set by media-aware tools like `Read`
@@ -480,46 +493,23 @@ async function dispatch(
   switch (name) {
     case "Bash":
       return execBash(input, opts)
-    case "Read": {
-      const result = await execRead(input, opts)
-      if (opts.fileTrackingStore && typeof input.file_path === "string") {
-        // Record the observation on success AND on a genuinely-missing file
-        // (the read-observed-missing observation is what authorizes a later
-        // `Write` to CREATE the path). Other read failures (EACCES, IO) leave
-        // any prior observation untouched so a stale "present" record can't be
-        // downgraded to "missing" by an unreadable stat.
-        if (!result.is_error || !existsSync(input.file_path)) {
-          opts.fileTrackingStore.track(input.file_path)
-        }
-      }
-      return result
-    }
+    case "Read":
     case "Write":
-      return withFileLock("Write", input, opts, async () => {
-        const precondition = checkTrackedFilePrecondition(
-          opts.fileTrackingStore,
-          input.file_path,
-          "Write",
-          opts.text,
-        )
-        if (precondition) return precondition
-        const result = await execWrite(input, opts)
-        recordTrackedFileObservation(opts.fileTrackingStore, input.file_path, result)
-        return result
-      })
     case "Edit":
-      return withFileLock("Edit", input, opts, async () => {
-        const precondition = checkTrackedFilePrecondition(
-          opts.fileTrackingStore,
-          input.file_path,
-          "Edit",
-          opts.text,
+      try {
+        if (name === "Read") return await execRead(input, opts)
+        const path = observedPath(name, input.file_path as string, opts.fileTrackingStore)
+        // The lock would make the missing folder. With no folder, Edit can only refuse.
+        if (name === "Edit" && !existsSync(dirname(path.target))) {
+          return execMutation(name, input, opts, { ...path, lock: { stillHeld: () => false } })
+        }
+        return await withFileLock(name, { file_path: path.target }, opts, async (lock) =>
+          execMutation(name, input, opts, { ...path, lock }),
         )
-        if (precondition) return precondition
-        const result = await execEdit(input, opts)
-        recordTrackedFileObservation(opts.fileTrackingStore, input.file_path, result)
-        return result
-      })
+      } catch (error) {
+        const format = { Read: T.readErrorText, Write: T.writeErrorText, Edit: T.editErrorText }
+        return { content: format[name](opts.text, T.detailOf(error)), is_error: true }
+      }
     case "Glob":
       return execGlob(input, opts)
     case "Grep":
@@ -556,39 +546,83 @@ async function dispatch(
 // File tracking integration
 // ---------------------------------------------------------------------------
 
-function checkTrackedFilePrecondition(
-  store: FileTrackingStore | undefined,
-  filePath: unknown,
-  tool: "Edit" | "Write",
-  text: ToolExecOpts["text"],
-): ToolExecResult | null {
-  // No tracker wired → previous no-tracking behavior (unit tests, hosts that
-  // opt out). When a tracker IS present the precondition is enforced.
-  if (!store || typeof filePath !== "string" || filePath.length === 0) return null
-
-  // A Write to a path with nothing on disk is a CREATE — there is no file to
-  // overwrite, so no prior Read is required. This keeps the natural
-  // "write a brand-new file" flow working without a clunky read-ENOENT
-  // dance first (the tracker still records the observation on success).
-  const path = normalizeTrackedPath(filePath, store.cwd)
-  if (tool === "Write" && statMetadata(path) === null) return null
-
-  const tracked = store.lookup(filePath)
-  if (!tracked) {
-    return { content: T.notReadText(text, tool, filePath), is_error: true }
+type Commit = (content: string, result: ToolExecResult) => ToolExecResult
+class LockLostError extends Error {
+  constructor(readonly cause: { reason: "lock_lost"; newFile?: true }) {
+    super("Lost lock")
   }
-  const status = store.status(filePath)
-  if (status === "present" || status === undefined) return null
-  return { content: T.staleReadText(text, tool, filePath, status), is_error: true }
 }
 
-function recordTrackedFileObservation(
-  store: FileTrackingStore | undefined,
-  filePath: unknown,
-  result: ToolExecResult,
-): void {
-  if (store && !result.is_error && typeof filePath === "string" && filePath.length > 0) {
-    store.track(filePath)
+// Keep this synchronous so other tasks cannot run between the snapshot and commit.
+function execMutation(
+  tool: "Edit" | "Write",
+  input: Record<string, unknown>,
+  opts: ToolExecOpts,
+  path: ReturnType<typeof observedPath> & { lock: FileLockGuard },
+): ToolExecResult {
+  if (opts.signal?.aborted) return ABORTED_RESULT(opts)
+  const { target, display, lock } = path
+  const { fileTrackingStore: store, text } = opts
+  const tracked = store?.lookup(target)
+  const prior = tracked?.observation
+  const errorText = tool === "Edit" ? T.editErrorText : T.writeErrorText
+  const call = { tool, target, display, store, text, maxReadBytes: MAX_READ_BYTES }
+  try {
+    assertAliasValid(path)
+    let snapshot: FileSnapshot | null = null
+    if (store && !prior) {
+      // Never read an unobserved target to authorize a mutation. Even a dangling link occupies the name.
+      if (
+        tool === "Edit" ||
+        (tracked && !tracked.confirmedAbsent) ||
+        lstatSync(target, { throwIfNoEntry: false })
+      ) {
+        if (tracked?.confirmedAbsent && tool === "Write") throw new StaleFileError("changed")
+        return refuseMutation(call, "unread")
+      }
+    } else {
+      snapshot = readMutationSnapshot(target, prior)
+    }
+
+    const commit: Commit = (content, result) => {
+      if (opts.signal?.aborted) return ABORTED_RESULT(opts)
+      const assertHeld = () => {
+        const reason = "lock_lost"
+        if (!lock.stillHeld())
+          throw new LockLostError(snapshot ? { reason } : { reason, newFile: true })
+        assertAliasValid(path)
+      }
+      if (!snapshot) {
+        assertHeld()
+        mkdirSync(dirname(target), { recursive: true })
+      }
+      const observation = commitSnapshot(target, snapshot, content, assertHeld)
+      try {
+        store?.trackObserved(target, observation)
+      } catch {
+        const detail =
+          "File written but tracking failed. Read the file before taking further action."
+        try {
+          return { content: errorText(text, detail), is_error: true }
+        } catch {
+          return { content: detail, is_error: true }
+        }
+      }
+      return result
+    }
+    if (tool === "Write") return execWrite(input, opts, snapshot, commit)
+    if (!snapshot) throw new Error(`ENOENT: no such file or directory, open '${display}'`)
+    return execEdit(input, opts, display, snapshot.bytes, commit)
+  } catch (e) {
+    if (e instanceof LockLostError) {
+      return {
+        content: T.lockFailedText(text, tool, `Lost lock on ${display}`, e.cause),
+        is_error: true,
+        ...(tool === "Edit" ? { reason: "lock_lost" as const } : {}),
+      }
+    }
+    if (e instanceof StaleFileError) return refuseMutation(call, e.status)
+    return { content: errorText(text, T.detailOf(e)), is_error: true }
   }
 }
 
@@ -941,98 +975,52 @@ async function execRead(
   opts: ToolExecOpts,
 ): Promise<ToolExecResult> {
   if (opts.signal?.aborted) return ABORTED_RESULT(opts)
-  const requestedPath = input.file_path as string
+  const store = opts.fileTrackingStore
+  const { target: filePath, ...path } = observedPath("Read", input.file_path as string, store)
   const offset = (input.offset as number) ?? 0
   const limit = input.limit as number | undefined
+  const healedNote = () => (path.healed ? T.readWhitespaceText(opts.text, filePath) : "")
 
-  // Self-heal a whitespace-confusable path (e.g. macOS screenshots whose name
-  // carries a NARROW NO-BREAK SPACE that got normalized to a plain space).
-  const filePath = resolveWhitespaceConfusablePath(requestedPath) ?? requestedPath
-  const healedNote = filePath !== requestedPath ? T.readWhitespaceText(opts.text, filePath) : ""
-
-  // Size guard (B-045): both branches below slurp the whole file via
-  // readFileSync, which OOMs on a multi-GB file. Check the on-disk size BEFORE
-  // either read. On stat failure (e.g. missing file) skip the guard and let the
-  // existing readFileSync catch produce the normal "Read error" message.
+  // Capture bytes and identity together before any rendering or media callbacks.
+  let snapshot: ReturnType<typeof readForDisplay>
   try {
-    const st = statSync(filePath)
-    if (st.size > MAX_READ_BYTES) {
-      return {
-        content: healedNote + T.readTooLargeText(opts.text, (st.size / 1024 / 1024).toFixed(1), 50),
-        is_error: true,
-      }
-    }
-  } catch {
-    // Stat failed; fall through so the read path emits the canonical error.
-  }
-
-  // Media-aware branch. Read the raw bytes ONCE, let the (pure, provider-
-  // neutral) policy decide image-vs-text-vs-reject, and reuse the decoded
-  // bytes for the text path so there is no double read. Only engaged when the
-  // host threaded a media context (a multimodal model); otherwise we skip
-  // straight to the text path so text-only hosts and existing tests are
-  // unaffected.
-  if (opts.media) {
-    let bytes: Uint8Array
-    try {
-      bytes = await Bun.file(filePath).bytes()
-    } catch (e) {
-      return {
-        content: T.readErrorText(opts.text, T.detailOf(e)),
-        is_error: true,
-      }
-    }
-    const decision = await decideReadFile(bytes, opts.media, opts.text)
-    if (decision.kind === "image") {
-      return { content: healedNote + decision.summary, blocks: [decision.block] }
-    }
-    if (decision.kind === "rejected") {
-      // Informational, not a hard error: a clear message + next step beats
-      // is_error:true (which nudges the model to pointlessly retry Read).
-      return { content: healedNote + decision.message }
-    }
-    // decision.kind === "text": fall through, decoding the bytes we already
-    // hold instead of re-reading from disk.
-    return renderTextRead(new TextDecoder().decode(bytes), offset, limit, healedNote)
-  }
-
-  try {
-    const content = await Bun.file(filePath).text()
-    return renderTextRead(content, offset, limit, healedNote)
+    snapshot = readForDisplay(filePath, MAX_READ_BYTES)
   } catch (e) {
-    return {
-      content: T.readErrorText(opts.text, T.detailOf(e)),
-      is_error: true,
+    const error = e as NodeJS.ErrnoException & { size?: number }
+    if (error.code === "EFBIG") noteVirtualRead(store, filePath)
+    if (error.code === "EFBIG" && error.size !== undefined) {
+      const size = (error.size / 1024 / 1024).toFixed(1)
+      return { content: healedNote() + T.readTooLargeText(opts.text, size, 50), is_error: true }
     }
+    return { content: T.readErrorText(opts.text, T.detailOf(e)), is_error: true }
   }
-}
-
-/**
- * Render the cat -n text body for a fully-read file. Extracted so the
- * media-aware and text-only branches of {@link execRead} share one
- * implementation (and the offset/limit/_truncCtx contract stays in one place).
- */
-function renderTextRead(
-  content: string,
-  offset: number,
-  limit: number | undefined,
-  healedNote: string,
-): ToolExecResult {
-  const allLines = content.split("\n")
-  const start = offset
-  const end = limit ? start + limit : allLines.length
-  const slice = allLines.slice(start, end)
-
-  // Return with line numbers (cat -n style)
-  const numbered = slice.map((line, i) => `${start + i + 1}\t${line}`).join("\n")
-  return {
-    content: healedNote + numbered,
-    _truncCtx: {
-      totalBytes: Buffer.byteLength(content, "utf8"),
-      totalLines: allLines.length,
-      startLine: start,
-    },
+  if (!snapshot) {
+    store?.trackObserved(filePath, null)
+    const detail = `ENOENT: no such file or directory, open '${filePath}'`
+    return { content: T.readErrorText(opts.text, detail), is_error: true }
   }
+
+  const { bytes, observation } = snapshot
+  if (!observation) {
+    store?.invalidateObservation(filePath)
+    noteVirtualRead(store, filePath)
+  }
+  const note = healedNote()
+  const decision = opts.media ? await decideReadFile(bytes, opts.media, opts.text) : undefined
+  // A rejection is informational, but does not authorize a later mutation.
+  if (decision?.kind === "rejected") {
+    noteReadRefusal(store, filePath, observation)
+    return { content: note + decision.message }
+  }
+  const result =
+    decision?.kind === "image"
+      ? { content: note + decision.summary, blocks: [decision.block] }
+      : renderTextRead(new TextDecoder().decode(bytes), offset, limit, note)
+  if (observation) {
+    store?.trackObserved(filePath, observation, path.requested)
+    clearReadRefusal(store, filePath)
+  }
+  return result
 }
 
 /**
@@ -1044,35 +1032,21 @@ function renderTextRead(
  *   - `content` - Full file content
  *   - `contents` - Alias for `content` (Cursor-compatible)
  */
-async function execWrite(
+function execWrite(
   input: Record<string, unknown>,
   opts: ToolExecOpts,
-): Promise<ToolExecResult> {
-  if (opts.signal?.aborted) return ABORTED_RESULT(opts)
+  snapshot: FileSnapshot | null,
+  commit: Commit,
+): ToolExecResult {
   const args = resolveWriteExecArgs(input, opts.text)
   if (!args.ok) return { content: args.error, is_error: true }
-
-  try {
-    // Ensure parent directory exists
-    mkdirSync(dirname(args.filePath), { recursive: true })
-
-    const file = Bun.file(args.filePath)
-    const before = (await file.exists()) ? await file.text() : ""
-    await Bun.write(args.filePath, args.content)
-    const isNew = before === ""
-    const patch = isNew
-      ? buildFileDiff(args.filePath, "", args.content)
-      : buildFileDiff(args.filePath, before, args.content)
-    return {
-      content: T.writeWrittenText(opts.text, args.filePath),
-      ...(patch ? { _displayPatch: patch, _displayNewFile: isNew } : {}),
-    }
-  } catch (e) {
-    return {
-      content: T.writeErrorText(opts.text, T.detailOf(e)),
-      is_error: true,
-    }
-  }
+  const before = snapshot ? new TextDecoder().decode(snapshot.bytes) : ""
+  const { bom, body } = splitForWrite(snapshot?.bytes, args.content)
+  const patch = buildFileDiff(args.filePath, before, body)
+  return commit(bom + body, {
+    content: T.writeWrittenText(opts.text, args.filePath),
+    ...(patch ? { _displayPatch: patch, _displayNewFile: before === "" } : {}),
+  })
 }
 
 /**
@@ -1088,56 +1062,57 @@ async function execWrite(
  *   - `new_string` - Replacement text
  *   - `replace_all` - If true, replace all matches (default: false)
  */
-async function execEdit(
+function execEdit(
   input: Record<string, unknown>,
   opts: ToolExecOpts,
-): Promise<ToolExecResult> {
-  if (opts.signal?.aborted) return ABORTED_RESULT(opts)
-  const requestedPath = input.file_path as string
+  filePath: string,
+  bytes: Buffer,
+  commit: Commit,
+): ToolExecResult {
   const oldString = input.old_string as string
   const newString = input.new_string as string
   const replaceAll = (input.replace_all as boolean) ?? false
 
-  // Self-heal a whitespace-confusable path (see resolveWhitespaceConfusablePath).
-  const filePath = resolveWhitespaceConfusablePath(requestedPath) ?? requestedPath
+  // Keep the BOM outside Read-visible text. Reject malformed bytes before rewriting the file.
+  const { bom, before } = decodeForEdit(bytes, filePath)
+  const rejectInput = (reason: "no_op" | "invalid_input", detail: string): ToolExecResult => ({
+    content: T.editErrorText(opts.text, detail, reason),
+    is_error: true,
+    reason,
+  })
+  if (oldString === "") return rejectInput("invalid_input", "old_string must not be empty")
+  if (oldString === newString) {
+    return rejectInput("no_op", "new_string must differ from old_string")
+  }
+  if (!oldString.isWellFormed() || !newString.isWellFormed()) {
+    return rejectInput("invalid_input", "old_string and new_string must be well-formed UTF-16")
+  }
 
-  try {
-    let content = await Bun.file(filePath).text()
-    const count = content.split(oldString).length - 1
+  const count = countEditMatches(before, oldString, replaceAll)
+  if (count === 0) {
+    const content = T.editNotFoundText(opts.text, filePath, matchesWithCrlf(before, oldString))
+    return { content, is_error: true, reason: "absent" }
+  }
 
-    if (count === 0) {
-      return {
-        content: T.editNotFoundText(opts.text, filePath),
-        is_error: true,
-      }
-    }
-
-    if (!replaceAll && count > 1) {
-      return {
-        content: T.editMultipleText(opts.text, count, filePath),
-        is_error: true,
-      }
-    }
-
-    const before = content
-    if (replaceAll) {
-      content = content.split(oldString).join(newString)
-    } else {
-      content = content.replace(oldString, newString)
-    }
-
-    await Bun.write(filePath, content)
-    const patch = buildEditDiff(filePath, before, oldString, newString, replaceAll)
+  if (!replaceAll && count > 1) {
     return {
-      content: T.editEditedText(opts.text, filePath, replaceAll ? count : 1),
-      ...(patch ? { _displayPatch: patch } : {}),
-    }
-  } catch (e) {
-    return {
-      content: T.editErrorText(opts.text, T.detailOf(e)),
+      content: T.editMultipleText(opts.text, count, filePath),
       is_error: true,
+      reason: "ambiguous",
     }
   }
+
+  const content = replaceAll
+    ? before.split(oldString).join(newString)
+    : before.replace(oldString, () => newString)
+
+  // Build the result first so a preview or text error cannot mask a successful write.
+  const patch = buildEditDiff(filePath, before, oldString, newString, replaceAll)
+  const result = {
+    content: T.editEditedText(opts.text, filePath, replaceAll ? count : 1),
+    ...(patch ? { _displayPatch: patch, ...editMatchLines(before, oldString, count) } : {}),
+  }
+  return commit(bom + content, result)
 }
 
 /**

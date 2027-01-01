@@ -435,7 +435,14 @@
           "findings": [],
           "outcome": {
             "bodyEnd": 47,
-            "annotations": []
+            "annotations": [],
+            "data": {
+              "v": 1,
+              "matches": 1,
+              "lines": [
+                2
+              ]
+            }
           }
         }
       }
@@ -487,7 +494,11 @@
           "findings": [],
           "outcome": {
             "bodyEnd": 28,
-            "annotations": []
+            "annotations": [],
+            "data": {
+              "v": 1,
+              "newFile": true
+            }
           }
         }
       }
@@ -612,7 +623,14 @@
                 "start": 49,
                 "end": 121
               }
-            ]
+            ],
+            "data": {
+              "v": 1,
+              "matches": 1,
+              "lines": [
+                1
+              ]
+            }
           }
         }
       }

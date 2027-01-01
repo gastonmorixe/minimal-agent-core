@@ -25,9 +25,10 @@ export function detailOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** `tool_result.aborted` with `site: "runtime"`. */
-export function abortedText(text: Text): string {
-  return say(text, "tool_result.aborted", { site: "runtime" })
+/** `tool_result.aborted` with `site: "runtime"`. `reason`: an Edit that waited for its lock. */
+export function abortedText(text: Text, reason?: "lock_aborted"): string {
+  const site = "runtime"
+  return say(text, "tool_result.aborted", reason === undefined ? { site } : { site, reason })
 }
 
 /** `tool_result.unknown_tool`. */
@@ -92,9 +93,9 @@ export function writeErrorText(text: Text, detail: string): string {
   return say(text, "tool_text.Write.error", { detail })
 }
 
-/** `tool_text.Edit.not_found`. */
-export function editNotFoundText(text: Text, path: string): string {
-  return say(text, "tool_text.Edit.not_found", { path })
+/** `tool_text.Edit.not_found`. `crlf` is a fact only when old_string matches with CRLF. */
+export function editNotFoundText(text: Text, path: string, crlf = false): string {
+  return say(text, "tool_text.Edit.not_found", crlf ? { path, crlf } : { path })
 }
 
 /** `tool_text.Edit.multiple`. */
@@ -107,9 +108,13 @@ export function editEditedText(text: Text, path: string, replacements: number): 
   return say(text, "tool_text.Edit.edited", { path, replacements })
 }
 
-/** `tool_text.Edit.error`. */
-export function editErrorText(text: Text, detail: string): string {
-  return say(text, "tool_text.Edit.error", { detail })
+/** `tool_text.Edit.error` with an optional reason. */
+export function editErrorText(
+  text: Text,
+  detail: string,
+  reason?: "no_op" | "invalid_input",
+): string {
+  return say(text, "tool_text.Edit.error", reason === undefined ? { detail } : { detail, reason })
 }
 
 /** `tool_text.Glob.timeout`. */
@@ -172,9 +177,14 @@ export function lockTimeoutText(text: Text, tool: string, detail: string): strin
   return say(text, "tool_result.lock_timeout", { tool, detail })
 }
 
-/** `tool_result.lock_failed`. */
-export function lockFailedText(text: Text, tool: string, detail: string): string {
-  return say(text, "tool_result.lock_failed", { tool, detail })
+/** `tool_result.lock_failed`: no lock (`lock_error`), or the lock was lost before the write. */
+export function lockFailedText(
+  text: Text,
+  tool: string,
+  detail: string,
+  cause: { reason?: "lock_error" | "lock_lost"; noAccess?: true; newFile?: true } = {},
+): string {
+  return say(text, "tool_result.lock_failed", { tool, detail, ...cause })
 }
 
 /** Facts of `tool_output.truncated`. Data only: the hint is the provider's text. */
@@ -231,24 +241,35 @@ export function previewTagText(
   return say(text, "tool_output.preview", facts)
 }
 
-/** `tool_text.<Tool>.not_read`: Edit or Write on a file not read in this session. */
-export function notReadText(text: Text, tool: "Edit" | "Write", path: string): string {
-  return say(text, tool === "Edit" ? "tool_text.Edit.not_read" : "tool_text.Write.not_read", {
-    path,
-  })
+/**
+ * `tool_text.<Tool>.not_read`: Edit or Write on a file with no current record.
+ * `cause` has a fact only when a Read of this path cannot help: the last Read
+ * found no file (`absent`), Read cannot make a record for it (`unreadable`), or
+ * a Read opens the file `similar`.
+ */
+export function notReadText(
+  text: Text,
+  tool: "Edit" | "Write",
+  path: string,
+  cause: { state?: "absent" | "unreadable"; similar?: string } = {},
+): string {
+  const kind = tool === "Edit" ? "tool_text.Edit.not_read" : "tool_text.Write.not_read"
+  return say(text, kind, { path, ...cause })
 }
 
-/** `tool_text.<Tool>.stale`: the file is missing or changed since it was read. */
+/**
+ * `tool_text.<Tool>.stale`: the file is missing or changed since it was read.
+ * `similar` is a fact only when a Read of a missing file opens that other file.
+ */
 export function staleReadText(
   text: Text,
   tool: "Edit" | "Write",
   path: string,
   status: "missing" | "changed",
+  similar?: string,
 ): string {
-  return say(text, tool === "Edit" ? "tool_text.Edit.stale" : "tool_text.Write.stale", {
-    path,
-    status,
-  })
+  const kind = tool === "Edit" ? "tool_text.Edit.stale" : "tool_text.Write.stale"
+  return say(text, kind, similar === undefined ? { path, status } : { path, status, similar })
 }
 
 /** `tool_text.FilesStats.empty`: the lines of an empty report, before the totals. */

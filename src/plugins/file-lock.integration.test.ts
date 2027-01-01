@@ -8,7 +8,7 @@
  * `handlers/lock_status.test.ts`.
  */
 
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -92,29 +92,36 @@ describe.skipIf(!siblingPluginPresent("ma-file-lock-plugin"))(
       expect(parsed.root).toBe(dir)
     })
 
-    it("dispatch LockStatus action=clear-stale prunes a stale lock", async () => {
+    it("dispatch LockStatus action=clear-stale keeps a fresh cut lock and prunes an old one", async () => {
       const loader = await PluginLoader.load({
         embeddedDir: PROJECT_ROOT,
         roots: { embedded: [SIBLING_ROOT] },
         coreToolNames: new Set(["Bash", "Read", "Write", "Edit", "Glob", "Grep"]),
         sessionId: "test-session-flock-3",
       })
-      // Plant a corrupt lock (always considered stale).
       const f = join(dir, "corrupt.txt")
-      writeFileSync(lockPathFor(f), "this is not json")
+      writeFileSync(lockPathFor(f), '{"v":1,"harness"')
+      const clearStale = async () => {
+        const result = await loader.dispatch(
+          {
+            type: "tool",
+            name: "LockStatus",
+            input: { action: "clear-stale", path: dir, format: "json" },
+            tool_use_id: "tu-2",
+          },
+          dir,
+        )
+        if (result?.kind !== "tool_result") throw new Error("wrong kind")
+        expect(result.is_error).toBeFalsy()
+      }
+
+      // Its owner can be between the create and the write.
+      await clearStale()
       expect(existsSync(lockPathFor(f))).toBe(true)
 
-      const result = await loader.dispatch(
-        {
-          type: "tool",
-          name: "LockStatus",
-          input: { action: "clear-stale", path: dir, format: "json" },
-          tool_use_id: "tu-2",
-        },
-        dir,
-      )
-      if (result?.kind !== "tool_result") throw new Error("wrong kind")
-      expect(result.is_error).toBeFalsy()
+      const old = new Date(Date.now() - 24 * 60 * 60_000)
+      utimesSync(lockPathFor(f), old, old)
+      await clearStale()
       expect(existsSync(lockPathFor(f))).toBe(false)
     })
   },

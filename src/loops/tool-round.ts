@@ -94,7 +94,13 @@ import {
   rawOutputAnnotation,
   replaceBodyClearAnnotations,
 } from "./tool-outcome-annotations.ts"
-import { errorWhenEmpty, finalizeOutcome, joinOutcome } from "./tool-outcome-finalize.ts"
+import {
+  afterPreOutcome,
+  errorWhenEmpty,
+  finalizeOutcome,
+  joinOutcome,
+  observerData,
+} from "./tool-outcome-finalize.ts"
 import { liftBuiltIn, liftClamped, liftText } from "./tool-outcome-lift.ts"
 import type { TextRenderer, ToolResultChainEntry } from "./tool-result-chain.ts"
 import { hasChainPhase, runChainPhase, sidebandMark } from "./tool-result-chain-glue.ts"
@@ -480,7 +486,7 @@ export async function executeToolRound(
         droppedKinds,
       },
     )
-    o = r.outcome
+    o = phase === "pre-outcome" ? afterPreOutcome(tool.name, o, r.outcome) : r.outcome
     isError = o.isError
     return r.stage
   }
@@ -869,6 +875,12 @@ export async function executeToolRound(
           // cannot use the clamp parts keeps `content` as the body and
           // emits `tool-outcome.lift-fallback` (lead decision L7).
           o = liftBuiltIn(result, {
+            toolName: tool.name,
+            // The record keeps the model input. The path does not affect the lines.
+            inputChanged: changedInputKeys(
+              normalizeToolInput(tool.name, modelInput),
+              execInput,
+            ).some((key) => key !== "file_path"),
             text: R,
             onFallback: (reason) =>
               ctx.diagnostics?.warn("tool-outcome.lift-fallback", "", { tool: tool.name, reason }),
@@ -1075,7 +1087,7 @@ export async function executeToolRound(
                     ? { kind: s.kind, attrs: s.attrs, start: s.start, end: s.end }
                     : { kind: s.kind, start: s.start, end: s.end },
                 ),
-                ...("data" in o.body && o.body.data !== undefined ? { data: o.body.data } : {}),
+                ...observerData(tool.name, "data" in o.body ? o.body.data : undefined),
               },
             }
           : {}),

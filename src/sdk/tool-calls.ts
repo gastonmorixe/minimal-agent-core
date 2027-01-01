@@ -22,6 +22,7 @@ import { type Diagnostics, processDiagnostics } from "../diagnostics/hub.ts"
 import { errorResultText } from "../llm/error-result-text.ts"
 import type { ToolResultBlock, ToolUseBlock } from "../llm/messages.ts"
 import type { FaultyToolInput } from "../llm/transport/types.ts"
+import { observerData } from "../loops/tool-outcome-finalize.ts"
 import { malformedInputText } from "../tools/tool-result-text.ts"
 
 import type { AgentEvent } from "./events.ts"
@@ -244,7 +245,7 @@ export function deliverToolResult(
     inputSummary,
     outputSummary: summarizeToolOutput(result.content),
     // Metadata for the host. The keys are absent (not undefined) when empty.
-    ...(outcome?.data !== undefined ? { data: outcome.data } : {}),
+    ...observerData(tool.name, outcome?.data),
     ...(outcome !== undefined && outcome.annotations.length > 0
       ? {
           annotations: outcome.annotations.map(({ kind, attrs }) =>

@@ -81,6 +81,7 @@ import {
 } from "../plugins/plugin-prompt-resolution.ts"
 import type { ToolExecutor, ToolRegistry } from "../sdk/ports.ts"
 import { loadBlobStoreConfig } from "../session/blob-store.ts"
+import type { FileTrackingStore } from "../session/file-tracking-store.ts"
 import { getSessionId } from "../session/session-id.ts"
 import { ToolFeedbackTracker } from "../tools/feedback-tracker.ts"
 import { BUILTIN_TOOL_NAMES } from "../tools/tool-definitions.ts"
@@ -183,6 +184,15 @@ export interface ToolExecutorForOptions {
   readonly statusPort?: StatusPort
   /** Provider of the model, for the media limits. Absent: the model id alone selects them. */
   readonly providerId?: string
+  /**
+   * The Read record of the session. With it, `Edit` and `Write` refuse an
+   * existing file that the session did not read, or a file that changed after
+   * its Read. `Write` of a new file needs no Read. Give the same store to each
+   * executor of one session, and never share it between sessions. A host that
+   * gives the store a `dir` must show its `openError`. Default: none, so
+   * `Edit` and `Write` change a file with no Read.
+   */
+  readonly fileTrackingStore?: FileTrackingStore
 }
 
 /** One loaded manifest plugin. */
@@ -448,7 +458,7 @@ export async function bootHost(options: HostBootOptions = {}): Promise<BootedHos
       model: modelId,
       providerId: opts.providerId,
       store: null,
-      fileTrackingStore: null,
+      fileTrackingStore: opts.fileTrackingStore ?? null,
       lifecycle,
       ...(statusPort ? { statusPort } : {}),
     })

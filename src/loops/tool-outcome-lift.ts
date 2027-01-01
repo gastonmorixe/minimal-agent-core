@@ -19,12 +19,14 @@
 
 import type { HostHints, ToolOutcome } from "../../plugin-api/src/types/tool-outcome.ts"
 import type { SyntheticTextResolver } from "../agent/synthetic-text.ts"
+import { isEditReason } from "../tools/edit-reason.ts"
 import type { ToolExecResult } from "../tools/tools.ts"
 import {
   joinTruncationParts,
   type TruncationFacts,
   type TruncationParts,
 } from "../tools/truncation-parts.ts"
+import { diffLineCounts } from "../utils/diff.ts"
 
 import { outputTruncatedFromParts } from "./tool-outcome-annotations.ts"
 
@@ -93,6 +95,13 @@ export type LiftFallbackReason = "missing" | "malformed" | "content-mismatch" | 
 
 /** Inputs of {@link liftBuiltIn}. */
 export interface LiftBuiltInOptions extends LiftRenderOptions {
+  /** Name from built-in dispatch, not from the result or its clamp facts. */
+  readonly toolName?: string
+  /**
+   * True when the tool ran with another text input than the model sent (a hook
+   * or a repair). A replay reads the model input, so change data does not fit it.
+   */
+  readonly inputChanged?: boolean
   /**
    * Called when the lift falls back to `content` as the body text with no
    * annotation. The tool round records it (for example as a diagnostic).
@@ -140,6 +149,46 @@ function isPartsShape(v: unknown): v is TruncationParts {
  * after the lift (D5, C-9).
  */
 export function liftBuiltIn(result: ToolExecResult, opts: LiftBuiltInOptions): ToolOutcome {
+  const outcome = liftBuiltInContent(result, opts)
+  if (opts.toolName === "Edit" && result.is_error === true && outcome.isError) {
+    const reason = result.reason
+    if (isEditReason(reason)) outcome.body = { ...outcome.body, data: { reason } }
+  }
+  if (outcome.isError || outcome.aborted || opts.inputChanged === true) return outcome
+  const data = changeData(result, opts.toolName)
+  if (data !== undefined) outcome.body = { ...outcome.body, data }
+  return outcome
+}
+
+/**
+ * The data that the record keeps for a completed Edit or Write, so a resumed
+ * session can number and label the text that it has from the tool input.
+ *
+ * PRIVACY: a session record can leave the computer. The data holds numbers and
+ * booleans only, never text of the file and never its path, because the model
+ * possibly never read that text.
+ *
+ * - Edit: `{ v: 1, matches, lines }`. `lines` has the old start line of each
+ *   match. The new start line follows from the line breaks in the input.
+ * - Write on a file with text: `{ v: 1, added, removed }`, two line counts.
+ *   No data when the diff is partial, because its rows do not give the counts.
+ * - Write of a new file: `{ v: 1, newFile: true }`.
+ */
+function changeData(
+  result: ToolExecResult,
+  toolName: string | undefined,
+): Record<string, number | boolean | number[]> | undefined {
+  if (toolName === "Edit" && result._editLines !== undefined) {
+    return { v: 1, matches: result._editLines.length, lines: result._editLines }
+  }
+  if (toolName !== "Write" || !result._displayPatch) return undefined
+  if (result._displayNewFile === true) return { v: 1, newFile: true }
+  const counts = diffLineCounts(result._displayPatch)
+  return counts === undefined ? undefined : { v: 1, ...counts }
+}
+
+/** Select the body and annotations before attaching tool-specific data. */
+function liftBuiltInContent(result: ToolExecResult, opts: LiftBuiltInOptions): ToolOutcome {
   const { onFallback, ...rest } = opts
   const hostHints: HostHints | undefined =
     rest.hostHints ??

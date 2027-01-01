@@ -9,7 +9,7 @@
  * @module host-public/host-boot.test
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -23,6 +23,7 @@ import { defaultCapabilities } from "../llm/capabilities.ts"
 import { clearModelRegistry, clearProviderRegistry, registerModel } from "../llm/model-registry.ts"
 import { clearProviderPlugins } from "../llm/provider-plugin.ts"
 import { TOOL_HANDLER_BODY, toolManifest, writePackage } from "../plugins/loader.fixtures.ts"
+import { FileTrackingStore } from "../session/file-tracking-store.ts"
 import {
   fixtureSyntheticTextResolver,
   textFixturesPresent,
@@ -309,6 +310,49 @@ describe("bootHost", () => {
     })
     expect(session.opened).toContainEqual({ phase: "running_tool", toolName: "hb_status_tool" })
     expect(boot.opened).toHaveLength(before)
+  })
+
+  it("gives the tools the fileTrackingStore option, and no store without it", async () => {
+    const host = await bootHost(bootOptions(layout()))
+    const write = async (executor: typeof host.toolExecutor, path: string) => {
+      const input = { file_path: path, content: "new" }
+      return (await executor.execute({ type: "tool_use", id: "toolu_hbf1", name: "Write", input }))
+        .isError
+    }
+    const edit = async (executor: typeof host.toolExecutor, path: string) => {
+      const input = { file_path: path, old_string: "old", new_string: "edited" }
+      return (await executor.execute({ type: "tool_use", id: "toolu_hbf3", name: "Edit", input }))
+        .isError
+    }
+    const file = join(root, "tracked.txt")
+    writeFileSync(file, "old")
+
+    // No option: the same as before the option, so Edit and Write need no Read.
+    const plain = host.toolExecutorFor(host.defaultModelId)
+    expect(await edit(plain, file)).toBe(false)
+    expect(readFileSync(file, "utf8")).toBe("edited")
+    expect(await write(plain, file)).toBe(false)
+    expect(readFileSync(file, "utf8")).toBe("new")
+
+    // Two executors with one store share one Read record.
+    writeFileSync(file, "old")
+    const options = { fileTrackingStore: new FileTrackingStore({ sid: "hb-files" }) }
+    const first = host.toolExecutorFor(host.defaultModelId, options)
+    const second = host.toolExecutorFor("hb-other-model", options)
+    expect(await write(first, file)).toBe(true)
+    expect(await edit(first, file)).toBe(true)
+    expect(readFileSync(file, "utf8")).toBe("old")
+    const read = { type: "tool_use" as const, id: "toolu_hbf2", name: "Read" }
+    expect((await first.execute({ ...read, input: { file_path: file } })).isError).toBe(false)
+    expect(await edit(second, file)).toBe(false)
+    expect(readFileSync(file, "utf8")).toBe("edited")
+    expect(await write(second, file)).toBe(false)
+    expect(readFileSync(file, "utf8")).toBe("new")
+
+    // There is nothing to replace, so Write of a new file needs no Read.
+    const fresh = join(root, "fresh.txt")
+    expect(await write(first, fresh)).toBe(false)
+    expect(readFileSync(fresh, "utf8")).toBe("new")
   })
 
   it.skipIf(!textFixturesPresent())(

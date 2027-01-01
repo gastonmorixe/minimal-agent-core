@@ -13,6 +13,7 @@
       ".oxlintrc.json",
       "typedoc.json",
       "tsdoc.json",
+      "!src/agent/tool-outcome.golden.json",
       "!private/**",
       "!tmp/**"
     ]

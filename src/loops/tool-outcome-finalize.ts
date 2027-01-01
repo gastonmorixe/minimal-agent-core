@@ -18,8 +18,81 @@
  * @module loops/tool-outcome-finalize
  */
 
+import { isDeepStrictEqual } from "node:util"
+
 import type { ToolAnnotation, ToolOutcome } from "../../plugin-api/src/types/tool-outcome.ts"
 import { EMPTY_ERROR_RESULT_TEXT } from "../llm/error-result-text.ts"
+import { type EditReason, isEditReason } from "../tools/edit-reason.ts"
+
+/** Only Edit refusals have a core-owned reason field. */
+function hasEditReason(data: unknown): data is { reason: EditReason } {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data) &&
+    "reason" in data &&
+    isEditReason(data.reason)
+  )
+}
+
+/** True for a non-null object that is not an array. */
+function isRecord(data: unknown): data is Record<string, unknown> {
+  return typeof data === "object" && data !== null && !Array.isArray(data)
+}
+
+/** The outcome with other data, or with no data when `rest` is empty. */
+function withData(after: ToolOutcome, rest: Record<string, unknown>): ToolOutcome {
+  const { body } = after
+  return {
+    ...after,
+    body: Object.keys(rest).length ? { ...body, data: rest } : { text: body.text },
+  }
+}
+
+/**
+ * A recovered Edit must not carry its original refusal into the view or
+ * record, and a change that a stage made a failure must not carry its line data.
+ */
+export function afterPreOutcome(
+  tool: string,
+  before: ToolOutcome,
+  after: ToolOutcome,
+): ToolOutcome {
+  if (before.isError === after.isError) return after
+  if (!("data" in before.body) || !("data" in after.body)) return after
+  const original = before.body.data
+  const data = after.body.data
+  if (after.isError) {
+    if ((tool !== "Edit" && tool !== "Write") || !isRecord(original) || !isRecord(data))
+      return after
+    // A stage gets a clone, so compare by value.
+    if (Object.keys(original).some((key) => !isDeepStrictEqual(data[key], original[key]))) {
+      return after
+    }
+    return withData(
+      after,
+      Object.fromEntries(Object.entries(data).filter(([key]) => !Object.hasOwn(original, key))),
+    )
+  }
+  if (tool !== "Edit") return after
+  if (!hasEditReason(original) || !hasEditReason(data) || data.reason !== original.reason) {
+    return after
+  }
+  const { reason: _reason, ...rest } = data
+  return withData(after, rest)
+}
+
+/** Give the view and SDK event independent deep copies of Edit and Write data. */
+export function observerData(tool: string, data: unknown): { data?: unknown } {
+  if (data === undefined) return {}
+  if (tool !== "Edit" && tool !== "Write") return { data }
+  try {
+    return { data: structuredClone(data) }
+  } catch {
+    // Plugin data with no clone form (for example a function). Core data always has one.
+    return { data }
+  }
+}
 
 /** Position of one annotation in the finalized text (SPEC D8 rule 2). */
 export interface ToolOutcomeSpan {
@@ -83,5 +156,5 @@ export function errorWhenEmpty<O extends JoinableOutcome & { media?: readonly un
   outcome: O,
 ): O {
   if (outcome.media?.length || joinOutcome(outcome).trim() !== "") return outcome
-  return { ...outcome, body: { text: EMPTY_ERROR_RESULT_TEXT }, annotations: [] }
+  return { ...outcome, body: { ...outcome.body, text: EMPTY_ERROR_RESULT_TEXT }, annotations: [] }
 }

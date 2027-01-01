@@ -20,6 +20,7 @@ import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synth
 import { type AliasedString, jsonTypeName } from "./glob-input.ts"
 import {
   writeArgNotStringText,
+  writeErrorText,
   writeMissingContentText,
   writeMissingPathText,
 } from "./tool-result-text.ts"
@@ -104,6 +105,12 @@ export function resolveWriteExecArgs(
   }
   if (contentArg.status === "missing") {
     return { ok: false, error: writeMissingContentText(text) }
+  }
+  // The write would change a lone surrogate to U+FFFD.
+  if (!contentArg.value.isWellFormed()) {
+    const detail =
+      "content must be well-formed UTF-16. Correct the input before you send Write again."
+    return { ok: false, error: writeErrorText(text, detail) }
   }
 
   return {

@@ -1,7 +1,20 @@
 /** Durable per-session tracking of files touched by tools. */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs"
 import { dirname, isAbsolute, normalize, resolve } from "node:path"
+
+import { processDiagnostics } from "../diagnostics/hub.ts"
+import { currentDiagnosticsScope } from "../diagnostics/run-scope.ts"
 
 import { assertSafeSessionId, isSafeSessionId } from "./session-id-safety.ts"
 
@@ -16,21 +29,38 @@ export interface FileMetadata {
   mtimeNs?: string
 }
 
+/** Metadata and digest from the same file read. IDs retain the full stat precision. */
+export interface FileObservation extends FileMetadata {
+  deviceId: string
+  inodeId: string
+  /** Lowercase SHA256 hex digest of the raw bytes. */
+  sha256: string
+}
+
 export interface FileTrackingRecord {
   path: string
   metadata: FileMetadata | null
+  observation?: FileObservation
+  /** Only an explicit observation can confirm absence. A failed stat cannot. */
+  confirmedAbsent?: true
   recordedAt: string
 }
 
 export interface TrackedFile {
   path: string
   metadata: FileMetadata | null
+  observation?: FileObservation
+  confirmedAbsent?: true
   recordedAt: string
 }
 
 export interface FileTrackingStoreOptions {
   sid: string
-  dir: string
+  /**
+   * The sessions folder. Only an omitted value gives a memory-only store, which
+   * uses no file. An empty string does not: it names the current directory.
+   */
+  dir?: string
   cwd?: string
 }
 
@@ -92,19 +122,64 @@ function sameMetadata(a: FileMetadata | null, b: FileMetadata | null): boolean {
   )
 }
 
+function isMetadata(value: unknown): value is FileMetadata {
+  if (!value || typeof value !== "object") return false
+  const { size, dev, ino, mtimeMs, mtimeNs } = value as Partial<FileMetadata>
+  return (
+    typeof size === "number" &&
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    Number.isInteger(dev) &&
+    Number.isInteger(ino) &&
+    Number.isFinite(mtimeMs) &&
+    (mtimeNs === undefined || (typeof mtimeNs === "string" && /^-?\d+$/.test(mtimeNs)))
+  )
+}
+
+function matchesId(id: unknown, numeric: number): boolean {
+  return typeof id === "string" && /^(0|[1-9]\d*)$/.test(id) && Number(id) === numeric
+}
+
+function isObservation(metadata: FileMetadata): metadata is FileObservation {
+  const { deviceId, inodeId, sha256 } = metadata as Partial<FileObservation>
+  return (
+    matchesId(deviceId, metadata.dev) &&
+    matchesId(inodeId, metadata.ino) &&
+    typeof sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(sha256)
+  )
+}
+
 /** Append-only per-session file tracking sidecar. */
 export class FileTrackingStore {
   readonly sid: string
+  /** The sidecar file, or `""` for a memory-only store. */
   readonly path: string
   readonly cwd: string
+  /**
+   * The error when the sidecar exists but cannot be read. The store is then
+   * empty, so each change needs a new Read. The host must show this error.
+   */
+  readonly openError?: NodeJS.ErrnoException
   private readonly records = new Map<string, TrackedFile>()
+  /** The newest record of each path that is not on disk yet, oldest first. */
+  private readonly unsaved = new Map<string, FileTrackingRecord>()
+  /** Requested name to the file with a similar name that a Read opened. Never on disk. */
+  private readonly similarNames = new Map<string, string>()
+  private faultReported = false
 
   constructor(options: FileTrackingStoreOptions) {
     this.sid = options.sid
-    this.path = fileTrackingPath(options.sid, options.dir)
+    this.path = options.dir === undefined ? "" : fileTrackingPath(options.sid, options.dir)
     this.cwd = options.cwd ?? process.cwd()
+    if (!this.path) return
     this.ensureFile()
-    this.replay()
+    try {
+      this.replay()
+    } catch (error) {
+      this.openError = error as NodeJS.ErrnoException
+      this.faultReported = true
+    }
   }
 
   /**
@@ -122,41 +197,200 @@ export class FileTrackingStore {
     }
   }
 
-  /** Re-read all valid JSONL records, retaining the newest record per path. */
+  /**
+   * Re-read all valid JSONL records, retaining the newest record per path. A
+   * record that is not saved yet is newer than each record on disk.
+   */
   replay(): TrackedFile[] {
+    if (!this.path) return this.current()
+    const text = this.readSidecar()
     this.records.clear()
-    if (!existsSync(this.path)) return []
-    const text = readFileSync(this.path, "utf8")
+    this.similarNames.clear()
+    const observedPaths = new Set<string>()
     for (const line of text.split("\n")) {
       if (!line.trim()) continue
       try {
         const value = JSON.parse(line) as Partial<FileTrackingRecord>
-        if (typeof value.path !== "string" || typeof value.recordedAt !== "string") continue
+        if (typeof value.path !== "string") continue
         const path = normalizeTrackedPath(value.path, this.cwd)
-        const metadata =
-          value.metadata === null || typeof value.metadata === "object"
-            ? (value.metadata as FileMetadata | null)
-            : null
-        this.records.set(path, { path, metadata, recordedAt: value.recordedAt })
+        const { metadata, recordedAt } = value
+        // An invalid update must not leave a previous observation active.
+        if (
+          typeof recordedAt !== "string" ||
+          (metadata !== null && !isMetadata(metadata)) ||
+          (metadata === null && value.observation !== undefined)
+        ) {
+          this.records.delete(path)
+          continue
+        }
+        const record: TrackedFile = { path, metadata, recordedAt }
+        if (metadata === null) {
+          if (value.confirmedAbsent === true) record.confirmedAbsent = true
+        } else if (value.observation === undefined && isObservation(metadata)) {
+          record.observation = metadata
+        }
+        if (record.observation || record.confirmedAbsent) observedPaths.add(path)
+        this.records.set(path, record)
       } catch {
-        // A truncated final line must not make an otherwise usable session unreadable.
+        // A torn line could supersede any path. Keep stats, but revoke only
+        // observations since the previous torn line so replay stays linear.
+        for (const path of observedPaths) {
+          const record = this.records.get(path)
+          if (record) {
+            delete record.observation
+            delete record.confirmedAbsent
+          }
+        }
+        observedPaths.clear()
       }
     }
+    for (const [path, record] of this.unsaved) this.records.set(path, record)
     return this.current()
+  }
+
+  /** Only an absent sidecar is empty. Each other fault must reach the caller. */
+  private readSidecar(): string {
+    try {
+      return readFileSync(this.path, "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+      throw error
+    }
+  }
+
+  /**
+   * Set the record in memory, then save it with each record that waits. A
+   * failed save keeps the records for the next save.
+   *
+   * If no later save works before a restart, the records are lost, and the new
+   * process sees only the older state on disk. This cannot make Edit or Write
+   * change a different file: the digest refuses changed bytes at the same path,
+   * and Edit uses a similar name only after a Read in the same process (see
+   * {@link similarName}). A lost record, also one of a confirmed absence, can
+   * make a new Read necessary. An old confirmed absence on disk permits Write to
+   * create the file again when it was created and then deleted.
+   */
+  private persist(record: FileTrackingRecord): TrackedFile {
+    this.records.set(record.path, record)
+    this.similarNames.delete(record.path)
+    if (!record.observation) {
+      for (const [name, target] of this.similarNames) {
+        if (target === record.path) this.similarNames.delete(name)
+      }
+    }
+    if (!this.path) return record
+    // Delete first, so that the newest record is the last one.
+    this.unsaved.delete(record.path)
+    this.unsaved.set(record.path, record)
+    try {
+      this.appendUnsaved()
+      this.unsaved.clear()
+    } catch (error) {
+      this.reportSaveFault(error as NodeJS.ErrnoException)
+    }
+    return record
+  }
+
+  /** Give one warning for each store, not one for each record. */
+  private reportSaveFault(error: NodeJS.ErrnoException): void {
+    if (this.faultReported) return
+    this.faultReported = true
+    const diagnostics = currentDiagnosticsScope() ?? processDiagnostics()
+    diagnostics.warn(
+      "file-tracking.save-failed",
+      `Cannot save the file records of this session to ${this.path} (${error.code ?? error.message}). ` +
+        "Edit and Write still check each file. After a restart, a new Read can be necessary.",
+    )
+  }
+
+  /** After a cut append, the next one writes all lines again: the last line of a path wins. */
+  private appendUnsaved(): void {
+    mkdirSync(dirname(this.path), { recursive: true })
+    let lines = ""
+    for (const { observation: _observation, ...line } of this.unsaved.values()) {
+      // An observation already contains all stat fields. Store it once as metadata.
+      lines += `${JSON.stringify(line)}\n`
+    }
+    const fd = openSync(this.path, "a+")
+    try {
+      // Separate a torn final line from the new records in the same append.
+      const { size } = fstatSync(fd)
+      const tail = new Uint8Array(1)
+      if (size > 0) readSync(fd, tail, 0, 1, size - 1)
+      const separator = size > 0 && tail[0] !== 10 ? "\n" : ""
+      appendFileSync(fd, `${separator}${lines}`, "utf8")
+    } finally {
+      closeSync(fd)
+    }
   }
 
   /** Record the current stat (or missing state) for a path. */
   append(path: string): TrackedFile {
     const normalized = normalizeTrackedPath(path, this.cwd)
-    const record: TrackedFile = {
+    return this.persist({
       path: normalized,
       metadata: statMetadata(normalized),
       recordedAt: new Date().toISOString(),
+    })
+  }
+
+  /**
+   * Record the captured metadata or confirmed absence without another stat.
+   *
+   * @param path - the file that was read or written.
+   * @param observation - the captured metadata and digest, or null for absence.
+   * @param requested - the name that the Read used. When it is not `path`, Edit
+   *   can use the same name again in this process, see {@link similarName}.
+   */
+  trackObserved(
+    path: string,
+    observation: FileObservation | null,
+    requested: string = path,
+  ): TrackedFile {
+    const record = {
+      path: normalizeTrackedPath(path, this.cwd),
+      recordedAt: new Date().toISOString(),
     }
-    mkdirSync(dirname(this.path), { recursive: true })
-    appendFileSync(this.path, `${JSON.stringify(record)}\n`, "utf8")
-    this.records.set(normalized, record)
-    return record
+    if (observation === null) {
+      return this.persist({ ...record, metadata: null, confirmedAbsent: true })
+    }
+    const metadata = { ...observation }
+    const tracked = this.persist({ ...record, metadata, observation: metadata })
+    const name = normalizeTrackedPath(requested, this.cwd)
+    if (name !== record.path) this.similarNames.set(name, record.path)
+    return tracked
+  }
+
+  /**
+   * The file with a similar name that a Read of `requested` opened in this
+   * process. A record of `requested`, or a lost observation of the file,
+   * removes it. A new store has none, also after a restart or a fork.
+   *
+   * A record removes it only for the same spelling in the same store. A record
+   * with a different spelling (a linked folder, other letter case) or from a
+   * second process can leave it. This is accepted: a Read by this name opened
+   * the file before, and Edit checks the digest of the file.
+   */
+  similarName(requested: string): string | undefined {
+    return this.similarNames.get(normalizeTrackedPath(requested, this.cwd))
+  }
+
+  /** Revoke write authority after an unstable read, even for a new path. */
+  invalidateObservation(path: string): void {
+    const normalized = normalizeTrackedPath(path, this.cwd)
+    const previous = this.records.get(normalized)?.metadata
+    const record: TrackedFile = {
+      path: normalized,
+      metadata: null,
+      recordedAt: new Date().toISOString(),
+    }
+    if (previous) {
+      // Replay restores observations from metadata, so copy only stat fields.
+      const { size, dev, ino, mtimeMs, mtimeNs } = previous
+      record.metadata = { size, dev, ino, mtimeMs }
+      if (mtimeNs !== undefined) record.metadata.mtimeNs = mtimeNs
+    }
+    this.persist(record)
   }
 
   /** Alias for append, useful at call sites that describe the operation as tracking. */

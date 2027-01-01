@@ -57,6 +57,7 @@ export interface LivePrefixSnapshot {
   readonly historyHash?: string
   /** Sha256 hex of the JSON of each part. An absent part hashes the empty string. */
   readonly hash: { system: string; tools: string; messages: string; all: string }
+  /** Token estimate of `json` without the metadata of tool results, which no provider gets. */
   readonly approxTokens: number
   /** cacheRead + input + cacheWrite of the committed live call. Used by the probe. */
   readonly liveInputTokens?: number
@@ -153,6 +154,36 @@ function serialize(opts: SendOptions): Pick<Candidate, "json" | "parts"> {
     fields.push(`${JSON.stringify(key)}:${text}`)
   }
   return { json: `{${fields.join(",")}}`, parts }
+}
+
+/**
+ * The text that `approxTokens` counts: `json` with no `outcome` and no
+ * `sideband` on the `tool_result` blocks of the messages. No encoder sends
+ * these two keys (`wireBlock` in plugin-api `llm/canonical-messages.ts`).
+ * A key with the same name in a tool input or in a text still counts.
+ *
+ * It parses the frozen messages, so the live objects do not change. On an
+ * error it gives `json`: an estimate must never break a send.
+ */
+function estimateText({ json, parts }: Pick<Candidate, "json" | "parts">): string {
+  const text = parts.messages
+  if (text === undefined) return json
+  try {
+    const messages = JSON.parse(text) as Message[]
+    let changed = false
+    for (const { content } of messages) {
+      if (!Array.isArray(content)) continue
+      for (const block of content) {
+        if (block.type !== "tool_result" || !(block.outcome || block.sideband)) continue
+        delete block.outcome
+        delete block.sideband
+        changed = true
+      }
+    }
+    return changed ? json.replace(text, () => JSON.stringify(messages)) : json
+  } catch {
+    return json
+  }
 }
 
 /** cacheRead + input + cacheWrite of a response. Absent with no usage. */
@@ -274,6 +305,7 @@ export class LiveSnapshotHolder {
     const providerId = c.opts.selectedProviderId
     const liveInputTokens = inputTokensOf(response)
     const credentialName = c.opts.credentialName
+    const counted = estimateText(c)
     this.commits++
     this.refs = {
       auth: c.opts.auth,
@@ -301,7 +333,7 @@ export class LiveSnapshotHolder {
         all: snapshotHashAll({ model, providerId, credentialName, json: c.json }),
       },
       approxTokens:
-        estimateTokensForModel(model, c.json, providerId) ?? Math.ceil(c.json.length / 4),
+        estimateTokensForModel(model, counted, providerId) ?? Math.ceil(counted.length / 4),
       ...(liveInputTokens !== undefined ? { liveInputTokens } : {}),
     }
   }

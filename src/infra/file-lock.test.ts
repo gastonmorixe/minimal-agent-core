@@ -12,14 +12,29 @@
  * registrations across the test file.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { restoreLockListeners } from "../test-utils/lock-listeners.ts"
+
 import {
   _heldLocksSnapshot,
+  _queueCountForTests,
   _resetForTests,
   acquireLock,
   buildHolder,
@@ -44,14 +59,14 @@ import {
 
 let dir: string
 
+restoreLockListeners()
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "file-lock-test-"))
   _resetForTests()
 })
 
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
-})
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -101,10 +116,18 @@ describe("parseHolder", () => {
     expect(parseHolder(JSON.stringify({ ...valid, pid: "999" }))).toBeNull()
     expect(parseHolder(JSON.stringify({ ...valid, acquiredAtMs: "x" }))).toBeNull()
   })
-  it("tolerates unknown extra fields", () => {
-    const out = parseHolder(JSON.stringify({ ...valid, extra: "ok" }))
-    expect(out).toBeTruthy()
-    expect((out as unknown as Record<string, unknown>).extra).toBe("ok")
+  it("keeps token and pidStartMs, and rejects a wrong type of them", () => {
+    const full = { ...valid, token: "t", pidStartMs: 5 }
+    expect(parseHolder(serializeHolder(full))).toEqual(full)
+    expect(parseHolder(JSON.stringify({ ...full, pidStartMs: null }))?.pidStartMs).toBeNull()
+    expect(parseHolder(JSON.stringify({ ...valid, token: 1 }))).toBeNull()
+    expect(parseHolder(JSON.stringify({ ...full, pidStartMs: "5" }))).toBeNull()
+  })
+  it("returns null for an extra field, a different harness, version, or layout", () => {
+    for (const wrong of [{ extra: "ok" }, { harness: "other" }, { v: 2 }])
+      expect(parseHolder(JSON.stringify({ ...valid, ...wrong }))).toBeNull()
+    expect(parseHolder(JSON.stringify(valid, null, 2))).toBeNull()
+    expect(parseHolder(`${serializeHolder(valid)}\n`)).toBeNull()
   })
 })
 
@@ -120,6 +143,10 @@ describe("buildHolder", () => {
     expect(typeof h.host).toBe("string")
     expect(typeof h.acquiredAt).toBe("string")
     expect(typeof h.acquiredAtMs).toBe("number")
+  })
+  it("gives each holder its own token", () => {
+    const args = { sessionId: "s", tool: "Edit", filePath: "/x", now: () => 0 }
+    expect(buildHolder(args).token).not.toBe(buildHolder(args).token)
   })
   it("uses injected now()", () => {
     const h = buildHolder({
@@ -171,7 +198,7 @@ describe("isStaleLock", () => {
     expect(r.reason).toMatch(/pid.*not alive/)
   })
 
-  it("stale by time threshold even when PID is alive", () => {
+  it("stale by time threshold when PID is alive and the record has no start time", () => {
     const r = isStaleLock(fresh, {
       staleAfterMs: 5_000,
       ourHost: "ourhost",
@@ -180,6 +207,47 @@ describe("isStaleLock", () => {
     })
     expect(r.stale).toBe(true)
     expect(r.reason).toMatch(/old/)
+  })
+
+  describe("with a recorded start time, same host, live PID, past the threshold", () => {
+    const verdict = (startNow: number | null) =>
+      isStaleLock(
+        { ...fresh, pidStartMs: 500_000 },
+        {
+          staleAfterMs: 5_000,
+          ourHost: "ourhost",
+          pidAlive: () => true,
+          now: () => 1_000_000 + 6_000,
+          readStartTime: () => startNow,
+        },
+      )
+    it("held when the start time matches, within the 2 s tolerance", () => {
+      expect(verdict(500_000).stale).toBe(false)
+      expect(verdict(502_000).stale).toBe(false)
+    })
+    it("stale when the start time shows a reused PID", () => {
+      expect(verdict(502_001).stale).toBe(true)
+      expect(verdict(502_001).reason).toMatch(/different process/)
+    })
+    it("held when the start time cannot be read now", () => {
+      expect(verdict(null).stale).toBe(false)
+    })
+  })
+
+  it("does not read the start time of a peer below the threshold", () => {
+    const r = isStaleLock(
+      { ...fresh, pidStartMs: 1 },
+      {
+        staleAfterMs: 60_000,
+        ourHost: "ourhost",
+        pidAlive: () => true,
+        now: () => 1_010_000,
+        readStartTime: () => {
+          throw new Error("read")
+        },
+      },
+    )
+    expect(r.stale).toBe(false)
   })
 
   it("does not probe PID across hosts (different host => skip kill probe)", () => {
@@ -220,7 +288,8 @@ describe("tryAcquireOnce", () => {
     expect(r.ok).toBe(true)
     if (!r.ok) return
     const text = readFileSync(r.handle.lockPath, "utf-8")
-    expect(parseHolder(text)).toEqual(holder)
+    expect(parseHolder(text)).toEqual(r.handle.holder)
+    expect(r.handle.holder).toEqual({ ...holder, token: expect.any(String) })
     expect(r.handle.lockPath).toBe(file + LOCK_SUFFIX)
     r.handle.release()
   })
@@ -246,13 +315,13 @@ describe("tryAcquireOnce", () => {
     if (r2.ok) return
     expect(r2.reason).toBe("exists")
     if (r2.reason !== "exists") return
-    expect(r2.existing).toEqual(h1)
+    expect(r2.existing).toEqual(r1.ok ? r1.handle.holder : null)
     if (r1.ok) r1.handle.release()
   })
 
-  it("returns existing=null on EEXIST when the file is corrupt", () => {
+  it("returns existing=null on EEXIST when the record is cut", () => {
     const file = join(dir, "d.txt")
-    writeFileSync(file + LOCK_SUFFIX, "not json")
+    writeFileSync(file + LOCK_SUFFIX, '{"v":1,"harness"')
     const r = tryAcquireOnce(file, buildHolder({ sessionId: "s1", tool: "Edit", filePath: file }))
     expect(r.ok).toBe(false)
     if (r.ok) return
@@ -350,26 +419,33 @@ describe("acquireLock : happy path", () => {
     const file = join(dir, "i.txt")
     expect(_heldLocksSnapshot()).toHaveLength(0)
     const handle = await acquireLock(file, { sessionId: "s1", tool: "Edit" })
-    expect(_heldLocksSnapshot()).toContain(handle.lockPath)
+    // The exit cleanup uses the path with its links resolved.
+    expect(_heldLocksSnapshot()).toEqual([join(realpathSync.native(dir), "i.txt.locked")])
     handle.release()
-    expect(_heldLocksSnapshot()).not.toContain(handle.lockPath)
+    expect(_heldLocksSnapshot()).toEqual([])
   })
 })
 
-describe("acquireLock : same-session reentrancy", () => {
-  it("returns a no-op handle when our own session+pid already holds the lock", async () => {
+describe("acquireLock : same-session serialization", () => {
+  it("makes a second acquire of the same session wait for the release of the first", async () => {
     const file = join(dir, "j.txt")
     const first = await acquireLock(file, { sessionId: "s1", tool: "Edit" })
-    expect(existsSync(first.lockPath)).toBe(true)
-    // Reentrant acquire: same sessionId and pid (default).
-    const second = await acquireLock(file, { sessionId: "s1", tool: "Edit" })
-    // The lock file must still be there (we didn't break+rewrite it).
-    expect(existsSync(second.lockPath)).toBe(true)
-    // Second.release MUST be a no-op so the first holder still owns it.
-    second.release()
-    expect(existsSync(first.lockPath)).toBe(true)
+    let entered = false
+    const pending = acquireLock(file, { sessionId: "s1", tool: "Edit" }).then((h) => {
+      entered = true
+      return h
+    })
+    await Bun.sleep(30)
+    expect(entered).toBe(false)
+    expect(first.stillHeld()).toBe(true)
     first.release()
-    expect(existsSync(first.lockPath)).toBe(false)
+    const second = await pending
+    expect(second.holder.token).not.toBe(first.holder.token)
+    // A late second release of the first owner must not touch the new lock.
+    first.release()
+    expect(second.stillHeld()).toBe(true)
+    second.release()
+    expect(existsSync(second.lockPath)).toBe(false)
   })
 })
 
@@ -398,7 +474,7 @@ describe("acquireLock : stale detection breaks and continues", () => {
     handle.release()
   })
 
-  it("breaks a time-stale lock (alive PID but older than threshold)", async () => {
+  it("breaks a time-stale lock (alive PID, no start time in the record)", async () => {
     const file = join(dir, "l.txt")
     const fc = fakeClock(10_000_000)
     const old = buildHolder({
@@ -423,12 +499,79 @@ describe("acquireLock : stale detection breaks and continues", () => {
     handle.release()
   })
 
-  it("breaks a corrupt (unparsable) lock immediately", async () => {
+  it("does not break an old lock whose owner is alive with the same start time", async () => {
+    const file = join(dir, "l2.txt")
+    const fc = fakeClock(10_000_000)
+    const old = buildHolder({
+      sessionId: "slow",
+      tool: "Edit",
+      filePath: file,
+      host: "ourhost",
+      now: () => 1,
+      pidStartMs: 7,
+    })
+    writeFileSync(lockPathFor(file), serializeHolder(old))
+    const pending = acquireLock(
+      file,
+      { sessionId: "s1", tool: "Edit" },
+      {
+        ...fc,
+        timeoutMs: 100,
+        staleAfterMs: 1000,
+        pidAlive: () => true,
+        hostname: () => "ourhost",
+        readStartTime: () => 7,
+      },
+    )
+    expect(await pending.catch((e) => e)).toBeInstanceOf(LockTimeoutError)
+    expect(readLockFile(lockPathFor(file))?.sessionId).toBe("slow")
+  })
+
+  it("holds a fresh cut lock and recovers an old one", async () => {
     const file = join(dir, "m.txt")
-    writeFileSync(lockPathFor(file), "garbage")
-    const handle = await acquireLock(file, { sessionId: "s1", tool: "Edit" })
-    expect(handle.holder.sessionId).toBe("s1")
+    const lockPath = lockPathFor(file)
+    const acquire = () =>
+      acquireLock(
+        file,
+        { sessionId: "s1", tool: "Edit" },
+        { timeoutMs: 40, backoffMs: [10], staleAfterMs: 60_000 },
+      )
+    const cut = '{"v":1,"harness"'
+    writeFileSync(lockPath, cut)
+    expect(await acquire().catch((e) => e)).toBeInstanceOf(LockTimeoutError)
+    expect(readFileSync(lockPath, "utf-8")).toBe(cut)
+
+    const old = new Date(Date.now() - 120_000)
+    utimesSync(lockPath, old, old)
+    const handle = await acquire()
+    expect(handle.stillHeld()).toBe(true)
     handle.release()
+  })
+
+  it("does not remove a stale lock that a peer replaced after the check", async () => {
+    const file = join(dir, "m2.txt")
+    const lockPath = lockPathFor(file)
+    const record = (sessionId: string) =>
+      serializeHolder(buildHolder({ sessionId, tool: "Edit", filePath: file, host: "ourhost" }))
+    writeFileSync(lockPath, record("dead"))
+    const err = await acquireLock(
+      file,
+      { sessionId: "s1", tool: "Edit" },
+      {
+        timeoutMs: 40,
+        backoffMs: [10],
+        hostname: () => "ourhost",
+        // The peer breaks the dead lock while we decide about it.
+        pidAlive: () => {
+          if (readLockFile(lockPath)?.sessionId !== "dead") return true
+          unlinkSync(lockPath)
+          writeFileSync(lockPath, record("peer"))
+          return false
+        },
+      },
+    ).catch((e) => e)
+    expect(err).toBeInstanceOf(LockTimeoutError)
+    expect(readLockFile(lockPath)?.sessionId).toBe("peer")
   })
 })
 
@@ -555,6 +698,166 @@ describe("acquireLock : contention with backoff", () => {
       err = e
     }
     expect(err).toBeInstanceOf(LockAbortedError)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// In-process queue
+// ---------------------------------------------------------------------------
+
+describe("in-process queue", () => {
+  const id = { sessionId: "s", tool: "Edit" }
+
+  it("times out in the queue with the holder, and does not block the next waiter", async () => {
+    const file = join(dir, "q.txt")
+    const first = await acquireLock(file, { ...id, sessionId: "owner" })
+    const failing = acquireLock(file, id, { timeoutMs: 30 }).catch((e) => e)
+    const third = acquireLock(file, id)
+    const err = await failing
+    expect(err).toBeInstanceOf(LockTimeoutError)
+    expect(err.holder?.sessionId).toBe("owner")
+    expect(first.stillHeld()).toBe(true)
+    first.release()
+    ;(await third).release()
+    expect(_queueCountForTests()).toBe(0)
+  })
+
+  it("aborts in the queue, and does not block the next waiter", async () => {
+    const file = join(dir, "q.txt")
+    const first = await acquireLock(file, id)
+    const ac = new AbortController()
+    const aborted = acquireLock(file, id, { signal: ac.signal }).catch((e) => e)
+    const third = acquireLock(file, id)
+    ac.abort()
+    const err = await aborted
+    expect(err).toBeInstanceOf(LockAbortedError)
+    expect(err.filePath).toBe(file)
+    first.release()
+    ;(await third).release()
+    expect(_queueCountForTests()).toBe(0)
+  })
+
+  it("passes the turn on when the owner of the turn fails to acquire", async () => {
+    const file = join(dir, "q.txt")
+    const first = await acquireLock(file, id)
+    const link = () => {
+      throw Object.assign(new Error("injected"), { code: "EIO" })
+    }
+    const failing = acquireLock(file, id, { link }).catch((e) => e)
+    const third = acquireLock(file, id)
+    first.release()
+    expect(await failing).toMatchObject({ code: "EIO" })
+    ;(await third).release()
+    expect(_queueCountForTests()).toBe(0)
+  })
+
+  it("uses one deadline for the queue wait and the lock wait", async () => {
+    const file = join(dir, "q.txt")
+    const first = await acquireLock(file, id)
+    const start = performance.now()
+    const second = acquireLock(file, id, { timeoutMs: 300, backoffMs: [10] }).catch((e) => e)
+    await Bun.sleep(200)
+    first.release()
+    // A peer takes the lock before the waiter runs.
+    const peer = buildHolder({ sessionId: "peer", tool: "Edit", filePath: file })
+    writeFileSync(lockPathFor(file), serializeHolder(peer))
+    expect(await second).toBeInstanceOf(LockTimeoutError)
+    expect(performance.now() - start).toBeLessThan(480)
+  })
+
+  it("serializes a symlink and its target", async () => {
+    const file = join(dir, "real.txt")
+    const alias = join(dir, "alias.txt")
+    writeFileSync(file, "x")
+    symlinkSync(file, alias)
+    const first = await acquireLock(file, id)
+    expect(await acquireLock(alias, id, { timeoutMs: 30 }).catch((e) => e)).toBeInstanceOf(
+      LockTimeoutError,
+    )
+    first.release()
+    const second = await acquireLock(alias, id)
+    expect(second.lockPath).toBe(lockPathFor(alias))
+    second.release()
+  })
+
+  it("serializes a file that does not exist yet through a symlinked folder", async () => {
+    mkdirSync(join(dir, "real"))
+    symlinkSync("real", join(dir, "alias"))
+    const first = await acquireLock(join(dir, "real/new/f.txt"), id)
+    const second = acquireLock(join(dir, "alias/new/f.txt"), id, { timeoutMs: 30 })
+    expect(await second.catch((e) => e)).toBeInstanceOf(LockTimeoutError)
+    first.release()
+  })
+
+  it("follows the OS for a path with symlink/../", async () => {
+    mkdirSync(join(dir, "a"))
+    mkdirSync(join(dir, "b/sub"), { recursive: true })
+    symlinkSync("../b/sub", join(dir, "a/link"))
+    // Not `join`: it would remove the `..`.
+    const odd = `${dir}/a/link/../f.txt`
+    // First with no file (the key comes from the parent), then with one.
+    for (const files of [[], ["f.txt"]]) {
+      for (const name of files) {
+        writeFileSync(join(dir, "a", name), "a")
+        writeFileSync(join(dir, "b", name), "b")
+      }
+      const first = await acquireLock(odd, id)
+      expect(first.lockPath).toBe(`${odd}.locked`)
+      expect(readdirSync(join(dir, "b")).sort()).toEqual([...files, "f.txt.locked", "sub"].sort())
+      expect(readdirSync(join(dir, "a")).sort()).toEqual([...files, "link"].sort())
+      const other = await acquireLock(join(dir, "a/f.txt"), id, { timeoutMs: 30 })
+      expect(_queueCountForTests()).toBe(2)
+      other.release()
+      // Remove the lock file, so that only the queue can stop the direct path.
+      unlinkSync(join(dir, "b/f.txt.locked"))
+      const direct = acquireLock(join(dir, "b/f.txt"), id, { timeoutMs: 30 })
+      expect(await direct.catch((e) => e)).toBeInstanceOf(LockTimeoutError)
+      first.release()
+      expect(_queueCountForTests()).toBe(0)
+    }
+  })
+
+  it("refuses a path with a final slash and changes nothing on disk", async () => {
+    writeFileSync(join(dir, "f.txt"), "x")
+    for (const name of ["f.txt/", "new.txt/"]) {
+      const err = await acquireLock(`${dir}/${name}`, id).catch((e) => e)
+      expect(err.message).toContain("final slash")
+    }
+    expect(readdirSync(dir)).toEqual(["f.txt"])
+    expect(_queueCountForTests()).toBe(0)
+  })
+
+  it("is shared by two copies of the module", async () => {
+    const source = join(import.meta.dir, "../../plugin-api/src/utils/file-lock.ts")
+    // The query gives a second module instance.
+    const copy = (await import(`${source}?copy`)) as typeof import("./file-lock.ts")
+    expect(copy.acquireLock).not.toBe(acquireLock)
+    const file = join(dir, "q.txt")
+    const first = await acquireLock(file, id)
+    unlinkSync(first.lockPath)
+    const second = copy.acquireLock(file, id, { timeoutMs: 30 })
+    expect(await second.catch((e) => (e as Error).name)).toBe("LockTimeoutError")
+    first.release()
+  })
+
+  it("works for the arguments of the binaries store (a manifest, two sessions)", async () => {
+    const manifest = join(dir, "bin", "manifest.json")
+    const order: string[] = []
+    await Promise.all(
+      ["one", "two"].map(async (sessionId) => {
+        const lock = await acquireLock(
+          manifest,
+          { sessionId, tool: "binary-provision" },
+          { timeoutMs: 10_000 },
+        )
+        order.push(`${sessionId} in`)
+        await Bun.sleep(5)
+        order.push(`${sessionId} out`)
+        lock.release()
+      }),
+    )
+    expect(order).toEqual(["one in", "one out", "two in", "two out"])
+    expect(readdirSync(join(dir, "bin"))).toEqual([])
   })
 })
 

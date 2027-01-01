@@ -271,7 +271,7 @@ describe.skipIf(!textFixturesPresent())(
       expect(r.is_error).toBe(true)
     })
 
-    it("Edit heals a U+202F on-disk name addressed with a plain space", async () => {
+    it("Edit with no store does not use a similar name, because no Read permits it", async () => {
       const onDisk = join(dir, "edit 1.23\u202fPM.txt")
       writeFileSync(onDisk, "alpha\n")
       const r = await executeTool("Edit", {
@@ -279,8 +279,9 @@ describe.skipIf(!textFixturesPresent())(
         old_string: "alpha",
         new_string: "beta",
       })
-      expect(r.is_error).toBeFalsy()
-      expect(readFileSync(onDisk, "utf-8")).toContain("beta")
+      expect(r.is_error).toBe(true)
+      expect(r.content).toContain("ENOENT")
+      expect(readFileSync(onDisk, "utf-8")).toBe("alpha\n")
     })
   },
 )
