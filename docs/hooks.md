@@ -339,6 +339,7 @@ is not saved.
 | `cwd.didChange` | broadcast-async | CwdChanged | Yes |
 | `instructions.didLoad` | broadcast-async | InstructionsLoaded | Yes |
 | `editor.*` | sync/async | — | Yes (Tier 3) |
+| `work.didChange` / `wait.didChange` / `background.didChange` | broadcast-async | None | Not by core. The host and plugins emit them (see below) |
 
 `editor.submitted` is the typed editor line (for user-input consumers such as history); `prompt.submitted` is the queue event for any origin (see its `source`).
 
@@ -404,6 +405,55 @@ emits `compact` after a compaction commits. Its `cwd` comes from the host
 `AgentCoreConfig.sessionFacts` (the CLI gives `process.cwd()`). It is `""`
 when the host sets no `sessionFacts` or the function gives no `cwd`.
 `clear` is reserved: nothing emits it yet.
+
+### `work.didChange`, `wait.didChange`, `background.didChange`
+
+These three channels tell a plugin if the agent works, if it waits for the
+user, and if background items still run. They are `broadcast-async`, so a
+listener only observes: it cannot stop, change or delay the work. The
+permission is `hooks:<name>`, for example `hooks:work.didChange`.
+
+**Core only declares these channels. It never emits them.** An older host, or
+a host with no such emitter, sends no event. A consumer must operate without
+them.
+
+| Channel | Payload | Emitter |
+|---------|---------|---------|
+| `work.didChange` | `WorkDidChangePayload` `{ sid, state: "active" \| "idle", workId }` | The CLI host |
+| `wait.didChange` | `WaitDidChangePayload` `{ sid, waitId, kind, state: "open" \| "closed" }` | The CLI host, when it asks the user a question (kind `question`) |
+| `background.didChange` | `BackgroundDidChangePayload` `{ sid, source, waking }` | The plugins that own background items: `ma-sub-agents-plugin` and `ma-background-plugin` |
+
+A plugin or a host imports the types from
+`@minimal-agent/core/plugin-api/types/plugin`. In all three, `sid` is the
+session id, or `null` when there is no session yet.
+
+- `workId` is a number. It is the same for one start and its end.
+- `waitId` is the same for the `open` and the `closed` event of one wait.
+- `kind` is a `WaitKind`: `question`, `permission`, `auth`, or any other
+  string. **A consumer must accept a `kind` that it does not know**, and treat
+  it as a wait for the user with no more detail.
+- `source` names the owner of the items, for example `sub-agents`.
+- `waking` is the number of running items that will start a new turn when they
+  end. It is the full count of that one `source`, not a difference. Each event
+  replaces the last count of the same `source`. For a total, add the last
+  count of each `source`. A `source` with no event has the count 0.
+
+Order:
+
+1. `work.didChange` with `active` is emitted before the `turn.willStart` chain
+   starts. An async hook on that chain cannot delay it. A hook that blocks the
+   thread can.
+2. `turn.didEnd` or `turn.aborted` comes before `work.didChange` with `idle`.
+   They use the same bus, which is first in, first out. A turn that a
+   `turn.willStart` hook halts has no turn end event, but its work still ends
+   with `idle`.
+3. `wait.didChange` is `open`, then `closed`. When the run ends with an open
+   wait, no `closed` comes. So a consumer drops all its waits at `idle`.
+
+The bus starts the listeners in this order, but it does not wait for an async
+listener to end. A listener that must keep the order changes its state before
+its first `await`. Do not set `coalesce` or `throttleMs` on these channels: the
+bus can then drop an event.
 
 ### Payload fields
 

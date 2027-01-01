@@ -249,7 +249,7 @@ contract are in [`docs/hooks.md`](docs/hooks.md).
 
 ### First-party plugins (sibling repo)
 
-The plugins repo holds 68 packages. Its
+The plugins repo holds 70 packages. Its
 [README](https://github.com/gastonmorixe/minimal-agent-plugins#readme) lists
 all of them. `minimal-agent plugins list` shows the plugins that a run finds,
 and which are on.

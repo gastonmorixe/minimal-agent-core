@@ -410,6 +410,34 @@ export interface EditorSubmittedPayload {
   submittedAt: string
 }
 
+/** Payload of `work.didChange`. Observation only. */
+export interface WorkDidChangePayload {
+  sid: string | null
+  state: "active" | "idle"
+  /** Same value for one start and its end. */
+  workId: number
+}
+
+/** A consumer must accept a kind that it does not know. */
+export type WaitKind = "question" | "permission" | "auth" | (string & {})
+
+/** Payload of `wait.didChange`: the run waits for the user. */
+export interface WaitDidChangePayload {
+  sid: string | null
+  waitId: string
+  kind: WaitKind
+  state: "open" | "closed"
+}
+
+/** Payload of `background.didChange`: the full count of one source. */
+export interface BackgroundDidChangePayload {
+  sid: string | null
+  /** The owner, for example `sub-agents`. */
+  source: string
+  /** Running items that will start a new turn when they end. */
+  waking: number
+}
+
 // ---------------------------------------------------------------------------
 // Handler context
 // ---------------------------------------------------------------------------

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-31T19:10:30-05:00"
+updated-at: "2027-01-01T00:50:00-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-01-activity-events"
+    type: feat
+    status: unreleased
+    detail: "Additive. Three new plugin channels, for observation only: work.didChange (the agent starts or ends work), wait.didChange (the run waits for the user) and background.didChange (the number of background items that will start a new turn). Core declares them and never emits them. The CLI emits the first two. Nothing emits background.didChange yet. The payload types WorkDidChangePayload, WaitDidChangePayload, WaitKind and BackgroundDidChangePayload are in plugin-api/types/plugin. A consumer must accept a wait kind that it does not know. The order rules are in docs/hooks.md."
   - id: "2026-12-31-edit-write-observation"
     type: fix
     status: unreleased

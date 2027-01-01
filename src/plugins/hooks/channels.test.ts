@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
 
+import type {
+  BackgroundDidChangePayload,
+  WaitDidChangePayload,
+  WaitKind,
+  WorkDidChangePayload,
+} from "@minimal-agent/core/plugin-api/types/plugin"
+
 import { CHANNEL_BY_NAME, CHANNELS, hasPermission, permissionMatches } from "./channels.ts"
 
 describe("channels registry", () => {
@@ -62,6 +69,37 @@ describe("channels registry", () => {
     }
     expect(hasPermission(["hooks:turn.*"], "hooks:turn.willStop")).toBe(true)
     expect(hasPermission(["hooks:session.*"], "hooks:session.willStart")).toBe(true)
+  })
+
+  test.each(["work.didChange", "wait.didChange", "background.didChange"])(
+    "%s is an observe-only channel with its own permission",
+    (name) => {
+      const c = CHANNEL_BY_NAME.get(name)
+      expect(c?.shape).toBe("broadcast-async") // a listener cannot veto or rewrite
+      expect(c?.permission).toBe(`hooks:${name}`)
+    },
+  )
+})
+
+// The typecheck is the real gate here: a changed field or type fails `tsc`.
+describe("activity payload contract", () => {
+  test("the three payloads have the documented fields", () => {
+    const work: WorkDidChangePayload = { sid: null, state: "active", workId: 1 }
+    const wait: WaitDidChangePayload = {
+      sid: "s1",
+      waitId: "w1",
+      kind: "question",
+      state: "open",
+    }
+    const background: BackgroundDidChangePayload = { sid: "s1", source: "sub-agents", waking: 2 }
+    expect(Object.keys(work)).toEqual(["sid", "state", "workId"])
+    expect(Object.keys(wait)).toEqual(["sid", "waitId", "kind", "state"])
+    expect(Object.keys(background)).toEqual(["sid", "source", "waking"])
+  })
+
+  test("WaitKind accepts a kind that a consumer does not know", () => {
+    const kinds: WaitKind[] = ["question", "permission", "auth", "some-later-kind"]
+    expect(kinds).toHaveLength(4)
   })
 })
 

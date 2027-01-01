@@ -566,6 +566,42 @@ export const CHANNELS = [
     shape: "broadcast-async",
     permission: "hooks:subagent.didExit",
   },
+
+  // -- Activity (host and delegation plugins) --------------------------------
+  // Observation only. Core declares these channels and never emits them. The
+  // typed payloads are in `plugin-api/types/plugin`, and the order rules are
+  // in `docs/hooks.md`.
+  /**
+   * Emitted by the host when work starts and when it ends. Payload
+   * `WorkDidChangePayload` `{sid, state, workId}`, where `state` is `"active"`
+   * or `"idle"`, and `workId` is the same for one start and its end.
+   */
+  {
+    name: "work.didChange",
+    shape: "broadcast-async",
+    permission: "hooks:work.didChange",
+  },
+  /**
+   * Emitted by the host when a run starts or stops to wait for the user.
+   * Payload `WaitDidChangePayload` `{sid, waitId, kind, state}`, where `state`
+   * is `"open"` or `"closed"`. A consumer must accept a `kind` that it does
+   * not know.
+   */
+  {
+    name: "wait.didChange",
+    shape: "broadcast-async",
+    permission: "hooks:wait.didChange",
+  },
+  /**
+   * Emitted by a plugin that owns background items. Payload
+   * `BackgroundDidChangePayload` `{sid, source, waking}`: `waking` is the full
+   * count of one `source`, not a difference.
+   */
+  {
+    name: "background.didChange",
+    shape: "broadcast-async",
+    permission: "hooks:background.didChange",
+  },
 ] as const satisfies readonly ChannelSpec[]
 
 export type ChannelName = (typeof CHANNELS)[number]["name"]
