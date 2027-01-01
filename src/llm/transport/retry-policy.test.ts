@@ -11,11 +11,85 @@ import {
   DEFAULT_RETRY_CEILING_MS,
   LONG_RETRY_AFTER_MS,
   MAX_SLEEP_SLICE_MS,
+  MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
+  MIN_SERVER_WAIT_MS,
   OUTPUT_RUNAWAY_TAG,
   retryDelayMs,
   sliceSleep,
   TOOL_ARGS_RUNAWAY_TAG,
+  unknownProviderCodeStopMessage,
 } from "./retry-policy.ts"
+
+describe("the wait after a reply that closed with no answer", () => {
+  /** The three waits of an error with these fields, at one jitter value. */
+  const waits = (fields: object, jitter: number, ceilingMs?: number) => {
+    const c = classifyError(Object.assign(new Error("x"), fields))
+    if (!c) throw new Error("no class")
+    const opts = { random: () => jitter, ...(ceilingMs ? { ceilingMs } : {}) }
+    return [1, 2, 3].map((attempt) => retryDelayMs(c, attempt, opts).delayMs)
+  }
+  const closed = (unknownProviderCode?: string, sawReasoning = false) => ({
+    streamErrorType: "stream_closed_without_terminal",
+    attemptProgress: { sawReasoning, sawText: false, completedToolCalls: 0 },
+    ...(unknownProviderCode ? { code: unknownProviderCode, unknownProviderCode } : {}),
+  })
+  const MIN = MIN_SERVER_WAIT_MS
+
+  for (const code of ["no_answer", "unfinished_tool_call"]) {
+    it(`${code}: 2, 4 and 8 s, also in thinking and with each jitter`, () => {
+      for (const jitter of [0, 0.5, 0.999]) {
+        expect(waits(closed(code), jitter)).toEqual([MIN, 2 * MIN, 4 * MIN])
+        expect(waits(closed(code, true), jitter)).toEqual([MIN, 2 * MIN, 4 * MIN])
+      }
+    })
+  }
+
+  it("a low ceiling stops the growth, and does not lower the minimum", () => {
+    expect(waits(closed("no_answer"), 0.5, 3000)).toEqual([2000, 3000, 3000])
+    expect(waits(closed("no_answer"), 0.5, 100)).toEqual([2000, 2000, 2000])
+  })
+
+  it("a longer Retry-After wins", () => {
+    expect(waits({ ...closed("no_answer"), retryAfterMs: 30_000 }, 0.5)).toEqual([
+      30_000, 30_000, 30_000,
+    ])
+  })
+
+  for (const [name, fields, expected] of [
+    ["a cut with no code", closed(), [100, 225, 425]],
+    ["a cut in thinking with no code", closed(undefined, true), [1500, 2500, 4500]],
+    ["an unknown code of a server", closed("content_policy_violation", true), [1500, 2500, 4500]],
+    ["a reset", { streamErrorType: "network_error" }, [100, 200, 400]],
+    ["a stall", { streamErrorType: "stream_idle" }, [100, 200, 400]],
+    ["a timeout", { streamErrorType: "attempt_too_long" }, [100, 200, 400]],
+    ["a server error", { streamErrorType: "api_error" }, [100, 200, 400]],
+    ["an overload", { streamErrorType: "overloaded_error" }, [100, 200, 400]],
+    ["a rate limit", { streamErrorType: "rate_limit_error" }, [15_000, 30_000, 30_000]],
+  ] as const) {
+    it(`${name} keeps its waits`, () => {
+      expect(waits(fields, 0.5)).toEqual([...expected])
+    })
+  }
+})
+
+describe("unknownProviderCodeStopMessage", () => {
+  const stopped = `Stopped after ${MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries: `
+
+  it("says how the reply closed, for a code that no server sent", () => {
+    expect(unknownProviderCodeStopMessage("no_answer")).toBe(
+      `${stopped}the server closed the stream with no answer.`,
+    )
+    expect(unknownProviderCodeStopMessage("unfinished_tool_call")).toBe(
+      `${stopped}the reply ended before a tool call was complete.`,
+    )
+  })
+
+  it("names any other code", () => {
+    expect(unknownProviderCodeStopMessage("new_code")).toBe(
+      `${stopped}the provider error code "new_code" is not a known transient fault.`,
+    )
+  })
+})
 
 describe("sliceSleep", () => {
   it("waits a long time as short timers, never one long timer", async () => {
@@ -174,6 +248,69 @@ describe("retryDelayMs", () => {
     // Retry-After is the server's call: the backoff ceiling does not shorten it.
     expect(retryDelayMs(transient("x", { retryAfterMs: 120_000 }), 1).delayMs).toBe(120_000)
   })
+
+  it("raises a Retry-After below 2 s to the 2 s minimum, on each attempt", () => {
+    for (const retryAfterMs of [0, 1, 500]) {
+      for (const attempt of [1, 50]) {
+        expect(retryDelayMs(transient("rate_limit_error", { retryAfterMs }), attempt)).toEqual({
+          delayMs: 2_000,
+          curve: "retry-after",
+        })
+      }
+    }
+  })
+
+  it("keeps a Retry-After of 2 s or more exact", () => {
+    for (const retryAfterMs of [2_000, 4_321, 120_000]) {
+      for (const attempt of [1, 50]) {
+        const c = transient("rate_limit_error", { retryAfterMs })
+        expect(retryDelayMs(c, attempt).delayMs).toBe(retryAfterMs)
+      }
+    }
+  })
+
+  it("a ceiling below 2 s never lowers the 2 s minimum and never shortens Retry-After", () => {
+    for (const ceilingMs of [5, 300]) {
+      const delay = (retryAfterMs: number) =>
+        retryDelayMs(transient("rate_limit_error", { retryAfterMs }), 1, { ceilingMs }).delayMs
+      expect(delay(0)).toBe(2_000)
+      expect(delay(1_000)).toBe(2_000)
+      expect(delay(7_000)).toBe(7_000)
+    }
+  })
+
+  it("a ceiling below 2 s never lowers the pre-stream floor", () => {
+    const pre = transient("stream_idle", { stallPhase: "pre-stream" })
+    for (const ceilingMs of [5, 300]) {
+      for (const random of [() => 0, () => 0.999999]) {
+        const { delayMs, curve } = retryDelayMs(pre, 1, { random, ceilingMs })
+        expect(curve).toBe("pre-stream")
+        expect(delayMs).toBeGreaterThanOrEqual(2_000)
+      }
+    }
+  })
+
+  for (const ceilingMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    it(`ignores the invalid ceiling ${ceilingMs} and uses the default`, () => {
+      const errors = [
+        transient("overloaded_error"),
+        transient("rate_limit_error"),
+        transient("stream_idle", { stallPhase: "pre-stream" }),
+        transient("stream_closed_without_terminal"),
+        transient("stream_closed_without_terminal", {
+          progress: { sawReasoning: true, sawText: false, completedToolCalls: 0 },
+        }),
+      ]
+      const random = () => 0.5
+      for (const c of errors) {
+        for (const attempt of [1, 50]) {
+          expect(retryDelayMs(c, attempt, { random, ceilingMs })).toEqual(
+            retryDelayMs(c, attempt, { random }),
+          )
+        }
+      }
+    })
+  }
 
   it("grows with full jitter and holds at the ceiling (default 60 s)", () => {
     const max = () => 0.999999

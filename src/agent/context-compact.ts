@@ -6,9 +6,10 @@
  * grows past the max-lines budget, and so REPL/SDK paths share one
  * compact contract.
  *
- * Remote compaction is provider-owned (`ProviderAdapter.compact`). When
- * the active provider has no remote compact endpoint, callers fall back
- * to {@link buildLocalCompactMessages} (LLM summary or hard prune).
+ * Remote compaction is provider-owned (`ProviderAdapter.compact`). When it
+ * gives no usable result, callers fall back to
+ * {@link buildLocalCompactMessages} with an LLM summary. Only a full context
+ * (`exceeded`) uses it with no summary.
  *
  * @module agent/context-compact
  */
@@ -19,6 +20,7 @@ import { renderCoreKind } from "../sideband/core-render.ts"
 import type { SidebandApi } from "../sideband/types.ts"
 
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "./synthetic-text.ts"
+import type { SummaryCutFacts } from "./turn-notice.ts"
 
 /** Why a compact was requested. */
 export type CompactReason = "manual" | "auto" | "exceeded"
@@ -70,6 +72,11 @@ export interface CompactRequestOpts {
    * into the first stream.
    */
   onSummaryAttempt?: (attempt: number) => void | Promise<void>
+  /**
+   * The loop runs a queued request, and no user waits for the result. A failed
+   * summary then gives a notice, and the next queued summaries pause.
+   */
+  queued?: boolean
 }
 
 /** Outcome of a successful history rewrite. */
@@ -95,9 +102,10 @@ export interface CompactStats {
    */
   summaryText?: string
   /**
-   * When `local` mode fell back to the stub checkpoint because the summary
-   * call failed or the model was unknown, the facts of the cause (rows c7,
-   * c8, c9). Absent on success and on intentional stub compacts.
+   * When `local` mode fell back to the stub checkpoint because a policy
+   * denied the summary call or the model was unknown, the facts of the cause
+   * (rows c7, c9). Absent on success and on intentional stub compacts. A
+   * summary call that fails throws, with history unchanged.
    */
   summaryError?: CompactFailure
   /**
@@ -106,16 +114,20 @@ export interface CompactStats {
    * summaryText alone.
    */
   checkpointText?: string
+  /** What the model can see in no place after a summary. Absent when nothing is lost. */
+  summaryCut?: SummaryCutFacts
 }
 
 /**
- * Why a compaction fell back to the stub checkpoint (rows c7, c8, c9).
+ * Why a remote compaction fell back to the local one, or a summary to the stub
+ * checkpoint (rows c7, c8, c9).
  *
  * - `send_denied`: the `message.willSend` hook denied the request (`reason`
  *   is the plugin reason, absent when none).
  * - `remote_unavailable`: no `adapter.compact` or no model entry.
  * - `unknown_model`: the model id is not in the registry (`model`).
- * - `empty_summary`: the summary call gave no text.
+ * - `empty_summary`: the remote compaction gave no message with text. An empty
+ *   local summary throws `CompactSummaryStreamError`, history unchanged.
  * - `request_failed`: the request failed. `error` holds a CoreError (for
  *   example `CompactSendPolicyError`, `CompactSummaryStreamError`), else
  *   `detail` holds the message of a foreign error (absent when empty).
@@ -213,7 +225,7 @@ export function buildReplacementHistory(
  * user `tool_result` (or leading assistant `tool_use`) whose ids have no
  * match in the tail.
  */
-function sliceTail(previous: Message[], keepTail: number): Message[] {
+export function sliceTail(previous: Message[], keepTail: number): Message[] {
   const tail =
     previous.length <= keepTail ? [...previous] : previous.slice(previous.length - keepTail)
   const toolUseIds = (m: Message): string[] => {
@@ -408,7 +420,8 @@ function unquoteCompactValue(raw: string): string {
  * of recent turns and prepend a checkpoint user message. The prose after
  * the tag line is `compact.local_checkpoint` with `summary` (the model
  * summary, trimmed; absent when blank, so the plugin uses its stub) and
- * `focus` (trimmed; absent when blank). No text: the tag line only.
+ * `focus` (trimmed; absent when blank). With `cut`, also what the summary
+ * does not have, and the transcript path. No text: the tag line only.
  */
 export function buildLocalCompactMessages(
   sb: Pick<SidebandApi, "render">,
@@ -421,12 +434,21 @@ export function buildLocalCompactMessages(
     focus?: string
     /** Synthetic text resolver (default: the empty resolver). */
     text?: SyntheticTextResolver
+    /** What the summary does not have. Absent when nothing is lost. */
+    cut?: Pick<SummaryCutFacts, "omittedMessages" | "missingChars">
+    /** The transcript file of the session. Used only with `cut`. */
+    transcriptPath?: string
   },
 ): Message[] {
   const tail = sliceTail(opts.previous, opts.keepTail ?? DEFAULT_KEEP_TAIL)
   const summary = trimmedOrUndefined(opts.summaryText)
-  const facts = compactFocusFacts(opts.focus)
+  const facts: Record<string, string | number> = compactFocusFacts(opts.focus)
   if (summary !== undefined) facts.summary = summary
+  if (opts.cut) {
+    facts.omittedMessages = opts.cut.omittedMessages
+    facts.missingChars = opts.cut.missingChars
+    if (opts.transcriptPath) facts.transcriptPath = opts.transcriptPath
+  }
   const prose = (opts.text ?? EMPTY_SYNTHETIC_TEXT).resolve("compact.local_checkpoint", facts)
   const checkpoint: Message = {
     role: "user",
@@ -456,38 +478,140 @@ export function extractPendingUserText(messages: Message[]): string | null {
   return text.length > 0 ? text : null
 }
 
+/** The least room for a part of a message, and the first part of a kept message. */
+const MIN_PART_CHARS = 1_000
+
+/** The input of a summary request, and what it does not have. */
+export interface SummaryInput {
+  /** The messages as text, oldest first. */
+  text: string
+  /** False when no message in `text` has text: there is nothing to summarize. */
+  hasText: boolean
+  /** Messages of the history that are in neither `text` nor the kept tail. Blank ones do not count. */
+  omittedMessages: number
+  /** Characters cut from the middle of the one message outside the kept tail that fits in part. */
+  missingChars: number
+}
+
+/** The body of a message as text for the summary model. */
+function summaryBody(m: Message): string {
+  if (typeof m.content === "string") return m.content
+  return m.content
+    .map((b) => {
+      if (b.type === "text") return b.text
+      if (b.type === "tool_use") return `[tool_use ${b.name}]`
+      if (b.type === "tool_result") {
+        const c =
+          typeof b.content === "string"
+            ? b.content
+            : b.content.map((x) => (x.type === "text" ? x.text : "")).join("")
+        return `[tool_result ${c.slice(0, 500)}]`
+      }
+      if (b.type === "thinking") return `[thinking]`
+      return `[${b.type}]`
+    })
+    .join("\n")
+}
+
 /**
- * Rough char budget for local summary input: stringify recent messages
- * into a single user blob the summarizer model can read.
+ * The start and the end of `body` in at most `room` characters, with a mark
+ * between them that has the number of missing characters. It never splits a
+ * surrogate pair.
  */
-export function flattenHistoryForSummary(messages: Message[], maxChars = 120_000): string {
-  const chunks: string[] = []
-  let total = 0
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    const body =
-      typeof m.content === "string"
-        ? m.content
-        : m.content
-            .map((b) => {
-              if (b.type === "text") return b.text
-              if (b.type === "tool_use") return `[tool_use ${b.name}]`
-              if (b.type === "tool_result") {
-                const c =
-                  typeof b.content === "string"
-                    ? b.content
-                    : b.content.map((x) => (x.type === "text" ? x.text : "")).join("")
-                return `[tool_result ${c.slice(0, 500)}]`
-              }
-              if (b.type === "thinking") return `[thinking]`
-              return `[${b.type}]`
-            })
-            .join("\n")
-    const piece = `${m.role.toUpperCase()}:\n${body}\n\n`
-    if (total + piece.length > maxChars) break
-    chunks.push(piece)
-    total += piece.length
+function cutMiddle(body: string, room: number): { text: string; missing: number } {
+  const mark = (n: number): string => `\n... ${n} characters are missing here ...\n`
+  const side = Math.floor((room - mark(body.length).length) / 2)
+  let start = side
+  let end = body.length - side
+  if (/[\uD800-\uDBFF]/.test(body.charAt(start - 1))) start -= 1
+  if (/[\uDC00-\uDFFF]/.test(body.charAt(end))) end += 1
+  return { text: body.slice(0, start) + mark(end - start) + body.slice(end), missing: end - start }
+}
+
+/** The history behind a summary request. */
+export interface SummarySource {
+  /** The messages before a send hook changed the list. */
+  history: Message[]
+  /** The messages of `history` that the model still gets as they are, in the kept tail. */
+  kept: ReadonlySet<Message>
+}
+
+/**
+ * The message of `history` behind each message of `sent`, or `undefined` for a
+ * message that only a send hook added. A match is the same object. A hook that
+ * replaces objects matches by index, but only when the two lengths and the two
+ * roles are equal. Else there is no safe match, so the original counts as lost:
+ * the count can then be too high, but it does not say that nothing is lost.
+ */
+function originalsOf(sent: Message[], history: Message[]): Array<Message | undefined> {
+  const [known, present] = [new Set(history), new Set(sent)]
+  return sent.map((m, i) => {
+    if (known.has(m)) return m
+    const old = sent.length === history.length ? history[i] : undefined
+    return old?.role === m.role && !present.has(old) ? old : undefined
+  })
+}
+
+/**
+ * Build the local summary input: one text of at most `maxChars` characters.
+ * When all messages fit, each one is whole. When not, blank ones are left out
+ * and the room goes in this order, each time from the newest to the oldest:
+ *
+ * 1. A small part of each kept message, in at most a quarter of the room.
+ * 2. The messages outside the kept tail. The first one that does not fit keeps
+ *    its start and its end when there is room, and each older one is left out.
+ * 3. The room that is left goes to the kept messages.
+ *
+ * @param messages - The messages to summarize, after the send hook.
+ * @param maxChars - The limit of the text.
+ * @param source - The history before the send hook, and its kept tail.
+ *   Default: no hook and no tail.
+ * @returns The text, and what the model can see in no place.
+ */
+export function flattenHistoryForSummary(
+  messages: Message[],
+  maxChars = 120_000,
+  source: SummarySource = { history: messages, kept: new Set() },
+): SummaryInput {
+  const { history, kept } = source
+  const originals = originalsOf(messages, history)
+  const pieces = messages.map((m, i) => {
+    const [head, body, original] = [`${m.role.toUpperCase()}:\n`, summaryBody(m), originals[i]]
+    const isKept = original !== undefined && kept.has(original)
+    const size = head.length + body.length + 2
+    return { head, body, original, isKept, size, blank: body.trim() === "", room: size }
+  })
+  if (pieces.reduce((sum, p) => sum + p.size, 0) > maxChars) {
+    for (const p of pieces) p.room = 0
+    const filled = pieces.filter((p) => !p.blank).reverse()
+    const tail = filled.filter((p) => p.isKept)
+    let left = maxChars
+    for (const p of tail.slice(0, Math.floor(maxChars / 4 / MIN_PART_CHARS))) {
+      p.room = Math.min(p.size, MIN_PART_CHARS)
+      left -= p.room
+    }
+    for (const list of [filled.filter((p) => !p.isKept), tail]) {
+      for (const p of list) {
+        if (p.room + left < Math.min(p.size, MIN_PART_CHARS)) break
+        const more = Math.min(p.size - p.room, left)
+        p.room += more
+        left -= more
+      }
+    }
   }
-  chunks.reverse()
-  return chunks.join("")
+  const out: SummaryInput = { text: "", hasText: false, omittedMessages: 0, missingChars: 0 }
+  const shown = new Set<Message>()
+  for (const p of pieces) {
+    if (p.room === 0) continue
+    const cut = p.room < p.size ? cutMiddle(p.body, p.room - p.head.length - 2) : undefined
+    out.text += `${p.head}${cut?.text ?? p.body}\n\n`
+    if (p.blank) continue
+    out.hasText = true
+    if (!p.original) continue
+    shown.add(p.original)
+    if (cut && !p.isKept) out.missingChars += cut.missing
+  }
+  const isLost = (m: Message) => !kept.has(m) && !shown.has(m) && summaryBody(m).trim() !== ""
+  out.omittedMessages = history.filter(isLost).length
+  return out
 }

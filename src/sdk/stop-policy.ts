@@ -309,6 +309,7 @@ function decideResponse(streaks: Streaks, r: ResponseFacts): StopDecision {
     return { row: 14, kind: "continue", reason, attempt, notRunReason, streaks: next }
   }
   // Row 13. Other stop reasons with no tool call (refusal, pause_turn, none)
-  // settle the same way; the loop already surfaced any stop notice.
+  // settle the same way. `settleTurn` then makes an incomplete reply
+  // `truncated`, and gives a notice for a reason that is not a good end.
   return { row: 13, kind: "stop", outcome: "completed", streaks: settled }
 }

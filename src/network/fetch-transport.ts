@@ -27,6 +27,10 @@ export class FetchTransport implements NetworkTransport {
         id: this.id,
         protocol: "http/1.1",
         origin,
+        // Bun fetch gives an error when a body with a length or with chunks is cut. With neither,
+        // a lost connection looks the same as the end.
+        endIsSure:
+          response.headers.has("content-length") || response.headers.has("transfer-encoding"),
         reused: undefined,
         fallbackUsed: false,
       },

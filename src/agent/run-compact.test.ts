@@ -13,7 +13,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { defaultAuthStore, resetDefaultAuthStoreForTests } from "../auth/auth-store.ts"
-import { CompactNoProviderError } from "../errors/compact.ts"
+import { CompactNoProviderError, CompactSummaryStreamError } from "../errors/compact.ts"
 import type { CanonicalEvent } from "../llm/canonical-events.ts"
 import type { Message } from "../llm/messages.ts"
 import { clearModelRegistry, clearProviderRegistry } from "../llm/model-registry.ts"
@@ -32,7 +32,7 @@ import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sid
 
 import { agentCompact, type CompactableAgent } from "./agent-compact-methods.ts"
 import { COMPACTION_USER_MARKER, type CompactStats } from "./context-compact.ts"
-import { runCompact } from "./run-compact.ts"
+import { COMPACT_MAX_SUMMARY_FAILURES, runCompact } from "./run-compact.ts"
 
 /** The checkpoint tag renders with the codec (design step 7). */
 const SB = fixtureSidebandOrNone()
@@ -356,7 +356,7 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
   })
 
   it.skipIf(!sidebandFixturePresent())(
-    "no compaction text: tail and remote (no adapter.compact) still compact, tag line only (Q2)",
+    "no compaction text: tail and a full context still compact, tag line only (Q2)",
     async () => {
       for (const mode of ["tail", "remote"] as const) {
         const messages = hist()
@@ -366,7 +366,7 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
           messages,
           model: "does-not-matter",
           auth: { type: "api-key", token: "x" },
-          reason: "manual",
+          reason: "exceeded",
           mode,
           keepTail: 2,
         })
@@ -378,7 +378,7 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
     },
   )
 
-  it("FAIL-FIRST: local mode with throwing summary sets stats.summaryError on stub fallback", async () => {
+  it("local mode with a throwing summary throws a typed error, history unchanged", async () => {
     registerTestProvider({
       id: "compact-fail-prov",
       displayName: "Compact Fail Prov",
@@ -392,7 +392,7 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
         throw new Error("boom-summary")
       },
     } as unknown as NetworkClient
-    const stats = await runCompact({
+    const err = await runCompact({
       text: COMPACT_TEST_TEXT,
       lifecycle: NOOP_LIFECYCLE,
       messages,
@@ -403,11 +403,11 @@ describe("runCompact local stub failure visibility (fail-first)", () => {
       mode: "local",
       networkClient: throwingClient,
       appendNote: (t) => notes.push(t),
-    })
-    expect(stats.kind).toBe("local")
-    const withErr: CompactStats = stats
-    expect(withErr.summaryError?.code).toBe("request_failed")
-    expect(JSON.stringify(withErr.summaryError)).toContain("boom-summary")
+    }).catch((e: unknown) => e as CompactSummaryStreamError)
+    expect(err).toBeInstanceOf(CompactSummaryStreamError)
+    expect(err).toMatchObject({ category: "request_failed", detail: "boom-summary" })
+    expect(messages).toEqual(hist())
+    expect(notes.join("\n")).toContain("category=request_failed")
   })
 })
 
@@ -709,7 +709,7 @@ describe("runCompact local summary retryable stream_error (fail-first)", () => {
     }
     const client = new NetworkClient({ primary: transport })
     const messages = hist()
-    const stats = await runCompact({
+    const err = await runCompact({
       text: COMPACT_TEST_TEXT,
       lifecycle: NOOP_LIFECYCLE,
       messages,
@@ -719,23 +719,18 @@ describe("runCompact local summary retryable stream_error (fail-first)", () => {
       reason: "manual",
       mode: "local",
       networkClient: client,
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      kind: "CompactSummaryStreamError",
+      retryable: false,
+      category: "request_failed",
+      upstreamType: "stream_closed_without_terminal",
     })
-    expect(stats.kind).toBe("local")
-    expect(stats.summaryError).toMatchObject({
-      code: "request_failed",
-      error: {
-        kind: "CompactSummaryStreamError",
-        fields: {
-          retryable: false,
-          category: "api",
-          upstreamType: "stream_closed_without_terminal",
-        },
-      },
-    })
+    expect(messages).toEqual(hist())
     expect(calls).toBe(1)
   })
 
-  it("double retryable failure salvages first partial", async () => {
+  it("a stream that breaks after text, then fails again, keeps the history", async () => {
     registerTestProvider({
       id: "compact-salvage-prov",
       displayName: "Compact Salvage Prov",
@@ -785,7 +780,7 @@ describe("runCompact local summary retryable stream_error (fail-first)", () => {
     }
     const client = new NetworkClient({ primary: transport })
     const messages = hist()
-    const stats = await runCompact({
+    const err = await runCompact({
       text: COMPACT_TEST_TEXT,
       lifecycle: NOOP_LIFECYCLE,
       messages,
@@ -795,11 +790,15 @@ describe("runCompact local summary retryable stream_error (fail-first)", () => {
       reason: "manual",
       mode: "local",
       networkClient: client,
+      sleep: async () => {},
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      kind: "CompactSummaryStreamError",
+      category: "request_failed",
+      upstreamType: "stream_closed_without_terminal",
     })
-    expect(stats.kind).toBe("local")
-    expect(stats.summaryError).toBeUndefined()
-    expect(stats.summaryText ?? "").toContain("first-partial-text")
-    expect(calls).toBe(2)
+    expect(messages).toEqual(hist())
+    expect(calls).toBe(COMPACT_MAX_SUMMARY_FAILURES)
   })
 
   it("FAIL-FIRST: pre-stream tagged 429 retries instead of aborting with stub", async () => {

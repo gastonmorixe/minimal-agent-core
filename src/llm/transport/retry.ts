@@ -65,6 +65,7 @@ import {
   classifyError,
   isRunaway,
   MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
+  MIN_SERVER_WAIT_MS,
   type RetryCurve,
   type RetryPolicyOptions,
   retryDelayMs,
@@ -120,6 +121,20 @@ function formatResetTime(resetAtMs: number, nowMs: number): string {
   return `${weekday} ${at.getDate()} ${month} ${time}`
 }
 
+/**
+ * The status detail of an error, and its wait. Only an error with the mark
+ * `retryDetail: "empty_reply"` changes. Its retries have no limit and its curve
+ * can give 0 ms, so it gets the minimum wait {@link MIN_SERVER_WAIT_MS}.
+ */
+export function emptyReplyWait(
+  c: ClassifiedError,
+  delayMs: number,
+): Pick<StatusFields, "detail"> & { delayMs: number } {
+  const mark = (c.error as { retryDetail?: unknown } | null | undefined)?.retryDetail
+  if (mark !== "empty_reply") return { delayMs }
+  return { delayMs: Math.max(delayMs, MIN_SERVER_WAIT_MS), detail: mark }
+}
+
 /** One wait before the next attempt. */
 export interface RetryWait {
   /** The error that failed the last attempt. */
@@ -148,7 +163,8 @@ export interface RetryWait {
  * when `signal` aborts during the sleep.
  */
 export async function waitBeforeRetry(w: RetryWait): Promise<void> {
-  const { error: c, nextAttempt, delayMs, curve, elapsedMs } = w
+  const { error: c, nextAttempt, curve, elapsedMs } = w
+  const { delayMs, detail } = emptyReplyWait(c, w.delayMs)
   const retries = nextAttempt - 1
   const sustained = retries > 1 && (retries - 1) % RETRY_SUSTAINED_WARN_EVERY === 0
   const what = curve === "quota" ? "waiting for quota reset" : `${curve} retry`
@@ -160,7 +176,7 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
       : ""
   w.diagnostics.warn(
     "api.retry",
-    `${c.cause}: ${what}, attempt ${nextAttempt} after ${formatDelay(delayMs)}${reset}, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
+    `${c.cause}${detail ? " (the server sent an empty reply)" : ""}: ${what}, attempt ${nextAttempt} after ${formatDelay(delayMs)}${reset}, ${formatElapsedLong(elapsedMs)} elapsed${sustained ? ", still retrying" : ""}`,
     {
       "error-type": c.cause,
       "error-class": c.errorClass,
@@ -187,6 +203,7 @@ export async function waitBeforeRetry(w: RetryWait): Promise<void> {
     nextDelayMs: delayMs,
     cause: c.cause,
     ...(curve === "quota" && c.resetAt !== undefined ? { resetAt: c.resetAt } : {}),
+    ...(detail ? { detail } : {}),
   }
   const status = (w.policy?.statusPort ?? NOOP_STATUS_PORT).open(fields)
   try {

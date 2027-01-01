@@ -195,10 +195,10 @@ describe("flattenHistoryForSummary", () => {
       { role: "user", content: "hello world" },
       { role: "assistant", content: "hi" },
     ]
-    const flat = flattenHistoryForSummary(messages, 10_000)
+    const flat = flattenHistoryForSummary(messages, 10_000).text
     expect(flat).toContain("USER:")
     expect(flat).toContain("hello world")
-    const tiny = flattenHistoryForSummary(messages, 20)
+    const tiny = flattenHistoryForSummary(messages, 20).text
     expect(tiny.length).toBeLessThanOrEqual(40)
   })
 })

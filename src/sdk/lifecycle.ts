@@ -16,11 +16,13 @@
  */
 
 import { LifecycleDeniedError, type LifecycleDeniedHook } from "../errors/lifecycle.ts"
-import type { CanonicalUsage } from "../llm/canonical-events.ts"
+import type { CanonicalUsage, StopReason } from "../llm/canonical-events.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 
 import { cleanHookContext, type HookContextEntry } from "./hook-context.ts"
+import type { TurnOutcome } from "./stop-policy.ts"
 import type { ToolDidInvokePayload } from "./tool-lifecycle.ts"
+import type { WireStopCause } from "./wire-events.ts"
 
 /** The one validator for a hook context entry, for hosts (see sdk/hook-context). */
 export { isHookContextEntry } from "./hook-context.ts"
@@ -286,6 +288,31 @@ export interface TurnEndPayload {
   ok: boolean
   aborted?: boolean
   error?: string
+  /**
+   * How the run ended: the `outcome` that the run returns or reports. `ok` is
+   * true for `completed` and also for `truncated`. The SIGTERM wrap-up has
+   * `aborted: true` and the outcome `truncated`. A reader must accept an
+   * absent value (an older core, or a host that emits the channel itself) and
+   * a value that it does not know. It must not show either one as a success.
+   */
+  outcome?: TurnOutcome
+  /**
+   * Why the last reply is not complete. Only with the outcome `truncated`, and
+   * absent for the SIGTERM wrap-up. The values are those of
+   * {@link WireStopCause}. A reader must accept a value that it does not know.
+   */
+  truncatedReason?: Extract<WireStopCause, { kind: "truncated" }>["reason"]
+  /**
+   * The stop reason of the reply that ended the run: the value of its
+   * `turn_completed` event, as in the cli result line. `error` is also a
+   * reason that core does not know. `null`: the server gave none. Absent when
+   * that reply has no `turn_completed` event (the output limit cap, a cut
+   * stream) and when no reply ended the run (failed, waiting, aborted, the
+   * wrap-up). The outcome `completed` is a clean end only with `end_turn`,
+   * `stop_sequence`, or `tool_use` when a tool ended the run. With
+   * `refusal` or `content_filter` it is a refusal, not a success.
+   */
+  stopReason?: StopReason | null
   /**
    * Summed usage of the main-turn model responses of this run. Side calls
    * (titles, quota) and live forks are not in it: each reports its own

@@ -4,7 +4,8 @@
  * A model-queued `CompactContext` is advisory: any compaction error (fork
  * stub, `compact.willRun` deny, a compaction already in progress, history
  * changed, a failed summary) keeps the history unchanged, emits the
- * `compact.pending_failed` diagnostic, and lets the turn continue. The
+ * `compact.pending_failed` diagnostic, and lets the turn continue. After a
+ * failed summary, the next queued summaries pause (`lifecycle-compact.ts`). The
  * turn signal is NOT forwarded: no turn abort (Esc, steer, wrap-up) stops
  * the compaction. Only the user abort of the compact job does.
  *
@@ -13,6 +14,7 @@
 
 import type { CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
+import { CompactSummaryStreamError } from "../errors/compact.ts"
 
 import { compactArgsFromPending } from "./agent-core-helpers.ts"
 import type { HostPorts } from "./host-ports.ts"
@@ -42,11 +44,13 @@ export async function drainPendingCompact(
   if (pending === null) return
   const opts = compactArgsFromPending(pending)
   try {
-    await compact(opts)
+    await compact({ ...opts, queued: true })
   } catch (error) {
-    diagnostics.warn("compact.pending_failed", "", {
-      mode: opts.mode ?? "default",
-      errorKind: compactErrorKind(error),
-    })
+    const facts = { mode: opts.mode ?? "default", errorKind: compactErrorKind(error) }
+    if (error instanceof CompactSummaryStreamError) {
+      // The `compaction_failed` notice tells the user. This is for the log.
+      const { category = "unknown", upstreamType: type = "unknown" } = error
+      diagnostics.info("compact.pending_failed", "", { ...facts, category, type })
+    } else diagnostics.warn("compact.pending_failed", "", facts)
   }
 }

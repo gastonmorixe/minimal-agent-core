@@ -62,7 +62,12 @@ import {
   snapshotHashAll,
   snapshotPartHash,
 } from "./live-snapshot.ts"
-import { isSchemaEnforcementFailed } from "./schema-enforcement.ts"
+import {
+  CUT_STREAM_TEXT,
+  isCutStream,
+  isSchemaEnforcementFailed,
+  partialTextOf,
+} from "./schema-enforcement.ts"
 import { requestView, snapshotToSystem, systemToSnapshot } from "./with-lifecycle-send.ts"
 
 // AgentCore imports the snapshot parts from here, to keep its import list short.
@@ -154,15 +159,15 @@ function withTail(
   return [...frozen, structuredClone(reply), instructionMessage(instruction)]
 }
 
-/** Drain a send. Text deltas are kept for a response with no text blocks. */
+/** Drain a send into `out`. The text deltas are for a response with no text blocks, and for an error. */
 async function drain(
   gen: AsyncGenerator<string, StreamedResponse, undefined>,
+  out: { streamed: string },
 ): Promise<{ response: StreamedResponse; streamed: string }> {
-  let streamed = ""
   while (true) {
     const step = await gen.next()
-    if (step.done) return { response: step.value, streamed }
-    streamed += step.value
+    if (step.done) return { response: step.value, streamed: out.streamed }
+    out.streamed += step.value
   }
 }
 
@@ -390,7 +395,8 @@ async function runFork(
     }
   }
   const send = holder.transport()
-  const run = runAsForkSend({ purpose: req.purpose }, () => drain(send(sendOpts)))
+  const out = { streamed: "" }
+  const run = runAsForkSend({ purpose: req.purpose }, () => drain(send(sendOpts), out))
   try {
     const outcome = await Promise.race([run, aborted])
     if (outcome === "aborted") {
@@ -401,7 +407,8 @@ async function runFork(
     return resultOf(outcome, entry, end)
   } catch (err) {
     if (signal.aborted) return abortEnd()
-    return end("error", { reason: causeOf(err), detail: errorText(err) })
+    const part = partialTextOf(err, out.streamed, "fork")
+    return end("error", { reason: causeOf(err), detail: errorText(err), ...part })
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort)
   }
@@ -411,6 +418,7 @@ async function runFork(
  * Map a fork response to a result: text, usage, price, and the tool-call rule.
  * A `schema_enforcement_failed` response is an error. Its text and its tool
  * calls are not used, because the model output did not agree with its schema.
+ * A response of a cut stream is an error too, also with a complete tool call.
  */
 function resultOf(
   { response, streamed }: { response: StreamedResponse; streamed: string },
@@ -423,6 +431,10 @@ function resultOf(
       detail: SCHEMA_ENFORCEMENT_FAILED_TAG,
       ...(response.stopReason ? { stopReason: response.stopReason } : {}),
     })
+  }
+  if (isCutStream(response)) {
+    const part = partialTextOf(response, streamed, "fork")
+    return end("error", { reason: "transport", detail: CUT_STREAM_TEXT, ...part })
   }
   const blocks: ContentBlock[] = response.blocks ?? []
   const textBlocks = blocks.filter((b) => b.type === "text")

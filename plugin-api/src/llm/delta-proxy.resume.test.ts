@@ -112,6 +112,10 @@ describe("prefixBlame: SSE error frames", () => {
       ["429", "none"],
       ["insufficient_quota", "none"],
       ["overloaded_error", "none"],
+      ["engine_overloaded", "none"],
+      ["too_many_requests", "none"],
+      // As a 500: the prompt can cause it, so a bad prefix must reach the full resend.
+      ["internal_server_error", "maybe"],
       ["context_length_exceeded", "likely"],
       ["invalid_prompt", "likely"],
       ["bad_request", "likely"],

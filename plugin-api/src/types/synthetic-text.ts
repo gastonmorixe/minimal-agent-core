@@ -154,7 +154,10 @@
  * of the summary request (local and remote).
  * `compact.tail_checkpoint`: `retained` (count of messages kept verbatim).
  * `compact.local_checkpoint`: `focus?` (trimmed, non-empty), `summary?` (the
- * trimmed model summary, data; absent means the stub checkpoint).
+ * trimmed model summary, data; absent means the stub checkpoint). When the
+ * summary does not have all older messages, also `omittedMessages` (count),
+ * `missingChars` (characters cut from the middle of one more message, or 0)
+ * and `transcriptPath?` (the session file, absent when there is none).
  * Both checkpoint texts are the prose after the
  * `<ma::context::compaction kind="..." />` tag line. Core keeps the tag.
  *

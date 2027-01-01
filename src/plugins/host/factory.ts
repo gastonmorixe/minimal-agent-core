@@ -38,12 +38,16 @@ import {
   setDefaultModelId,
 } from "../../llm/model-registry.ts"
 import { resolveProviderSessionInfo } from "../../llm/provider-session.ts"
-import { canonicalSendFn } from "../../llm/transport/canonical-send.ts"
+import { canonicalAttemptFn } from "../../llm/transport/canonical-send.ts"
+import { withRetry } from "../../llm/transport/retry.ts"
+import { classifyError, TERMINAL_LESS_TAG } from "../../llm/transport/retry-policy.ts"
+import type { SendOptions, StreamedResponse } from "../../llm/transport/types.ts"
 import type { NetworkClient } from "../../network/client.ts"
 import { defaultNetworkClient } from "../../network/index.ts"
 import { createNetworkObserveApi } from "../../network/wire-observer.ts"
 import { aggregateAllPeriods, aggregateUsage, scanUsageEvents } from "../../quota/usage-stats.ts"
 import type { LiveForkPort } from "../../sdk/live-fork.ts"
+import { CUT_STREAM_TEXT, isCutStream } from "../../sdk/schema-enforcement.ts"
 import { getSessionTokens, runAsAuxUsage } from "../../session/session-tokens.ts"
 import type { SidebandReader } from "../../sideband/types.ts"
 import type { RunModeFact, TargetSnapshot } from "../types.ts"
@@ -513,12 +517,26 @@ function sessionProviderId(
   }
 }
 
+/** One attempt of `llm.complete()`. A cut stream gives an error that `withRetry` does not retry. */
+async function* attemptWithNoCut(
+  opts: SendOptions,
+): AsyncGenerator<string, StreamedResponse, undefined> {
+  try {
+    return yield* canonicalAttemptFn(opts)
+  } catch (err) {
+    if (classifyError(err)?.cause !== TERMINAL_LESS_TAG) throw err
+    const cut = new Error(`llm.complete: ${CUT_STREAM_TEXT}`, { cause: err })
+    throw Object.assign(cut, { retryable: false })
+  }
+}
+
 /**
  * One `llm.complete()` call: resolve the credential of the model's own
  * provider (decision 39), send with the retrying transport, drain to text.
  * The credential is the one the session uses for that provider
  * (`credentialFor`), else the provider default. The caller runs it in an
- * aux usage frame.
+ * aux usage frame. A cut stream rejects after one request: a part of an answer
+ * is not an answer. The timeout also stops the open request and the retries.
  */
 async function completeOnce(
   req: {
@@ -533,7 +551,9 @@ async function completeOnce(
   const entry = resolveModel(req.model ?? getDefaultModelId())
   const credentialName = credentialFor(entry.providerId)
   const auth = await resolveStartupAuth(entry.providerId, entry.id, credentialName)
-  const gen = canonicalSendFn({
+  const timeout = new AbortController()
+  const { signal } = timeout
+  const send: SendOptions = {
     auth,
     ...(req.model ? { model: req.model } : {}),
     // The transport reads the store again with this name (auth refresh).
@@ -543,12 +563,17 @@ async function completeOnce(
     maxTokens: req.maxTokens ?? 8192,
     stream: false,
     requestType: "title",
-  })
+    signal,
+  }
+  const gen = withRetry(() => attemptWithNoCut(send), { signal })
   let text = ""
   const run = (async () => {
     while (true) {
       const { value, done } = await gen.next()
-      if (done) return text
+      if (done) {
+        if (isCutStream(value)) throw new Error(`llm.complete: ${CUT_STREAM_TEXT}`)
+        return text
+      }
       text += value
     }
   })()
@@ -556,10 +581,11 @@ async function completeOnce(
   return await Promise.race([
     run,
     new Promise<string>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`llm.complete timed out after ${req.timeoutMs}ms`)),
-        req.timeoutMs,
-      ),
+      setTimeout(() => {
+        // First the error of the timeout, then the abort: the first one wins.
+        reject(new Error(`llm.complete timed out after ${req.timeoutMs}ms`))
+        timeout.abort()
+      }, req.timeoutMs),
     ),
   ])
 }

@@ -42,6 +42,11 @@ import type { SessionStore } from "../session/session-store.ts"
 export class SessionPersistenceAdapter implements SessionPersistence {
   constructor(private readonly store: SessionStore) {}
 
+  /** The path of the session file. */
+  get transcriptPath(): string {
+    return this.store.path
+  }
+
   /** Append a user prompt record. Returns the store-generated message id. */
   appendUser(content: string | ContentBlock[]): string {
     return this.store.appendUser(content)

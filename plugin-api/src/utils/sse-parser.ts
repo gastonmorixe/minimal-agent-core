@@ -179,8 +179,52 @@ export const SSE_DONE: unique symbol = Symbol("sse done")
  */
 export const SSE_FRAME_LOST: unique symbol = Symbol("sse frame lost")
 
+/**
+ * The return value of {@link parseSse} when the body was JSON and not a stream,
+ * for example an error with HTTP 200.
+ */
+export interface SseJsonBody {
+  /** The parsed body. */
+  readonly jsonBody: unknown
+}
+
 /** The return value of {@link parseSse}. */
-export type SseEnd = typeof SSE_DONE | typeof SSE_FRAME_LOST | undefined
+export type SseEnd = typeof SSE_DONE | typeof SSE_FRAME_LOST | SseJsonBody | undefined
+
+/** The most text of a JSON body that is kept to parse it. */
+const MAX_JSON_BODY_LENGTH = 5 * 1024 * 1024
+
+/**
+ * Finds a body that is JSON in place of an SSE stream. Give it each line. Empty
+ * lines and comments can come first. Any other first line makes it a stream.
+ */
+export class JsonBodyDetector {
+  private text = ""
+  private isStream = false
+
+  /** Read one line of the body, with no line end. */
+  line(line: string): void {
+    if (this.isStream) return
+    if (this.text === "") {
+      if (line.trim() === "" || line.startsWith(":")) return
+      if (!/^\s*[{[]/.test(line)) {
+        this.isStream = true
+        return
+      }
+    }
+    if (this.text.length < MAX_JSON_BODY_LENGTH) this.text += `${line}\n`
+  }
+
+  /** The JSON body, or `undefined` when it was not JSON, was cut or was too long. */
+  end(): SseJsonBody | undefined {
+    if (this.text === "") return undefined
+    try {
+      return { jsonBody: JSON.parse(this.text) }
+    } catch {
+      return undefined
+    }
+  }
+}
 
 /** A frame that {@link parseSse} skipped. */
 export interface MalformedFrame {
@@ -429,8 +473,8 @@ export function isCutDataLine(rest: string): boolean {
  * @yields Each parsed JSON object decoded from a complete `data:` line.
  * @returns {@link SSE_FRAME_LOST} when a data line was not valid JSON: it can
  *   hold an error or a part of a tool call. Else {@link SSE_DONE} when
- *   `data: [DONE]` ended the stream, else `undefined`. A `for await` loop does
- *   not see this value.
+ *   `data: [DONE]` ended the stream, else {@link SseJsonBody} when the body was
+ *   JSON, else `undefined`. A `for await` loop does not see this value.
  * @throws Error when `content-encoding` is an unsupported encoding, or when a
  *   buffered line exceeds the 5 MB limit.
  */
@@ -487,9 +531,11 @@ export async function* parseSse<T>(
   let lateLines = 0
   let lateWaitMs = LATE_READ_WAIT_MS
   let skippedFrame = false
+  const json = new JsonBodyDetector()
 
   /** Read one line: its chunk, `"done"` for `[DONE]`, or `undefined` for no data. */
   const readLine = (line: string): { chunk: T } | "done" | undefined => {
+    json.line(line)
     // The space after the colon is optional in SSE.
     if (!line.startsWith("data:")) return undefined
     const data = line.slice(5).trim()
@@ -657,5 +703,5 @@ export async function* parseSse<T>(
       reader.releaseLock()
     }
   }
-  return skippedFrame ? SSE_FRAME_LOST : undefined
+  return skippedFrame ? SSE_FRAME_LOST : json.end()
 }

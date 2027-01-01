@@ -95,6 +95,13 @@ export interface StopDetails {
  */
 export const TOOL_CALLS_NOT_RUN = "tool_calls_not_run"
 
+/**
+ * The {@link StopDetails} type of a reply that the server marked as incomplete
+ * for a reason with no canonical {@link StopReason}. The stop reason is then
+ * `error`. `message` is the reason code of the server, absent when it gave none.
+ */
+export const RESPONSE_INCOMPLETE = "response_incomplete"
+
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
@@ -133,6 +140,8 @@ export interface MessageDeltaEvent {
    * OpenAI `response.completed.response` envelope, etc.
    */
   receipts?: Record<string, unknown>
+  /** As {@link StreamErrorEvent.partialTextFor}, for a reply with `lostToolData`. */
+  partialTextFor?: PartialTextUse
 }
 
 export interface MessageStopEvent {
@@ -260,6 +269,12 @@ export interface RefusalDeltaEvent {
 // Stream errors + keepalive
 // ---------------------------------------------------------------------------
 
+/**
+ * The side calls that can use the text of a reply that failed after it:
+ * `request` (`llm.request`), `fork` (`llmFork.forkLive`) or `both`.
+ */
+export type PartialTextUse = "request" | "fork" | "both"
+
 export interface StreamErrorEvent {
   type: "stream_error"
   /** Whether the outer retry loop should re-attempt. */
@@ -281,6 +296,10 @@ export interface StreamErrorEvent {
    * errors (watchdog timeouts) have no upstream type.
    */
   upstreamType?: string
+  /** Set for a cut stream whose text a side call must not use: it gives no `partialText`. */
+  noPartialText?: true
+  /** Set when the text before this error is usable. It replaces the default rule of a cut. */
+  partialTextFor?: PartialTextUse
   /** Original error for chaining. */
   cause?: unknown
 }

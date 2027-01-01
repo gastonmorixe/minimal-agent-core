@@ -45,6 +45,11 @@ function records(): Array<{ kind: string; [k: string]: unknown }> {
 }
 
 describe("SessionPersistenceAdapter", () => {
+  it("transcriptPath is the path of the session file", () => {
+    expect(new SessionPersistenceAdapter(store).transcriptPath).toBe(store.path)
+    expect(store.path).toStartWith(dir)
+  })
+
   it("delegates appendUser and returns the store-generated id", () => {
     const adapter = new SessionPersistenceAdapter(store)
     const content: ContentBlock[] = [{ type: "text", text: "hello" }]

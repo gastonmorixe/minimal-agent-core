@@ -796,6 +796,53 @@ describe("withStreamWatchdog", () => {
   }, 15_000)
 })
 
+describe("withStreamWatchdog: an abort of the caller is never a cut", () => {
+  const STOP: CanonicalEvent = { type: "message_stop" }
+  const CUT: CanonicalEvent = {
+    type: "stream_error",
+    retryable: true,
+    upstreamType: "stream_closed_without_terminal",
+  }
+
+  /** `first`, then an abort of the caller, then `rest`. An error in `rest` is thrown. */
+  async function abortAfter(first: CanonicalEvent[], rest: Array<CanonicalEvent | Error>) {
+    const ac = new AbortController()
+    const seen: CanonicalEvent[] = []
+    const makeStream = async function* () {
+      yield* first
+      ac.abort()
+      for (const ev of rest) {
+        if (ev instanceof Error) throw ev
+        yield ev
+      }
+    }
+    const onStall = () => expect.unreachable()
+    const drain = async () => {
+      for await (const ev of withStreamWatchdog(makeStream, { signal: ac.signal, onStall }))
+        seen.push(ev)
+    }
+    const error: unknown = await drain().catch((err: unknown) => err)
+    return { seen, error }
+  }
+
+  for (const [name, rest] of [
+    ["a cut event", [CUT]],
+    ["a clean end with no event", []],
+    ["a synthetic message_stop", [STOP]],
+    ["a reset", [new Error("reset")]],
+  ] as const) {
+    it(`${name} after the abort: an AbortError and no event`, async () => {
+      const r = await abortAfter([START], [...rest])
+      expect(r.error).toMatchObject({ name: "AbortError" })
+      expect(r.seen).toEqual([START])
+    })
+  }
+
+  it("an abort after message_stop does not change a complete message", async () => {
+    expect(await abortAfter([START, STOP], [])).toEqual({ seen: [START, STOP], error: undefined })
+  })
+})
+
 describe("withStreamWatchdog: the abort listener of the caller (todo 032)", () => {
   const STOP: CanonicalEvent = { type: "message_stop" }
   const listeners = (ac: AbortController): number => getEventListeners(ac.signal, "abort").length

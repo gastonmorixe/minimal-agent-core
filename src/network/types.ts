@@ -13,6 +13,13 @@ export interface NetworkTransportInfo {
    */
   protocol?: NetworkProtocol
   origin?: string
+  /**
+   * True when the end of the body is surely the end that the server sent, and
+   * not a lost connection. HTTP/2 sets it when END_STREAM arrives, so read it
+   * after the body ended. Absent: not sure. It only selects the retry limit of
+   * a reply with no end mark, never if a reply is complete.
+   */
+  endIsSure?: boolean
   reused?: boolean
   /**
    * True when this response was served by something *other than* the

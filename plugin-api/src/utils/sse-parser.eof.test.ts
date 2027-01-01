@@ -33,6 +33,41 @@ async function read(bytes: Uint8Array<ArrayBuffer>, size = bytes.length || 1) {
 const FIRST = 'data: {"a":1}'
 const BEFORE = [{ afterStop: false }]
 
+describe("a JSON body in place of a stream", () => {
+  const BODY = { error: { code: "x" }, list: [1] }
+  it("is the return value, for each form and each chunk size", async () => {
+    for (const text of [JSON.stringify(BODY), JSON.stringify(BODY, null, 2)]) {
+      for (const form of [text, `${text}\n`, `\r\n: wait\r\n\r\n${text.replaceAll("\n", "\r\n")}`]) {
+        for (const size of [undefined, 1]) {
+          expect(await read(enc(form), size)).toEqual({ chunks: [], end: { jsonBody: BODY }, lost: [] })
+        }
+      }
+    }
+  })
+
+  it("can be a list, and can start with spaces", async () => {
+    expect((await read(enc("  [1,\n2]"))).end).toEqual({ jsonBody: [1, 2] })
+  })
+
+  it("is not read above 5 MB", async () => {
+    const line = `"${"x".repeat(1024 * 1024)}",\n`
+    expect((await read(enc(`[${line.repeat(2)}1]`))).end).toHaveProperty("jsonBody")
+    expect((await read(enc(`[${line.repeat(6)}1]`), 65_536)).end).toBeUndefined()
+  })
+
+  it("does not hide a lost frame", async () => {
+    for (const text of ["data: {bad}\n\n{}", "{}\ndata: {bad}\n\n"]) {
+      expect((await read(enc(text))).end).toBe(SSE_FRAME_LOST)
+    }
+  })
+
+  it("is not a cut body, a stream or another text", async () => {
+    for (const text of ['{"a":', "", ": wait\n\n", "<html>\n{}", `${FIRST}\n\n{}`, `{}\n${FIRST}\n\n`, "event: x\n{}"]) {
+      expect((await read(enc(text))).end).toBeUndefined()
+    }
+  })
+})
+
 for (const [name, eol] of [
   ["LF", "\n"],
   ["CRLF", "\r\n"],

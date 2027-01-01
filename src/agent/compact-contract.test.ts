@@ -89,6 +89,11 @@ describe("compaction production contract", () => {
     provider.adapter.run = async function* (request) {
       requestedStream = request.stream
       yield { type: "text_delta", index: 0, text: SUMMARY }
+      yield {
+        type: "message_delta",
+        stopReason: "end_turn",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }
       yield { type: "message_stop" }
     }
   })
@@ -237,6 +242,11 @@ describe("compaction production contract", () => {
       started.resolve()
       await release.promise
       yield { type: "text_delta", index: 0, text: "Summary of the old history" }
+      yield {
+        type: "message_delta",
+        stopReason: "end_turn",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }
       yield { type: "message_stop" }
     }
     const messages = history()

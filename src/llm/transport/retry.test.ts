@@ -706,6 +706,34 @@ describe("withRetry", () => {
     }
   })
 
+  it("waits at least 2 s between 300 sends with Retry-After 0, with no count limit", async () => {
+    let now = 0
+    const clock: RetryClock = {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms
+      },
+    }
+    const sentAt: number[] = []
+    const { result } = await drain(
+      withRetry(
+        async function* () {
+          sentAt.push(now)
+          if (sentAt.length <= 300) {
+            throw Object.assign(tagged("rate_limit_error"), { retryAfterMs: 0 })
+          }
+          yield "ok"
+          return resp("ok")
+        },
+        { clock },
+      ),
+    )
+    expect(result.text).toBe("ok")
+    expect(sentAt).toHaveLength(301)
+    const gaps = sentAt.slice(1).map((t, i) => t - (sentAt[i] ?? 0))
+    expect(Math.min(...gaps)).toBe(2_000)
+  })
+
   it("keeps the unlimited retry for a known transient fault (todo 004)", async () => {
     // Same shape, but the tag is a known transient: 40 failures still retry
     // and the 41st attempt succeeds. No limit applies.

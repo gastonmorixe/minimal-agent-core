@@ -21,6 +21,7 @@ import type { StatusPort } from "../../bus/status-port.ts"
 import type { Diagnostics } from "../../diagnostics/hub.ts"
 import type { NetworkClient } from "../../network/index.ts"
 import type { SidebandApi } from "../../sideband/types.ts"
+import type { PartialTextUse } from "../canonical-events.ts"
 import type { UsageRecord } from "../codec/usage-record.ts"
 import type { ContentBlock, Message } from "../messages.ts"
 
@@ -281,6 +282,11 @@ export interface StreamedResponse {
   /** At max_tokens, at least one tool lacked a completion signal. Run no calls. */
   truncatedToolBatch?: boolean
   /**
+   * Set when a cut stream left a tool call that must not run, and only the text
+   * stayed. At `max_tokens`, {@link truncatedToolBatch} says the same.
+   */
+  droppedToolCall?: true
+  /**
    * The calls whose arguments were not a JSON object. Do not run them: give
    * each one an error result. Absent: none.
    */
@@ -321,6 +327,10 @@ export interface StreamedResponse {
    * display.
    */
   stopDetails?: { type: string; message?: string } | null
+  /** From {@link StreamErrorEvent.noPartialText} of a cut stream. */
+  noPartialText?: true
+  /** From {@link StreamErrorEvent.partialTextFor} of a cut stream. */
+  partialTextFor?: PartialTextUse
   /**
    * Billed token usage for THIS turn, as reported by the provider. Merged
    * from the stream's start (input + cache counters) and end (output) so

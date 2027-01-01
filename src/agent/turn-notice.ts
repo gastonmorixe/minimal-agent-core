@@ -26,6 +26,8 @@
  * @module agent/turn-notice
  */
 
+import { RESPONSE_INCOMPLETE } from "../llm/canonical-events.ts"
+
 /** Stop reasons that indicate the provider terminated the turn abnormally. */
 const STOP_NOTICE_KINDS = ["refusal", "content_filter"] as const
 
@@ -67,6 +69,12 @@ export interface MaxTokensContinuingNotice {
   severity: "warn"
   attempt: number
   cap: number
+  /**
+   * True when the reply ended inside a tool call. The loop dropped that call,
+   * so the text of the reply came before a tool call, and the next reply is
+   * not a next piece of it. Absent: no call was dropped.
+   */
+  droppedToolCall?: true
 }
 
 /** The auto-continue streak cap was hit; the run stopped rather than loop. */
@@ -97,6 +105,8 @@ export interface StreamInterruptedContinuingNotice {
   severity: "warn"
   attempt: number
   cap: number
+  /** See {@link MaxTokensContinuingNotice.droppedToolCall}. */
+  droppedToolCall?: true
 }
 
 /** Bounded local continuations for terminal-less mid-text exhausted. */
@@ -227,6 +237,80 @@ export interface MediaStrippedNotice {
   count: number
 }
 
+/** Why the last reply of a `truncated` turn is incomplete. */
+export type ReplyIncompleteReason =
+  | "context_window_exceeded"
+  | "pause_turn"
+  | typeof RESPONSE_INCOMPLETE
+
+/** The provider ended the last reply before it was complete. The turn ends as `truncated`. */
+export interface ReplyIncompleteNotice {
+  kind: "reply_incomplete"
+  severity: "warn"
+  reason: ReplyIncompleteReason
+  /** The reason code of the server, when it gave one that is safe to show. */
+  detail: string | null
+}
+
+/**
+ * The last reply ended with no stop reason, with `error`, or with a reason
+ * that core does not know. The turn stays `completed`.
+ */
+export interface StopReasonUnknownNotice {
+  kind: "stop_reason_unknown"
+  severity: "warn"
+  stopReason: string | null
+}
+
+/**
+ * The context of the model was full, and core removed the older messages from
+ * the model history with no summary (the stub checkpoint). The turn goes on.
+ */
+export interface ContextCutNotice {
+  kind: "context_cut_no_summary"
+  severity: "warn"
+  /** How many of the last messages the model still gets. */
+  keptMessages: number
+  /** The session has a transcript store, and it keeps all the messages. */
+  transcriptSaved: boolean
+  /** The session id, which names the transcript file. Absent: no file, or not known. */
+  sessionId?: string
+}
+
+/** What the model can see neither in a compaction summary nor in the kept messages. */
+export interface SummaryCutFacts {
+  /** Older messages that did not fit in the summary request, or that a send hook removed from it. */
+  omittedMessages: number
+  /** Characters cut from the middle of one more message. 0 when none. */
+  missingChars: number
+  /** The session has a transcript store, and it keeps all the messages. */
+  transcriptSaved: boolean
+  /** The session id, which names the transcript file. Absent: no file, or not known. */
+  sessionId?: string
+}
+
+/**
+ * An automatic compaction made a summary, but the history was too long for the
+ * summary request. A manual compaction has the same facts in its stats.
+ */
+export interface SummaryInputCutNotice extends SummaryCutFacts {
+  kind: "summary_input_cut"
+  severity: "warn"
+}
+
+/**
+ * An automatic compaction got no usable summary. The history is unchanged,
+ * and the turn goes on. Not sent again while the compaction keeps failing.
+ */
+export interface CompactionFailedNotice {
+  kind: "compaction_failed"
+  severity: "warn"
+  /** `incomplete_summary` or `request_failed`. */
+  category: string
+  /** The end code of the summary or the error type, when known. */
+  type: string | null
+}
+
 /**
  * The discriminated union of every out-of-band condition the agent loop
  * surfaces. Narrow on `kind`.
@@ -248,12 +332,53 @@ export type TurnNotice =
   | ModelAdoptFailedNotice
   | StopHookCappedNotice
   | MediaStrippedNotice
+  | ReplyIncompleteNotice
+  | StopReasonUnknownNotice
+  | ContextCutNotice
+  | SummaryInputCutNotice
+  | CompactionFailedNotice
+
+/**
+ * Stop reasons that {@link detectReplyEndNotice} does not report. `tool_use` is
+ * not here: it gets the warning, because the last reply has no tool call.
+ */
+const REPORTED_ELSEWHERE: ReadonlySet<string | null> = new Set([
+  "end_turn",
+  "stop_sequence",
+  "max_tokens",
+  "schema_enforcement_failed",
+  ...STOP_NOTICE_KINDS,
+])
+
+/** A reason code in words of small letters. Other text can hold private data. */
+const REASON_CODE = /^(?=.{1,64}$)[a-z]+(?:_[a-z]+)*$/
+
+/**
+ * The notice for the last reply of a turn that has no tool call, or `null`
+ * when its stop reason is a good end or has its own notice. Pure function.
+ */
+export function detectReplyEndNotice(
+  stopReason: string | null,
+  stopDetails?: { type: string; message?: string } | null,
+): ReplyIncompleteNotice | StopReasonUnknownNotice | null {
+  const kind = "reply_incomplete"
+  if (stopReason === "context_window_exceeded" || stopReason === "pause_turn") {
+    return { kind, severity: "warn", reason: stopReason, detail: null }
+  }
+  if (stopReason === "error" && stopDetails?.type === RESPONSE_INCOMPLETE) {
+    const code = stopDetails.message
+    const detail = code !== undefined && REASON_CODE.test(code) ? code : null
+    return { kind, severity: "warn", reason: RESPONSE_INCOMPLETE, detail }
+  }
+  if (REPORTED_ELSEWHERE.has(stopReason)) return null
+  return { kind: "stop_reason_unknown", severity: "warn", stopReason }
+}
 
 /**
  * Project a turn's stop reason + details into a {@link StopNotice}, or
- * `null` for every normal termination (end_turn / tool_use / max_tokens /
- * pause_turn / ...). Pure function; safe to call every turn. (`max_tokens`
- * is handled by the loop's continuation machinery, not here.)
+ * `null` for every other reason. Pure function; safe to call every turn.
+ * (`max_tokens` is handled by the loop's continuation machinery, and the
+ * reasons of {@link detectReplyEndNotice} at the end of the turn.)
  */
 export function detectStopNotice(
   stopReason: string | null,

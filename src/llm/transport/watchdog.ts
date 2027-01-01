@@ -49,6 +49,11 @@
  * `stream_error`/`stream_closed_without_terminal`. Once `reason` is set we
  * throw the watchdog error and stop yielding so retry sees the real stall.
  *
+ * An abort of the caller has the same problem: over HTTP/2 the body closes
+ * cleanly. If the caller aborted before `message_stop`, the attempt ends with
+ * an `AbortError`, for each provider. It is never a cut stream, whose partial
+ * reply goes into the history.
+ *
  * Thrown errors carry `streamErrorType` plus structured **`stallPhase`** so
  * the retry coordinator can choose polite pre-stream backoff vs mid-stream
  * fast curve (diag-only phase is not enough — MA-882492).
@@ -316,6 +321,8 @@ export async function* withStreamWatchdog(
   let reason: WatchdogAbortReason | null = null
   let failure: WatchdogError | null = null
   const blocks = opts.blocks ?? new StreamBlockTracker()
+  /** The caller stopped a message that is not complete: the attempt is an abort. */
+  const callerAborted = (): boolean => opts.signal?.aborted === true && !messageStopReceived
 
   /** First call: pre-stream → mid-stream. Every call: refresh mid-stream idle. */
   const markBodyActivity = (): void => {
@@ -435,6 +442,7 @@ export async function* withStreamWatchdog(
       // Drop events after the post-stop close (an abort can make a codec
       // yield a synthetic error).
       if (closedAfterStop) return
+      if (callerAborted()) throw ac.signal.reason
 
       // Fallback body-phase transition / idle refresh when network hooks absent.
       markBodyActivity()
@@ -450,6 +458,7 @@ export async function* withStreamWatchdog(
   } catch (err) {
     if (reason !== null) throw fail(reason)
     if (closedAfterStop) return
+    if (callerAborted()) throw ac.signal.reason
     throw err
   } finally {
     clearInterval(timer)
@@ -457,6 +466,7 @@ export async function* withStreamWatchdog(
   }
 
   if (!messageStopReceived) {
+    if (reason === null && callerAborted()) throw ac.signal.reason
     // Clean close without terminator. If we never saw body activity, classify
     // as pre-stream idle-shaped truncation still carries phase for retry.
     throw fail(reason ?? "stream_truncated")

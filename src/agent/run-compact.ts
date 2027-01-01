@@ -4,13 +4,17 @@
  *
  * Modes (`remote` | `tail` | `local` | `fork`):
  *
- * - `remote`: prefers `adapter.compact`, falls back to the local stub
- *   prune+checkpoint when remote is missing or fails.
+ * - `remote`: prefers `adapter.compact`. When remote is missing, fails or
+ *   gives no message with text, it falls back to `local`. Only the reason
+ *   `exceeded` uses the stub checkpoint: the context is full, and a notice
+ *   tells the user. A policy deny also gives the stub.
  * - `tail`: keeps the last N messages verbatim behind a checkpoint
  *   marker via `buildTailCompactMessages` (default 6). No LLM call.
  * - `local`: blocking `await` LLM summary (never fire-forget), then
- *   rewrites via `buildLocalCompactMessages`. Falls back to the stub
- *   checkpoint when the summary call fails. Throws
+ *   rewrites via `buildLocalCompactMessages`. Throws (history unchanged)
+ *   when the summary request fails or gives no complete summary
+ *   (`run-compact-summary-end.ts`). Falls back to the stub checkpoint only
+ *   when no request went out: a policy deny, or an unknown model. Throws
  *   `CompactNoProviderError` (history unchanged) when there is no
  *   `compact.summary_system` text. Remote and tail run with no body text.
  *
@@ -45,6 +49,7 @@ import {
   CompactModeUnsupportedError,
   CompactNoProviderError,
   CompactRaceError,
+  CompactSendPolicyError,
   CompactSummaryStreamError,
 } from "../errors/compact.ts"
 import { CoreError } from "../errors/core-error.ts"
@@ -88,9 +93,20 @@ import {
   DEFAULT_KEEP_TAIL,
   flattenHistoryForSummary,
   replaceMessagesInPlace,
+  type SummaryInput,
+  sliceTail,
 } from "./context-compact.ts"
 import { compactQuotaResetAt, waitForCompactQuota } from "./run-compact-quota-wait.ts"
 import { decideSendPolicy, notifyDidSend } from "./run-compact-send-policy.ts"
+import {
+  assertCompleteSummary,
+  COMPACT_MAX_INCOMPLETE_RETRIES,
+  emptySummaryInputError,
+  finalSummaryError,
+  isIncompleteSummary,
+  newSummaryEnd,
+  readSummaryEnd,
+} from "./run-compact-summary-end.ts"
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "./synthetic-text.ts"
 
 /** Inputs both agent shells pass into the shared compact runner. */
@@ -125,8 +141,7 @@ export interface RunCompactInput {
   preferRemote?: boolean
   /**
    * Explicit engine. Overrides the `preferRemote` default mapping.
-   * Unset preserves the legacy behavior: `preferRemote !== false`
-   * attempts remote first, else the local stub.
+   * Unset: `remote`, or the local stub when `preferRemote` is false.
    */
   mode?: CompactMode
   /** Trailing messages kept verbatim (default 6). Must be \>= 0. */
@@ -196,6 +211,17 @@ export interface RunCompactInput {
    */
   writeStream?: (chunk: string) => void
   onSummaryAttempt?: (attempt: number) => void | Promise<void>
+  /**
+   * Failures of the summary before it stops: 1 gives no retry, also for a bad
+   * end. Default {@link COMPACT_MAX_SUMMARY_FAILURES}. A quota wait and the 401
+   * recovery do not count.
+   */
+  maxSummaryFailures?: number
+  /**
+   * The transcript file of the session. The checkpoint names it when the
+   * summary does not have all older messages. Absent: no file.
+   */
+  transcriptPath?: string
   /** Optional note sink (session JSONL). */
   appendNote?: (text: string) => void
   /**
@@ -241,9 +267,8 @@ const compactLocks = new WeakSet<Message[]>()
 
 /**
  * Real transient failures (rate limit, 5xx, network, idle stream) of the
- * local summary before it stops retrying. Then the summary fails with the
- * last error and the compaction commits the stub checkpoint
- * (`summaryError.code` `request_failed`). A user abort is not a failure.
+ * local summary before it stops retrying. Then the compaction throws the last
+ * error, and the history stays unchanged. A user abort is not a failure.
  */
 export const COMPACT_MAX_SUMMARY_FAILURES = 8
 
@@ -304,8 +329,7 @@ async function runCompactUnlocked(input: RunCompactInput): Promise<CompactStats>
   if (input.mode === "local") return runLocalCompact(input, messagesBefore, snapshot, contentLens)
   if (input.mode === "remote") return runRemoteCompact(input, messagesBefore, snapshot, contentLens)
 
-  // Legacy path (no explicit mode): preferRemote !== false attempts remote
-  // first with a stub fallback, else the local stub directly.
+  // No explicit mode: the same as `remote`, or the local stub directly.
   if (input.preferRemote === false) {
     return runLocalStub(input, messagesBefore, snapshot, contentLens)
   }
@@ -522,62 +546,74 @@ function runLocalStub(
 
 /**
  * Local mode: blocking `await` LLM summary, then checkpoint + tail.
- * Falls back to the stub checkpoint when the summary call fails.
+ * A summary request that fails, or gives no complete summary, throws with
+ * history unchanged. With no request (a policy deny, or an unknown model) it
+ * falls back to the stub checkpoint. `remoteError` is the cause when a remote
+ * compaction came first.
  */
 async function runLocalCompact(
   input: RunCompactInput,
   messagesBefore: number,
   snapshot: Message[],
   contentLens: number[],
+  remoteError?: CompactFailure,
 ): Promise<CompactStats> {
   // No summary prompt (no provider for `compact.summary_system`): refuse
   // before the summary request. History unchanged (spec R-ERR-5, Q2).
   const summaryPrompt = summarySystemText(input)
   if (summaryPrompt === "") throw new CompactNoProviderError("local")
-  let summaryText: string | undefined
-  let summaryError: CompactFailure | undefined
+  let summary: LocalSummary | undefined
   try {
-    summaryText = await runLocalSummary(input, summaryPrompt)
+    summary = await runLocalSummary(input, summaryPrompt, snapshot)
   } catch (err) {
     // A cancelled compaction (N5) ends here: history unchanged, no stub.
     if (input.signal?.aborted) throw err
-    if (isSendDenied(err)) {
+    if (isSendDenied(err) || err instanceof CompactSendPolicyError) {
       // Never send after a deny: stub checkpoint, no network call.
-      const cause = sendDeniedFailure(err)
+      const cause = isSendDenied(err) ? sendDeniedFailure(err) : requestFailure(err)
       safeNote(input, `compact: summary fallback=stub ${failureNote(cause)}`)
-      return runLocalStub(input, messagesBefore, snapshot, contentLens, undefined, cause)
+      return runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError, cause)
     }
-    summaryError = requestFailure(err)
+    try {
+      emitOutputEnd("stream_end", input.pluginEvents)
+    } catch {
+      // Bus emit is best-effort telemetry.
+    }
+    const failed = finalSummaryError(err)
+    const type = failed.upstreamType ?? "unknown"
+    safeNote(input, `compact: summary failed category=${failed.category} type=${type} history kept`)
+    throw failed
   }
-  if (!summaryText) {
-    const apiModel = normalizeModelForAPI(input.model)
-    const known = input.providerId
-      ? (findModelForProvider(apiModel, input.providerId) ?? findModel(apiModel))
-      : findModel(apiModel)
-    const cause: CompactFailure =
-      summaryError ??
-      (known ? { code: "empty_summary" } : { code: "unknown_model", model: input.model })
+  if (summary === undefined) {
+    const cause: CompactFailure = { code: "unknown_model", model: input.model }
     safeNote(input, `compact: summary fallback=stub ${failureNote(cause)}`)
-    return runLocalStub(input, messagesBefore, snapshot, contentLens, undefined, cause)
+    return runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError, cause)
   }
+  const { text: summaryText, omittedMessages, missingChars } = summary
+  const { transcriptPath } = input
+  const cut = omittedMessages + missingChars > 0 ? { omittedMessages, missingChars } : undefined
   const localMsgs = buildLocalCompactMessages(compactSideband(input), {
     previous: snapshot,
     summaryText,
     keepTail: input.keepTail,
     focus: input.focus,
     text: compactText(input),
+    ...(cut ? { cut, transcriptPath } : {}),
   })
   const stats: CompactStats = {
     reason: input.reason,
     kind: "local",
     messagesBefore,
     messagesAfter: localMsgs.length,
+    ...(remoteError !== undefined ? { remoteError } : {}),
     summaryText,
+    ...(cut ? { summaryCut: { ...cut, transcriptSaved: transcriptPath !== undefined } } : {}),
   }
   return finish(
     input,
     stats,
-    `compact: local reason=${input.reason} messages ${messagesBefore}->${stats.messagesAfter} summaryChars=${summaryText.length}`,
+    `compact: local reason=${input.reason} messages ${messagesBefore}->${stats.messagesAfter} summaryChars=${summaryText.length}` +
+      (cut ? ` omittedMessages=${omittedMessages} missingChars=${missingChars}` : ""),
     localMsgs,
     snapshot,
     contentLens,
@@ -585,7 +621,7 @@ async function runLocalCompact(
   )
 }
 
-/** Remote mode: try `adapter.compact`, fall back to the local stub. */
+/** Remote mode: try `adapter.compact`, fall back to the local summary, or the stub. */
 async function runRemoteCompact(
   input: RunCompactInput,
   messagesBefore: number,
@@ -603,13 +639,18 @@ async function runRemoteCompact(
       // "local" mystery on plan-auth sessions.
       remoteError = { code: "remote_unavailable" }
       safeNote(input, `compact: remote fallback=local ${failureNote(remoteError)}`)
+    } else if (result.replacementMessages.every((m) => m.content.trim() === "")) {
+      // An answer with no usable item never replaces the history.
+      remoteError = { code: "empty_summary" }
+      safeNote(input, `compact: remote fallback=local ${failureNote(remoteError)}`)
+      result = null
     }
   } catch (err) {
     // A cancelled compaction (N5) ends here: history unchanged, no stub.
     if (input.signal?.aborted) throw err
-    if (isSendDenied(err)) {
+    if (isSendDenied(err) || err instanceof CompactSendPolicyError) {
       // Never send after a deny: stub checkpoint, no local summary call.
-      remoteError = sendDeniedFailure(err)
+      remoteError = isSendDenied(err) ? sendDeniedFailure(err) : requestFailure(err)
       safeNote(input, `compact: remote fallback=stub ${failureNote(remoteError)}`)
       return runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError)
     }
@@ -620,7 +661,11 @@ async function runRemoteCompact(
   }
 
   if (!result) {
-    return runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError)
+    // Only a full context loses messages with no summary: the summary request
+    // can be too large also, and `context_cut_no_summary` tells the user.
+    return input.reason === "exceeded"
+      ? runLocalStub(input, messagesBefore, snapshot, contentLens, remoteError)
+      : runLocalCompact(input, messagesBefore, snapshot, contentLens, remoteError)
   }
   const next = buildReplacementHistory(result.replacementMessages)
   const stats: CompactStats = {
@@ -650,16 +695,34 @@ function compactNetworkClient(input: RunCompactInput): NetworkClient {
   return input.diagnostics ? withRequestDiagnostics(client, input.diagnostics) : client
 }
 
+/** The summary of the model, and what its request did not have. */
+type LocalSummary = Pick<SummaryInput, "text" | "omittedMessages" | "missingChars">
+
+/**
+ * The summary input for the messages of the send hook. What is lost is counted
+ * over `history`, the messages before the hook: a message that the hook removed
+ * is lost when the kept tail does not have it, and a message that the hook added
+ * is not. Throws when there is no text to summarize.
+ */
+function summaryInput(sent: Message[], history: Message[], keepTail?: number): SummaryInput {
+  const kept = new Set(sliceTail(history, keepTail ?? DEFAULT_KEEP_TAIL))
+  const input = flattenHistoryForSummary(sent, undefined, { history, kept })
+  if (!input.hasText) throw emptySummaryInputError()
+  return input
+}
+
 /**
  * Blocking single-shot summary call over the same model/provider auth as
- * the live send path. Resolves with trimmed summary text, or `undefined`
- * when the model is unknown. Rejects on transport / stream errors so the
- * caller can note the cause before falling back to the stub.
+ * the live send path. Resolves with the trimmed summary text and what the
+ * request did not have, or `undefined` when the model is unknown. Rejects on
+ * transport / stream errors, and with an incomplete-summary error when there is
+ * no text to summarize or the model gave no complete summary.
  */
 async function runLocalSummary(
   input: RunCompactInput,
   summaryPrompt: string,
-): Promise<string | undefined> {
+  snapshot: Message[],
+): Promise<LocalSummary | undefined> {
   const apiModel = normalizeModelForAPI(input.model)
   const entry = input.providerId
     ? (findModelForProvider(apiModel, input.providerId) ?? findModel(apiModel))
@@ -686,18 +749,14 @@ async function runLocalSummary(
   // listener's payload, so a redaction inside a tool block reaches the wire.
   // The loop (incl. the 401 token swap) reuses this request. Throws on deny.
   const sent = await decideSendPolicy(
-    { messages: input.messages, system, modelId: entry.id, providerId: entry.providerId },
+    { messages: snapshot, system, modelId: entry.id, providerId: entry.providerId },
     input.lifecycle,
   )
+  const source = summaryInput(sent.messages, snapshot, input.keepTail)
   const req: CanonicalRequest = {
     modelId: entry.id,
     providerId: entry.providerId,
-    messages: [
-      {
-        role: "user",
-        content: [{ type: "text", text: flattenHistoryForSummary(sent.messages) }],
-      },
-    ],
+    messages: [{ role: "user", content: [{ type: "text", text: source.text }] }],
     stream: true,
     // Marks the call for providers' request-class hints (no feature change).
     purpose: "compaction",
@@ -708,11 +767,14 @@ async function runLocalSummary(
   const sleep = input.sleep ?? abortableSleep
   // S28: the caller's port, never a module plugin bus.
   const pluginEventsSink: PluginEventsPort = input.pluginEvents ?? NOOP_PLUGIN_EVENTS
-  let savedPartial = ""
-  /** Transient failures seen since an attempt saved partial summary text. */
-  let partialFailures = 0
+  /** Retries of a summary with a bad end. */
+  let incompleteRetries = 0
+  /** `message.didSend` goes out one time, also when a reply was not complete. */
+  let didSend = false
   /** Real transient failures, for the {@link COMPACT_MAX_SUMMARY_FAILURES} cap. */
   let failures = 0
+  const maxFailures = input.maxSummaryFailures ?? COMPACT_MAX_SUMMARY_FAILURES
+  const maxIncomplete = Math.min(COMPACT_MAX_INCOMPLETE_RETRIES, maxFailures - 1)
   const authRecovery: CompactAuthRecovery = { triedPeerToken: false, triedRefresh: false }
   for (let attempt = 1; ; attempt++) {
     // A user abort (the job signal) stops the loop with history unchanged.
@@ -723,11 +785,13 @@ async function runLocalSummary(
       // UX-only
     }
     let attemptText = ""
+    const end = newSummaryEnd()
     try {
       for await (const ev of run(req, {
         context: ctx,
         ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
       })) {
+        readSummaryEnd(end, ev)
         if (ev.type === "text_delta") {
           attemptText += ev.text
           // Token progress comes only from the model's estimator. With no
@@ -761,14 +825,24 @@ async function runLocalSummary(
       } catch {
         // Bus emit is best-effort telemetry.
       }
-      await notifyDidSend(input.lifecycle, sent)
-      const trimmed = attemptText.trim()
-      return trimmed.length > 0 ? trimmed : undefined
+      if (!didSend) {
+        didSend = true
+        await notifyDidSend(input.lifecycle, sent)
+      }
+      assertCompleteSummary(end, attemptText)
+      return { ...source, text: attemptText.trim() }
     } catch (err) {
       // An abort is never retried, also when the adapter reports it as transient.
       input.signal?.throwIfAborted()
-      const partial = attemptText.trim()
-      if (partial.length > 0) savedPartial = partial
+
+      // The reply came, but it is not a complete summary. Few retries, and none
+      // when the same request gives the same end.
+      if (isIncompleteSummary(err)) {
+        const retry = err.retryable ? classifyError(err) : undefined
+        if (!retry || ++incompleteRetries > maxIncomplete) throw err
+        await sleep(retryDelayMs(retry, attempt).delayMs, input.signal)
+        continue
+      }
 
       // Expired OAuth access token (HTTP 401, pre-stream). See
       // `recoverCompactAuth401` for why compact needs its own recovery.
@@ -787,8 +861,9 @@ async function runLocalSummary(
 
       // Transient failure (pre-stream HTTP 429 / 5xx / connect blip, or a
       // retryable mid-stream `stream_error`). Same class and curves as the
-      // agent loop. After COMPACT_MAX_SUMMARY_FAILURES of them the error
-      // propagates, so the caller commits the stub checkpoint.
+      // agent loop. After `maxFailures` of them the error
+      // propagates, and the caller keeps the history: a part of a summary
+      // never becomes the checkpoint.
       // (The fake plan-auth 429 that once hung `/compact` came from a missing
       // system preamble, fixed in `buildCompactSummarySystem`.)
       const now = input.now ?? Date.now
@@ -808,20 +883,7 @@ async function runLocalSummary(
       }
       // A quota error with no future reset is retried like a transient one.
       if (failure?.errorClass === "transient" || failure?.recovery === "wait_for_quota") {
-        const capped = ++failures >= COMPACT_MAX_SUMMARY_FAILURES
-        // Once a stream broke after partial text, a second failure (or the
-        // cap) keeps the newest partial summary instead of asking again. That
-        // ends compaction with a summary, not with an error.
-        if (savedPartial.length > 0 && (++partialFailures > 1 || capped)) {
-          try {
-            emitOutputEnd("stream_end", pluginEventsSink)
-          } catch {
-            // Bus emit is best-effort telemetry.
-          }
-          await notifyDidSend(input.lifecycle, sent)
-          return savedPartial
-        }
-        if (capped) throw err
+        if (++failures >= maxFailures) throw err
         await sleep(retryDelayMs(failure, attempt).delayMs, input.signal)
         continue
       }

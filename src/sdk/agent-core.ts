@@ -513,8 +513,8 @@ export class AgentCore {
       agentMode: this.modeProvider?.activeModeId(),
       pluginEvents: this.defaultPluginEvents,
       signal,
-      // SPEC-FLEET-8: a compaction quota wait is a `status` event and beats.
-      onWaitStatus: (fields) => this.emit({ type: "status", ...fields }),
+      // The status of a quota wait (SPEC-FLEET-8) and the compaction notices.
+      emit: (event) => this.emit(event),
     })
     return cachePolicy.finishCompact(run, this.cacheSend, this, () => this.liveSnapshot.clear())
   }
@@ -1075,7 +1075,7 @@ export class AgentCore {
           }
           // Row 14: the reply is complete, so its round settles here.
           if (decision.row === 14) this.emit(turnCompletedEvent(rounds, lastResponse))
-          emitNotice(continuingNotice(decision))
+          emitNotice(continuingNotice(decision, lastResponse))
           if (plan.placeholder) {
             this.messages.push({ role: "assistant", content: plan.placeholder })
             this.sessionPersistence?.appendAssistant(

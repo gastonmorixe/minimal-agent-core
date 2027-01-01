@@ -40,12 +40,50 @@ const PROXY_TRANSIENT_CODES: ReadonlySet<string> = new Set([
  * - OpenAI: https://developers.openai.com/api/docs/guides/error-codes
  * - Kimi (`engine_overloaded_error`, sent with a 429 for a server at its
  *   capacity): https://platform.kimi.ai/docs/guide/troubleshooting
+ *
+ * {@link prefixBlame} gives `none` for each word here. So do not add a word for
+ * a general 500, for example `internal_server_error`: the prompt can cause it.
  */
 const OVERLOAD_WORD_STATUS: ReadonlyMap<string, number> = new Map([
   ["server_is_overloaded", 503],
   ["service_unavailable_error", 503],
   ["engine_overloaded_error", 503],
+  ["engine_overloaded", 503],
   ["slow_down", 429],
+  ["too_many_requests", 429],
+])
+
+/**
+ * The codes that an error can show when it is a string and not an object. Such
+ * a string is a text of the provider, so only an exact match is safe. Each code
+ * has a class in {@link providerFrameClass}.
+ */
+export const KNOWN_CODES: ReadonlySet<unknown> = new Set([
+  "rate_limit_exceeded",
+  "rate_limit_error",
+  "too_many_requests",
+  "slow_down",
+  "insufficient_quota",
+  "billing_hard_limit_reached",
+  "quota_exceeded",
+  "server_error",
+  "overloaded",
+  "overloaded_error",
+  "engine_overloaded",
+  "engine_overloaded_error",
+  "server_is_overloaded",
+  "service_unavailable",
+  "service_unavailable_error",
+  "timeout",
+  "api_error",
+  "authentication_error",
+  "invalid_api_key",
+  "permission_error",
+  "context_length_exceeded",
+  "context_window_exceeded",
+  "request_too_large",
+  "invalid_request_error",
+  "not_found_error",
 ])
 
 /** Result of inspecting an HTTP response for a delta-proxy key rejection. */
@@ -231,7 +269,9 @@ function httpErrorStatus(code: unknown): number | undefined {
  * a retry never clears it. A number that is not an HTTP error status is a
  * vendor code, and it has no class.
  */
-function providerFrameClass(frame: ProviderFrameFields): UpstreamErrorClassification | undefined {
+export function providerFrameClass(
+  frame: ProviderFrameFields,
+): UpstreamErrorClassification | undefined {
   const classes = [frame.provider_code, frame.provider_type, frame.type]
     .map((field) => knownUpstreamClass([httpErrorStatus(field) ?? String(field)]))
     .filter((c) => c !== undefined)

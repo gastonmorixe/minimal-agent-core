@@ -37,6 +37,7 @@ import type {
   StopDetails,
   StopReason,
 } from "./canonical-events.ts"
+import { closedChatStreamError } from "./openai-chat-end.ts"
 import { readToolArguments } from "./tool-arguments.ts"
 
 // ---------------------------------------------------------------------------
@@ -176,10 +177,18 @@ export async function* translateAnthropicStream(
   let sawTool = false
   let lastStopReason: StopReason | null = null
   let lossReported = false
+  // True after the first event that is not a `ping`.
+  let answered = false
+  // True after a `text_delta`. The consumer then keeps the text and continues.
+  let sawText = false
+  // True after `message_stop` or an `error` event: the reply has its end.
+  let ended = false
   // Per-block index → tool name (so stop events can include it).
   const toolNames = new Map<number, string>()
   // Per-block index → kind, to emit the right *_stop.
   const blockKind = new Map<number, "text" | "thinking" | "tool_use" | "other">()
+  // Indexes of the blocks with no `content_block_stop` yet.
+  const openBlocks = new Set<number>()
   // Per-block index → accumulated text for finalText reporting.
   const blockText = new Map<number, string>()
 
@@ -196,6 +205,7 @@ export async function* translateAnthropicStream(
   }
 
   for await (const ev of events) {
+    answered ||= ev.type !== "ping"
     switch (ev.type) {
       case "message_start": {
         const initialUsage = mapUsage(ev.message.usage)
@@ -213,11 +223,15 @@ export async function* translateAnthropicStream(
       case "content_block_start": {
         const cb = ev.content_block
         const idx = ev.index ?? 0
+        openBlocks.add(idx)
         if (cb.type === "text") {
           blockKind.set(idx, "text")
           blockText.set(idx, cb.text ?? "")
           yield { type: "text_start", index: idx }
-          if (cb.text) yield { type: "text_delta", index: idx, text: cb.text }
+          if (cb.text) {
+            sawText = true
+            yield { type: "text_delta", index: idx, text: cb.text }
+          }
         } else if (cb.type === "thinking") {
           blockKind.set(idx, "thinking")
           blockText.set(idx, cb.thinking ?? "")
@@ -243,6 +257,7 @@ export async function* translateAnthropicStream(
         const idx = ev.index ?? 0
         const d = ev.delta
         if (d.type === "text_delta") {
+          sawText = true
           blockText.set(idx, (blockText.get(idx) ?? "") + d.text)
           yield { type: "text_delta", index: idx, text: d.text }
         } else if (d.type === "thinking_delta") {
@@ -261,6 +276,7 @@ export async function* translateAnthropicStream(
       case "content_block_stop": {
         const idx = ev.index ?? 0
         const kind = blockKind.get(idx)
+        openBlocks.delete(idx)
         if (kind === "text") {
           yield { type: "text_stop", index: idx, finalText: blockText.get(idx) }
         } else if (kind === "thinking") {
@@ -284,7 +300,8 @@ export async function* translateAnthropicStream(
       case "message_delta": {
         const usage = mergeUsageInPlace(lastUsage, mapUsage(ev.usage))
         lastUsage = usage
-        const stopReason = mapStopReason(ev.delta.stop_reason)
+        // An absent field is no stop reason, the same as null.
+        const stopReason = mapStopReason(ev.delta.stop_reason ?? null)
         const stopDetails: StopDetails | null = ev.delta.stop_details ?? null
         lastStopReason = stopReason
         lossReported = (sawTool || stopReason === "tool_use") && opts.frameLost?.() === true
@@ -302,6 +319,7 @@ export async function* translateAnthropicStream(
         break
       }
       case "message_stop": {
+        ended = true
         yield* lateLoss()
         yield { type: "message_stop" }
         break
@@ -311,6 +329,7 @@ export async function* translateAnthropicStream(
         break
       }
       case "error": {
+        ended = true
         const errType = ev.error?.type ?? "unknown_error"
         const errMessage = ev.error?.message ?? "stream error"
         yield {
@@ -326,6 +345,20 @@ export async function* translateAnthropicStream(
   }
   // The stream ended with no `message_stop`.
   yield* lateLoss()
+  if (ended) return
+  // Only `message_stop` is missing: the reply is complete.
+  if (lastStopReason !== null && openBlocks.size === 0 && !opts.frameLost?.()) {
+    yield { type: "message_stop" }
+    return
+  }
+  // A cut reply. The consumer keeps the text or the complete calls, or sends the request again.
+  // After an event of the reply, each new request can be billed and can end the same way. So with
+  // no text, or with lost tool data, a provider code gives the retries a limit.
+  const content = sawText ? "text" : answered ? "no_answer" : "nothing"
+  const error = closedChatStreamError("Anthropic stream closed without message_stop", content)
+  const code = "unfinished_tool_call"
+  if (lossReported) Object.assign(error.cause as Error, { code, unknownProviderCode: code })
+  yield { ...error, noPartialText: true }
 }
 
 // ---------------------------------------------------------------------------

@@ -151,8 +151,15 @@ export function cappedNotice(maxTokens: boolean): TurnNotice {
       }
 }
 
-/** The notice of one continuation round (rows 3, 5 and 14). */
-export function continuingNotice(decision: ContinueDecision): TurnNotice {
+/**
+ * The notice of one continuation round (rows 3, 5 and 14). `response` is the
+ * reply that the round continues. For rows 3 and 5 it says if the reply lost a
+ * tool call (`droppedToolCall`). A row 14 reply is complete.
+ */
+export function continuingNotice(
+  decision: ContinueDecision,
+  response: { readonly droppedToolCall?: true; readonly truncatedToolBatch?: boolean } = {},
+): TurnNotice {
   const { attempt } = decision
   if (decision.row === 14) {
     return {
@@ -169,5 +176,6 @@ export function continuingNotice(decision: ContinueDecision): TurnNotice {
     severity: "warn",
     attempt,
     cap: maxTokens ? MAX_TOKENS_CONTINUATION_CAP : MAX_INTERRUPTED_TURN_CONTINUATIONS,
+    ...(response.droppedToolCall || response.truncatedToolBatch ? { droppedToolCall: true } : {}),
   }
 }

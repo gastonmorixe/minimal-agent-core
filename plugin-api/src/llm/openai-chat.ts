@@ -60,7 +60,7 @@ import {
   type CanonicalUsage,
   type StopDetails,
   type StopReason,
-  TOOL_CALLS_NOT_RUN,
+  type StreamErrorEvent,
   type ToolUseStopEvent,
 } from "./canonical-events.ts"
 import {
@@ -74,19 +74,32 @@ import {
   type VideoBlock,
 } from "./canonical-messages.ts"
 import type { CanonicalToolDefinition, ToolChoice } from "./canonical-tools.ts"
-import { CapabilityViolation } from "./errors.ts"
+import { KNOWN_CODES, providerFrameClass } from "./delta-proxy/errors.ts"
+import { CapabilityViolation, tagUpstreamError } from "./errors.ts"
 import {
   modalityViolations,
   stripUnsupportedModalities,
   unsupportedAttachmentText,
 } from "./modality-check.ts"
 import type { CanonicalRequest } from "./canonical-request.ts"
+import {
+  chatChunkHasAnswer,
+  closedChatStreamError,
+  codeName,
+  hasError,
+  isFinalUsage,
+  isJsonAnswer,
+  mapFinishReason,
+  toolCallsNotRun,
+} from "./openai-chat-end.ts"
 import type { ProviderAuth } from "./provider-auth.ts"
 import type { ProviderValidationResult } from "./provider-plugin.ts"
 import { readToolArguments } from "./tool-arguments.ts"
 import { hoistToolResultMedia } from "./tool-result-media.ts"
 import type { ModelView } from "../types/host-capabilities.ts"
-import { SSE_DONE, SSE_FRAME_LOST } from "../utils/sse-parser.ts"
+import { SSE_DONE, SSE_FRAME_LOST, type SseJsonBody } from "../utils/sse-parser.ts"
+
+export { chatChunkHasAnswer, isJsonAnswer }
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -139,6 +152,16 @@ export interface OpenAIChatChunk {
 // Translator
 // ---------------------------------------------------------------------------
 
+/** Options for {@link translateOpenAIChatStream}. */
+export interface TranslateOpenAIChatOptions {
+  /**
+   * True for a server that is not known, which possibly never sends an end mark
+   * (a `finish_reason` or `[DONE]`). A text with no mark is then a complete
+   * reply. A reply with no text and no mark is still an error.
+   */
+  endMarkOptional?: boolean
+}
+
 /**
  * Yield canonical events from a stream of OpenAI Chat chunks.
  *
@@ -156,17 +179,34 @@ export interface OpenAIChatChunk {
  *   {@link SSE_DONE} (the end mark, with no malformed frame before it) and each
  *   call is complete (see {@link completeToolBatch}).
  *   Without a stop, the consumer runs no call.
+ * - No finish_reason, no {@link SSE_DONE}, no tool call and no refusal: the
+ *   server cut the reply, so a {@link closedChatStreamError} replaces the
+ *   `message_stop`. Text or reasoning with a {@link isFinalUsage} chunk at the
+ *   end is not cut, and with `endMarkOptional` a text is not cut. Such a reply
+ *   ends with the stop reason `null`, and the host shows a warning.
+ * - A JSON body in place of a stream ({@link SseJsonBody}): an error in it is the
+ *   same as an error frame. Else it is a {@link closedChatStreamError}.
+ * - finish_reason `tool_calls` and no tool call: `lostToolData`.
  * - A malformed frame ({@link SSE_FRAME_LOST}) in a reply with a tool call:
  *   `lostToolData`, also after a finish_reason. The consumer runs no call.
+ * - An error frame before a finish_reason, or after the finish_reason `error`
+ *   or `network_error`: one `stream_error` with the class of its code, then
+ *   the end (see {@link chatFrameError}). After any other finish_reason, also one that core
+ *   does not know, the reply is complete, and the frame changes nothing.
+ * - finish_reason `error` or `network_error` and no error frame: a
+ *   `stream_error` in place of the `message_stop`, with a limit for the retries.
  * - Final usage chunk (`choices: []` + `usage`) → MessageDeltaEvent.
  * - Tool calls that the server refused (`mtplx_stats.tool_calls_dropped`) →
- *   `stopDetails` of type {@link TOOL_CALLS_NOT_RUN}, with the reason code as
+ *   `stopDetails` of type `TOOL_CALLS_NOT_RUN`, with the reason code as
  *   its message. The text of the reply is never read for this.
  *
+ * @param chunks - The chunks of the reply. Its return value is the {@link SseEnd}.
+ * @param opts - What the server is known to send.
  * @yields Canonical events translated from each Chat Completions chunk.
  */
 export async function* translateOpenAIChatStream(
   chunks: AsyncIterable<OpenAIChatChunk>,
+  opts: TranslateOpenAIChatOptions = {},
 ): AsyncIterable<CanonicalEvent> {
   let messageStartEmitted = false
   let textIndex: number | null = null
@@ -181,11 +221,17 @@ export async function* translateOpenAIChatStream(
   // The id and the name that the provider sent on the first chunk of each call.
   const toolSent = new Map<number, SentToolCall>()
   let toolConflict = false
-  let sawError = false
   let end: unknown
   let sawTool = false
+  let sawText = false
+  let sawThinking = false
+  let refused = false
+  let answered = false
+  let usageSeen = false
+  let finalUsage = false
   let nextBlockIndex = 0
   let stopReason: StopReason | null = null
+  let failed = false
   let truncatedToolBatch = false
   let notRun: StopDetails | null = null
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
@@ -220,7 +266,13 @@ export async function* translateOpenAIChatStream(
 
   for await (const chunk of source()) {
     modelId ??= chunk.model
-    if (chunk.error) sawError = true
+    if (hasError(chunk.error) && (stopReason === null || failed)) {
+      // The rest of the body is not read, and the connection can break in it. So the text is
+      // usable only with a failed finish, and only for a fork.
+      failed ||= chunk.choices?.[0]?.finish_reason === "error"
+      yield { ...chatFrameError(chunk.error), ...(failed ? { partialTextFor: "fork" } : {}) }
+      return
+    }
     if (!messageStartEmitted) {
       messageStartEmitted = true
       yield {
@@ -234,10 +286,13 @@ export async function* translateOpenAIChatStream(
     // Capture usage from any chunk that has it. Some OpenAI-compatible APIs
     // (OpenCode Go, DeepSeek) send usage in the same chunk as the final
     // finish_reason/choice rather than a separate usage-only chunk.
+    finalUsage = isFinalUsage(chunk, usageSeen)
     if (chunk.usage) {
+      usageSeen = true
       lastUsage = mapOpenAIChatUsage(chunk.usage)
     }
     notRun = toolCallsNotRun(chunk) ?? notRun
+    answered ||= notRun !== null || chatChunkHasAnswer(chunk)
 
     // Tolerate chunks with no `choices` array. The OpenAI standard always
     // sends `choices` (empty only on the trailing usage-only chunk), but
@@ -293,6 +348,7 @@ export async function* translateOpenAIChatStream(
           yield { type: "thinking_start", index: thinkingIndex }
         }
         yield { type: "thinking_delta", index: thinkingIndex, text: delta.reasoning_content }
+        sawThinking = true
         producedEvent = true
       } else if (thinkingIndex !== null) {
         yield { type: "thinking_stop", index: thinkingIndex }
@@ -314,12 +370,14 @@ export async function* translateOpenAIChatStream(
         yield { type: "text_start", index: textIndex }
       }
       yield { type: "text_delta", index: textIndex, text: delta.content }
+      sawText ||= delta.content.trim() !== ""
       producedEvent = true
     }
 
     // Refusal content
     if (typeof delta.refusal === "string" && delta.refusal.length > 0) {
       yield { type: "refusal_delta", text: delta.refusal }
+      refused = true
       producedEvent = true
     }
 
@@ -376,7 +434,10 @@ export async function* translateOpenAIChatStream(
       producedEvent = true
       // A server can send a second reason. It must not hide that the output
       // limit closed a call: the arguments of that call can be incomplete.
-      if (!truncatedToolBatch) stopReason = mapFinishReason(choice.finish_reason)
+      if (!truncatedToolBatch) {
+        stopReason = mapFinishReason(choice.finish_reason)
+        failed = choice.finish_reason === "error" || choice.finish_reason === "network_error"
+      }
       if (thinkingIndex !== null) {
         yield { type: "thinking_stop", index: thinkingIndex }
         thinkingIndex = null
@@ -406,9 +467,16 @@ export async function* translateOpenAIChatStream(
     }
   }
 
-  // The server ended the reply with no finish_reason and no error. One decision
+  const json = typeof end === "object" ? (end as SseJsonBody) : undefined
+  const bodyError = (json?.jsonBody as { error?: unknown } | null | undefined)?.error
+  if (hasError(bodyError)) {
+    yield chatFrameError(bodyError, "in place of a stream")
+    return
+  }
+
+  // The server ended the reply with no finish_reason. One decision
   // for the full batch: one bad call, and no call gets a stop.
-  if (end === SSE_DONE && stopReason === null && !sawError && !toolConflict && !toolBad.size) {
+  if (end === SSE_DONE && stopReason === null && !toolConflict && !toolBad.size) {
     const inputs = completeToolBatch(toolSent, toolJson)
     if (inputs) {
       stopReason = "tool_use"
@@ -419,22 +487,68 @@ export async function* translateOpenAIChatStream(
   }
 
   // The lost frame can hold a call, or a part of one.
-  const lost = end === SSE_FRAME_LOST && (sawTool || stopReason === "tool_use")
+  const frameLost = end === SSE_FRAME_LOST && (sawTool || stopReason === "tool_use")
+  // The server says that it called a tool, and no call arrived.
+  const noCall = stopReason === "tool_use" && !sawTool && notRun === null
+  const lost = frameLost || noCall
+  // A refusal is not cut: the same request gets the same answer.
+  const ended = stopReason !== null || end === SSE_DONE || sawTool || refused
+  const accepted = finalUsage ? sawText || sawThinking : sawText && opts.endMarkOptional
   // Emit the terminal MessageDeltaEvent + MessageStopEvent.
   yield {
     type: "message_delta",
     stopReason,
     ...(truncatedToolBatch ? { truncatedToolBatch: true } : {}),
     ...(lost ? { lostToolData: true } : {}),
+    ...(noCall && !frameLost ? { partialTextFor: "fork" as const } : {}),
     stopDetails: stopReason === "refusal" ? { type: "content_filter" } : notRun,
     usage: lastUsage,
   }
-  yield { type: "message_stop" }
+  // The provider said that the reply failed, and sent no error frame.
+  if (failed) yield { ...chatFrameError({ code: "finish_reason_error" }), ...(sawTool ? {} : { partialTextFor: "fork" }) }
+  else if (!ended && !accepted) {
+    const other = isJsonAnswer(json) ? "not_stream" : answered ? "no_answer" : "nothing"
+    const content = sawText ? "text" : other
+    yield closedChatStreamError("Chat stream closed with no finish_reason and no [DONE]", content)
+  } else yield { type: "message_stop" }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The `stream_error` of an error frame. {@link providerFrameClass} gives the
+ * class of `code` and `type`, and a 402 is a billing error. A code with no
+ * class is `transient` with `unknownProviderCode`, which limits its retries.
+ *
+ * The message shows only a {@link codeName}: the text of the provider can hold
+ * a secret. An error that is a string is such a text, also when it has a class,
+ * so it shows only one of the {@link KNOWN_CODES}. A number needs a class.
+ */
+function chatFrameError(error: unknown, where = "in the stream"): StreamErrorEvent {
+  const isObject = typeof error === "object"
+  const { code, type } = (isObject ? error : { code: error }) as { code?: unknown; type?: unknown }
+  const fields = [code, type].filter((f) => typeof f === "string" || typeof f === "number")
+  const [first, second] = fields.map((f) => (`${f}` === "402" ? "billing_error" : f))
+  const c = providerFrameClass({ provider_code: first, type: second })
+  const safe = isObject || (typeof error === "number" ? c !== undefined : KNOWN_CODES.has(error))
+  const names = safe ? fields.map(codeName).filter((n) => n !== undefined) : []
+  const name =
+    names.find((n) => !n.startsWith("code_")) ??
+    names[0] ??
+    (c?.category === "auth" ? "authentication_error" : "unknown_error")
+  const cause = new Error(`The provider sent an error ${where}: ${name}`)
+  if (!c) Object.assign(cause, { unknownProviderCode: name })
+  const cls = c ?? { errorClass: "transient" as const, streamErrorType: "api_error" }
+  return {
+    type: "stream_error",
+    retryable: c?.retryable ?? true,
+    category: c?.category ?? "api",
+    upstreamType: cls.streamErrorType,
+    cause: tagUpstreamError(cause, cls),
+  }
+}
 
 /** What the provider sent to identify one tool call. */
 interface SentToolCall {
@@ -465,16 +579,6 @@ function completeToolBatch(
   return inputs.size > 0 ? inputs : undefined
 }
 
-/** The stop details of a chunk that reports refused tool calls, or `null`. */
-function toolCallsNotRun(chunk: OpenAIChatChunk): StopDetails | null {
-  const { tool_calls_dropped: count, tool_calls_dropped_reason: reason } = chunk.mtplx_stats ?? {}
-  if (typeof count !== "number" || count <= 0) return null
-  return {
-    type: TOOL_CALLS_NOT_RUN,
-    ...(typeof reason === "string" ? { message: reason } : {}),
-  }
-}
-
 /**
  * Map OpenAI Chat usage to {@link CanonicalUsage}. `prompt_tokens` includes
  * `prompt_tokens_details.cached_tokens`. Canonical `inputTokens` excludes
@@ -493,22 +597,6 @@ function mapOpenAIChatUsage(usage: NonNullable<OpenAIChatChunk["usage"]>): Canon
     out.reasoningTokens = usage.completion_tokens_details.reasoning_tokens
   }
   return out
-}
-
-function mapFinishReason(reason: string): StopReason {
-  switch (reason) {
-    case "stop":
-      return "end_turn"
-    case "length":
-      return "max_tokens"
-    case "tool_calls":
-    case "function_call":
-      return "tool_use"
-    case "content_filter":
-      return "refusal"
-    default:
-      return "error"
-  }
 }
 
 // ===========================================================================

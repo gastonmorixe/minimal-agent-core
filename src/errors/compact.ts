@@ -95,6 +95,13 @@ export interface CompactSummaryStreamFacts {
 /**
  * The local summary stream sent a `stream_error` event (row c8). The
  * `retryable` field is the retry flag that the retry classifier reads.
+ *
+ * With the category `incomplete_summary`, the model gave no complete summary.
+ * `upstreamType` says why: a stop reason (`max_tokens`, `refusal`, ...),
+ * `no_stop_reason`, `no_message_stop` or `empty_summary`, or `empty_input`
+ * when there was no text to summarize and no request went out. With the category
+ * `request_failed`, the summary request failed: `detail` holds the message of
+ * the cause. The compaction throws both, and the history is unchanged.
  */
 export class CompactSummaryStreamError extends CoreError {
   static readonly kind = "CompactSummaryStreamError"

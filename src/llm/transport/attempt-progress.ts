@@ -8,7 +8,8 @@
  * forever with polite capped backoff — the agent is built for multi-day /
  * multi-week agentic runs and must not stop waiting for a human to re-prompt
  * after a Grok/OpenAI SSE EOF. Only the caller's AbortSignal (Esc / Ctrl-C)
- * ends the loop.
+ * ends the loop. One exception: an error with `unknownProviderCode` has the
+ * limit of `MAX_UNKNOWN_PROVIDER_CODE_RETRIES` (`retry-policy.ts`).
  *
  * # Completed tools: never re-POST
  *

@@ -40,6 +40,10 @@ export class SessionStorePersistence implements SessionPersistence {
     private readonly diagnostics?: Diagnostics,
   ) {}
 
+  get transcriptPath(): string {
+    return this.store.path
+  }
+
   appendUser(content: string | ContentBlock[]): string {
     return this.store.appendUser(content)
   }

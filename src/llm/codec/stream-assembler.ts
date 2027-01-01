@@ -186,6 +186,8 @@ class ResponseBuilder {
   forcedToolStop = false
   thinkingStripped = false
   stopDetails: { type: string; message?: string } | null = null
+  /** What a side call can do with the text, when the provider said it. */
+  readonly marks: Pick<StreamedResponse, "noPartialText" | "partialTextFor"> = {}
   responseId: string | undefined
   /** True once `message_stop` arrived: the response completed normally. */
   completed = false
@@ -462,6 +464,7 @@ class ResponseBuilder {
     return {
       blocks: this.slots.filter((block) => block !== null),
       text: this.text,
+      ...this.marks,
       stopReason: stop ? stop.stopReason : this.stopReason,
       ...(!stop &&
       this.stopReason === "max_tokens" &&
@@ -509,6 +512,7 @@ function taggedStreamError(ev: StreamErrorEvent, progress: AttemptProgress): Err
   // The provider's explicit verdict wins over a category that maps to a
   // retryable tag (for example a billing error).
   if (ev.retryable === false) err.retryable = false
+  if (ev.partialTextFor) Object.assign(err, { partialTextFor: ev.partialTextFor })
   return attachAttemptProgress(err, { ...progress })
 }
 
@@ -522,10 +526,12 @@ function taggedStreamError(ev: StreamErrorEvent, progress: AttemptProgress): Err
  *    them once and does not replay the request.
  * 2. Text landed: return it as `end_turn`. The agent continues locally.
  * 3. Reasoning only, or nothing: throw, so the retry layer sends the request
- *    again. A cut stream has no retry limit. A reply that ended with
- *    `message_stop` has one (see {@link unfinishedToolCallError}).
+ *    again. An error with `unknownProviderCode` has a retry limit: a cut that
+ *    the translator marked, or a reply that ended with `message_stop` (see
+ *    {@link unfinishedToolCallError}). Any other cut stream has none.
  */
 function salvageTerminalLess(b: ResponseBuilder): StreamedResponse | undefined {
+  const droppedToolCall = b.incompleteToolBatch
   b.discardUnsafeToolUses()
   if (b.progress.completedToolCalls > 0) {
     b.close()
@@ -540,7 +546,7 @@ function salvageTerminalLess(b: ResponseBuilder): StreamedResponse | undefined {
   }
   if (b.progress.sawText || b.text.trim().length > 0) {
     b.close()
-    return b.build({
+    const response = b.build({
       stopReason: "end_turn",
       stopDetails: {
         type: "stream_closed_without_terminal",
@@ -548,6 +554,7 @@ function salvageTerminalLess(b: ResponseBuilder): StreamedResponse | undefined {
           "Provider closed the stream without a terminal event after partial output. Preserved text and discarding incomplete tool calls",
       },
     })
+    return droppedToolCall ? { ...response, droppedToolCall } : response
   }
   return undefined
 }
@@ -620,6 +627,8 @@ export async function* assembleStreamedResponse(
   try {
     for await (const ev of events) {
       b.note(ev.type)
+      if ("noPartialText" in ev) b.marks.noPartialText = ev.noPartialText
+      if ("partialTextFor" in ev) b.marks.partialTextFor = ev.partialTextFor
       if (ev.type === "message_delta" && ev.truncatedToolBatch) b.forcedToolStop = true
       switch (ev.type) {
         case "message_start":

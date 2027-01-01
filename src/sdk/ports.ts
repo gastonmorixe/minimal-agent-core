@@ -321,6 +321,11 @@ export interface ThinkingPolicyState {
 
 /** Persists session records at turn boundaries. */
 export interface SessionPersistence {
+  /**
+   * The path of the transcript file (optional). A compaction checkpoint names it
+   * when the summary does not have all older messages. Absent: no file.
+   */
+  readonly transcriptPath?: string
   /** Append a user prompt record. Returns the generated message id. */
   appendUser(content: string | ContentBlock[]): string
   /** Append a completed assistant turn. */

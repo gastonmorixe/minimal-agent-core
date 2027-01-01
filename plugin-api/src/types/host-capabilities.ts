@@ -871,7 +871,10 @@ export interface LlmSideUsage {
   cacheWriteTokens?: number
 }
 
-/** Stop reason of a side call. Open string for provider-specific values. */
+/**
+ * Stop reason of a side call. Open string for provider-specific values.
+ * `unknown`: the server gave no stop reason, so the text can be incomplete.
+ */
 export type LlmSideStopReason =
   | "end_turn"
   | "max_tokens"
@@ -879,6 +882,7 @@ export type LlmSideStopReason =
   | "timeout"
   | "aborted"
   | "error"
+  | "unknown"
   | (string & {})
 
 /** Result of {@link LlmCompleteApi.request}. */
@@ -898,6 +902,14 @@ export interface LlmSideResult {
   reason?: LlmSideReason
   /** Short error text (no secrets, max 200 chars), for a debug log. */
   detail?: string
+  /**
+   * The text before the cut, or before an error that the provider marked, when
+   * the stream failed after it (reason `"transport"`, `text` is empty). It is
+   * not a complete answer. Absent when there is no text, or when it is not
+   * usable, for example after most complete tool calls. Also set, equal to
+   * `text`, when the provider marked a reply with an unknown stop reason.
+   */
+  partialText?: string
 }
 
 /** Why a side call stopped before or after the send. Machine-readable. */
@@ -1003,6 +1015,8 @@ export interface LlmForkResult {
   reason?: LlmForkErrorReason
   /** Short error text (no secrets, max 200 chars). Always set with kind `"error"`. */
   detail?: string
+  /** As {@link LlmSideResult.partialText}, with kind `"error"`. */
+  partialText?: string
 }
 
 /** What {@link LlmForkApi.available} reports. */

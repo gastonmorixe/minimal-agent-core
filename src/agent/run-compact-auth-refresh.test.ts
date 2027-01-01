@@ -344,7 +344,8 @@ describe("runCompact local summary OAuth refresh", () => {
       providerId: "compact-oauth-prov",
       credentialName: CRED,
       auth: { type: "oauth", token: "expired-token" },
-      reason: "manual",
+      // With this reason, a failed remote compact sends no summary request.
+      reason: "exceeded",
       mode: "remote",
       appendNote: (t) => notes.push(t),
     })

@@ -44,7 +44,7 @@
  * @module sdk/wire-events
  */
 
-import type { TurnNotice } from "../agent/turn-notice.ts"
+import type { ReplyIncompleteReason, TurnNotice } from "../agent/turn-notice.ts"
 
 import type {
   EventUsage,
@@ -77,7 +77,10 @@ export type WireErrorFacts = {
  */
 export type WireStopCause =
   | { readonly kind: "completed" }
-  | { readonly kind: "truncated"; readonly reason: "max_tokens" | "interrupted_text" }
+  | {
+      readonly kind: "truncated"
+      readonly reason: "max_tokens" | "interrupted_text" | ReplyIncompleteReason
+    }
   | { readonly kind: "refused"; readonly category: string | null; readonly message: string | null }
   | { readonly kind: "aborted" }
   | {
@@ -345,7 +348,7 @@ export function toolKindOf(toolName: string): WireToolCategory {
 /**
  * What {@link deriveStopCause} reads: the run's {@link TurnOutcome}, the last
  * {@link TurnNotice} seen in the run (if any — only `refusal` / `content_filter`,
- * `max_tokens_capped`, and `stream_interrupted_capped` change the result),
+ * `max_tokens_capped`, `stream_interrupted_capped`, and `reply_incomplete` change the result),
  * and, for a `failed` outcome, the last `error` event's message/code.
  */
 export interface StopCauseInputs {
@@ -370,6 +373,7 @@ export interface StopCauseInputs {
  * | completed | refusal / content_filter  | `refused` (category, message) |
  * | truncated | max_tokens_capped         | `truncated` / `max_tokens`    |
  * | truncated | stream_interrupted_capped | `truncated` / `interrupted_text` |
+ * | truncated | reply_incomplete          | `truncated` / the notice reason |
  * | aborted   | any                       | `aborted`                     |
  * | failed    | —                         | `failed` (from `lastError`)   |
  * | waiting   | —                         | `waiting`                     |
@@ -407,8 +411,11 @@ export function deriveStopCause(inputs: StopCauseInputs): WireStopCause {
       if (lastNotice?.kind === "stream_interrupted_capped") {
         return { kind: "truncated", reason: "interrupted_text" }
       }
+      if (lastNotice?.kind === "reply_incomplete") {
+        return { kind: "truncated", reason: lastNotice.reason }
+      }
       // VERIFIED (agent-core.ts): a `truncated` outcome is only ever reached
-      // right after one of the two capped notices above. Neither present is
+      // right after one of the three notices above. None present is
       // an invariant violation in the caller's event bookkeeping, not a
       // case this table has a real answer for.
       throw new Error(`truncated outcome with no capped notice (got ${lastNotice?.kind ?? "none"})`)

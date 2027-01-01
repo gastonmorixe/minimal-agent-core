@@ -36,6 +36,8 @@ export interface NetworkTransportInfo {
   id: string
   protocol?: NetworkProtocol
   origin?: string
+  /** True when the end of the body is surely the end that the server sent. Absent: not sure. */
+  endIsSure?: boolean
   reused?: boolean
   fallbackUsed?: boolean
 }

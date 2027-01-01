@@ -10,10 +10,16 @@
 
 import type { CanonicalEvent } from "../canonical-events.ts"
 import { type OpenAIChatChunk, translateOpenAIChatStream } from "../openai-chat.ts"
-import { assertDecodableEncoding, isCutDataLine } from "../../utils/sse-parser.ts"
+import { type ClosedReplyContent, closedChatStreamError, codeName, hasError } from "../openai-chat-end.ts"
+import {
+  assertDecodableEncoding,
+  isCutDataLine,
+  JsonBodyDetector,
+  type SseJsonBody,
+} from "../../utils/sse-parser.ts"
 
 import type { DeltaDone, StreamedToolCall } from "./envelope.ts"
-import { deltaFrameError, TERMINAL_LESS_TAG } from "./errors.ts"
+import { deltaFrameError } from "./errors.ts"
 
 /** Maximum buffered bytes for one SSE line before aborting with a stream error. */
 export const MAX_SSE_BUFFER_LENGTH = 5 * 1024 * 1024
@@ -195,6 +201,19 @@ function parseDeltaSseLine(
   return parsed as OpenAIChatChunk
 }
 
+/**
+ * The error of a JSON body: the class of the same error in a frame, but no text of
+ * the server. It can hold a secret, so a code with no {@link codeName} is not shown.
+ */
+function jsonBodyError(error: unknown): Error {
+  const fields = error as Record<string, unknown>
+  const safe = ["code", "type", "provider_code", "provider_type"].map((key) => {
+    const value = fields[key]
+    return [key, codeName(value) || `${value}` === "401" ? value : "unknown_error"]
+  })
+  return deltaFrameError({ ...Object.fromEntries(safe), message: "JSON in place of a stream" })
+}
+
 /** True when `rawLine` is the SSE `[DONE]` sentinel line. */
 export function isDoneLine(rawLine: string): boolean {
   const line = rawLine.trim()
@@ -247,6 +266,11 @@ export interface DeltaSseOptions {
    * only. The reader skips the line. It can hold a part of a tool call.
    */
   onMalformed?: () => void
+  /**
+   * Called at the end of a body that was JSON and not a stream, for
+   * {@link readDeltaSse} only. An error in it is thrown, as for an error frame.
+   */
+  onJsonBody?: (body: SseJsonBody) => void
 }
 
 /**
@@ -270,15 +294,14 @@ export function isPostStopClose(signal: AbortSignal | undefined): boolean {
   return (signal?.reason as { kind?: unknown } | null | undefined)?.kind === "post_stop_close"
 }
 
-/** Build the `stream_error` canonical event for a terminal-less delta reply. */
-export function terminalLessError(): CanonicalEvent {
-  return {
-    type: "stream_error",
-    retryable: true,
-    category: "api",
-    upstreamType: TERMINAL_LESS_TAG,
-    cause: new Error("Delta proxy stream closed with no finish_reason and no delta.done"),
-  }
+/**
+ * Build the `stream_error` canonical event for a terminal-less delta reply.
+ *
+ * @param content - What the reply had. It decides how core sends the request again.
+ */
+export function terminalLessError(content: ClosedReplyContent = "text"): CanonicalEvent {
+  const message = "Delta proxy stream closed with no finish_reason and no delta.done"
+  return closedChatStreamError(message, content)
 }
 
 /**
@@ -331,6 +354,7 @@ export async function* readDeltaSse(
   const graceMs = opts.graceMs ?? DELTA_DONE_GRACE_MS
   const timeout = opts.timeout ?? ((ms: number) => AbortSignal.timeout(ms))
   const decoder = new TextDecoder()
+  const json = new JsonBodyDetector()
   let buffer = ""
   let eof = false
   let last = false
@@ -409,6 +433,7 @@ export async function* readDeltaSse(
           }
           continue
         }
+        json.line(rawLine)
         const chunk = parseDeltaSseLine(rawLine, onDone, opts.onMalformed)
         if (chunk === undefined) continue
         yield chunk
@@ -429,6 +454,11 @@ export async function* readDeltaSse(
       const chunk = parseDeltaSseLine(buffer, onDone, eof ? opts.onMalformed : undefined)
       if (chunk !== undefined) yield chunk
       else if (eof && isCutDataLine(buffer)) opts.onMalformed?.()
+      json.line(buffer)
+      const body = json.end()
+      const error = (body?.jsonBody as { error?: unknown } | null | undefined)?.error
+      if (hasError(error)) throw jsonBodyError(error)
+      if (body) opts.onJsonBody?.(body)
     }
   } catch (err) {
     if (!grace) throw err
@@ -534,7 +564,8 @@ export class LateContent {
       mtplx_stats: this.stats,
     }
     for await (const event of translateOpenAIChatStream(one(chunk))) {
-      if (event.type === "message_delta") return event
+      // The stream is still open, so a call can come after the finish reason.
+      if (event.type === "message_delta") return { ...event, lostToolData: undefined }
     }
     throw new Error("the chat translator gave no message_delta")
   }

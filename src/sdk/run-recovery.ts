@@ -12,9 +12,10 @@
  */
 
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import { noteRecoveryFailed, waitBeforeRetry } from "../llm/transport/retry.ts"
+import { emptyReplyWait, noteRecoveryFailed, waitBeforeRetry } from "../llm/transport/retry.ts"
 import {
   type ClassifiedError,
+  MIN_SERVER_WAIT_MS,
   type RecoveryAction,
   type RetryPolicyOptions,
   retryDelayMs,
@@ -28,6 +29,8 @@ export interface RetryStatus {
   nextDelayMs: number
   resetAt?: number
   cause: string
+  /** See `StatusFields.detail`. */
+  detail?: "empty_reply"
   /** True on a repeat of the same wait (the time left), see `StatusFields.heartbeat`. */
   heartbeat?: boolean
 }
@@ -76,7 +79,8 @@ export async function recover(
 /**
  * Wait before the next attempt and emit one `status` event for it. A quota
  * error with a future reset waits until the reset (`waiting_for_quota`).
- * Everything else waits the backoff (`retrying`); `Retry-After` wins.
+ * Everything else waits the backoff (`retrying`); `Retry-After` wins. A reset
+ * that is less than 2 s ahead, or in the past, waits at least 2 s.
  * `attempt` is the 1-based attempt that just failed. Rejects when `signal`
  * aborts during the wait.
  */
@@ -90,15 +94,20 @@ export async function waitToRetry(
   const now = (host.policy.clock ?? SYSTEM_CLOCK).now()
   const resetAt = error.recovery === "wait_for_quota" ? error.resetAt : undefined
   const quota = resetAt !== undefined && resetAt > now
-  const { delayMs, curve } = quota
+  const wait = quota
     ? { delayMs: resetAt - now, curve: "quota" as const }
     : retryDelayMs(error, attempt, host.policy)
+  const { curve } = wait
+  // A reset that is always "now" must not make the endless retry a busy loop.
+  const floored = resetAt === undefined ? wait.delayMs : Math.max(wait.delayMs, MIN_SERVER_WAIT_MS)
+  const { delayMs, detail } = emptyReplyWait(error, floored)
   const status: RetryStatus = {
     phase: quota ? "waiting_for_quota" : "retrying",
     attempt: attempt + 1,
     nextDelayMs: delayMs,
     ...(quota ? { resetAt } : {}),
     cause: error.cause,
+    ...(detail ? { detail } : {}),
   }
   host.emitStatus(status)
   await waitBeforeRetry({

@@ -39,7 +39,10 @@
 
 import { randomUUID } from "node:crypto"
 
-import { DELTA_COMPATIBLE_SURFACE_ID } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+import {
+  DELTA_COMPATIBLE_SURFACE_ID,
+  DELTA_PROXY_RESPONSE_HEADER,
+} from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 import { ProviderError } from "@minimal-agent/core/plugin-api/llm/errors"
 
 import { authResultToProviderAuth } from "../../auth/auth.ts"
@@ -54,6 +57,7 @@ import {
   isNonStreamSideProbeLabel,
   NetworkClient,
   type NetworkRequestInput,
+  type NetworkResponse,
   networkActivityObserver,
   withDeltaProxyTransport,
   withRequestDiagnostics,
@@ -80,10 +84,12 @@ import { lookupTokenEstimator } from "../token-estimate.ts"
 
 import { type AuthRefreshState, withAuthRefresh } from "./auth-refresh.ts"
 import { createBlockStatusPublisher } from "./block-status-publisher.ts"
+import { EndMarkScanner } from "./end-mark.ts"
 import { currentForkSend } from "./fork-send.ts"
 import { preStreamStreakKey, preStreamStreaks } from "./pre-stream-streak.ts"
 import { processRequestInspector, requestSnapshot } from "./request-inspector.ts"
 import { withRetry } from "./retry.ts"
+import { TERMINAL_LESS_TAG } from "./retry-policy.ts"
 import { resolveStreamTimeouts } from "./stream-timeouts.ts"
 import type { SendOptions, StreamedResponse } from "./types.ts"
 import { type WatchdogPhaseControl, withStreamWatchdog } from "./watchdog.ts"
@@ -93,16 +99,48 @@ import { type WatchdogPhaseControl, withStreamWatchdog } from "./watchdog.ts"
  *
  * This wrapper moves the phase at the corresponding canonical-event
  * boundary: `message_start` → `receiving` (response content has begun).
+ * It also drops the retry limit of a closed reply when the end is not sure.
  * Core writes a phase code only (spec S23); a label, if any, is the host's
  * job (the `StatusPort` implementation owns that).
  */
 async function* updatePhaseFromEvents(
   events: AsyncIterable<CanonicalEvent>,
   markReceiving: () => void,
+  limitIsSure: () => boolean,
+  onStopReason: () => void,
 ): AsyncGenerator<CanonicalEvent> {
   for await (const ev of events) {
     if (ev.type === "message_start") markReceiving()
+    if (ev.type === "message_delta" && ev.stopReason !== null) onStopReason()
+    if (ev.type === "stream_error" && ev.upstreamType === TERMINAL_LESS_TAG && !limitIsSure()) {
+      dropClosedReplyLimit(ev.cause)
+    }
     yield ev
+  }
+}
+
+/**
+ * A reply with no end mark can be a lost connection, and its retries have no
+ * limit. So the limit of a closed reply needs a sure end of the body. The
+ * `code` stays: it sets the wait. An error that the server sent keeps its limit.
+ * So does one with `endSeen`: the adapter saw the end mark of its protocol.
+ */
+function dropClosedReplyLimit(error: unknown): void {
+  const e = error as { unknownProviderCode?: string; endSeen?: boolean } | undefined
+  if (e?.endSeen !== true) delete e?.unknownProviderCode
+}
+
+/** The same for the error that the assembler makes after the last event: a cut in a tool call. */
+async function* withToolCutLimit(
+  reply: AsyncGenerator<string, StreamedResponse, undefined>,
+  limitIsSure: () => boolean,
+): AsyncGenerator<string, StreamedResponse, undefined> {
+  try {
+    return yield* reply
+  } catch (err) {
+    const { code } = (err ?? {}) as { code?: unknown }
+    if (code === UNFINISHED_TOOL_CALL && !limitIsSure()) dropClosedReplyLimit(err)
+    throw err
   }
 }
 
@@ -124,6 +162,9 @@ function receivingMarker(live: LiveStatus): () => void {
     live.update({ phase: "receiving" })
   }
 }
+
+/** The code of the error that the stream assembler makes for a cut in a tool call. */
+const UNFINISHED_TOOL_CALL = "unfinished_tool_call"
 
 /**
  * Resolve the credential for the request's PROVIDER from minimal-agent's own
@@ -197,7 +238,7 @@ export function transportSessionId(): string {
 export async function* canonicalSendFn(
   opts: SendOptions,
 ): AsyncGenerator<string, StreamedResponse, undefined> {
-  return yield* withRetry(() => canonicalAttemptFn(opts), {
+  return yield* withRetry(() => canonicalAttemptFn(opts, true), {
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.diagnostics ? { diagnostics: opts.diagnostics } : {}),
   })
@@ -210,11 +251,14 @@ export async function* canonicalSendFn(
  * This is the agent loop's default transport.
  *
  * @param opts - Legacy send options (auth, messages, model, tools, callbacks…).
+ * @param sideCall - True keeps the retry limit of a closed reply, also when the
+ *   end is not sure. The default is the agent loop: a lost connection has no limit.
  * @yields Text deltas (the legacy string channel).
  * @returns The final {@link StreamedResponse} once the stream completes.
  */
 export async function* canonicalAttemptFn(
   opts: SendOptions,
+  sideCall = false,
 ): AsyncGenerator<string, StreamedResponse, undefined> {
   // The caller's handle (AgentCore passes its session scope). Stall and auth
   // diagnostics go here, and every network request of the attempt carries it.
@@ -348,6 +392,9 @@ export async function* canonicalAttemptFn(
     // Read once for each attempt: stalls of earlier attempts grow the budget.
     const retries = preStreamStreaks.get(streakKey)
     let answered = false
+    let response: NetworkResponse | undefined
+    let endMark = new EndMarkScanner()
+    let stopReasonSeen = false
 
     let detachAttemptActivity = (): void => {}
     const blockStatus = createBlockStatusPublisher(live)
@@ -365,6 +412,16 @@ export async function* canonicalAttemptFn(
               const fact = { url: input.url, retries }
               phaseCtl?.setResponseHeadersTimeoutMs(timeouts.responseHeadersTimeoutMs(fact))
               phaseCtl?.setHeadersWaitBodyTimeoutMs(timeouts.headersWaitBodyTimeoutMs(fact))
+            },
+            onResponse: (res) => {
+              response = res
+              endMark = new EndMarkScanner()
+            },
+            onAnyChunk: (chunk, res) => {
+              // Not for a late chunk of an earlier response. The tap copies a response, but
+              // not its `transport`.
+              if (res.transport !== response?.transport) return
+              endMark.push(chunk, res.headers.get("content-type") ?? undefined)
             },
             onHeaders: () => phaseCtl?.markHeadersReceived(),
             onBodyChunk: () => {
@@ -448,11 +505,27 @@ export async function* canonicalAttemptFn(
         },
       },
     )
+    // With a stop reason or the end mark, the server ended the reply, also when the
+    // connection is lost then.
+    // With no response of its own (a continued Cursor Run), the limit stays: a retry
+    // opens a new request. Behind a delta proxy, the end is only the end of the proxy.
+    const limitIsSure = (): boolean =>
+      sideCall ||
+      response === undefined ||
+      stopReasonSeen ||
+      endMark.seen() ||
+      (response.transport.endIsSure === true &&
+        !shouldApplyDeltaProxy &&
+        !response.headers.has(DELTA_PROXY_RESPONSE_HEADER))
     const phasedEvents = updatePhaseFromEvents(
       finalizeEvents(events, () => detachAttemptActivity()),
       markReceiving,
+      limitIsSure,
+      () => {
+        stopReasonSeen = true
+      },
     )
-    return assembleStreamedResponse(phasedEvents, {
+    const reply = assembleStreamedResponse(phasedEvents, {
       onThinkingDelta: opts.onThinkingDelta,
       onBlockEdge: opts.onBlockEdge,
       // Live-output telemetry (spec S28): forwarded from the per-send
@@ -464,6 +537,7 @@ export async function* canonicalAttemptFn(
       // Per-tool limits of the tool-argument guard (Write and Edit get more).
       toolArgLimits: toolArgLimitsFor,
     })
+    return withToolCutLimit(reply, limitIsSure)
   }
 
   // auth-refresh wraps the attempt. Store-first peer adoption (the
@@ -584,6 +658,10 @@ export function bindPrimaryStreamRequest(
     statusHandle: StatusHandle
     /** Called once when the primary stream request is reserved, before the wire call. */
     onRequest?: (input: NetworkRequestInput) => void
+    /** Called for each response of a reserved request, also when it is not a stream. */
+    onResponse?: (response: NetworkResponse) => void
+    /** Called for each body chunk of such a response. */
+    onAnyChunk?: (chunk: Uint8Array, response: NetworkResponse) => void
     onHeaders?: () => void
     onBodyChunk?: () => void
   },
@@ -612,6 +690,7 @@ export function bindPrimaryStreamRequest(
           ...input.lifecycle,
           onResponse: (response) => {
             input.lifecycle?.onResponse?.(response)
+            hooks.onResponse?.(response)
             if (!isStreamingResponse(input, response.headers.get("content-type") ?? "")) {
               // Auth/JSON POST was first — free the reservation for the real stream.
               if (reservedId === id) {
@@ -627,6 +706,7 @@ export function bindPrimaryStreamRequest(
           },
           onBodyChunk: (chunk, response) => {
             input.lifecycle?.onBodyChunk?.(chunk, response)
+            hooks.onAnyChunk?.(chunk, response)
             if (claimed) hooks.onBodyChunk?.()
           },
         },

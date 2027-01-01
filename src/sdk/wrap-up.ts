@@ -27,7 +27,8 @@
  *
  * Lifecycle: the final turn calls `turnEnd` with {@link WRAP_UP_TURN_END}
  * (`ok` false, `aborted` true, `error` "wrap_up"). That is the shape of
- * an aborted turn (`turn.aborted` hook), not of a failed turn. No
+ * an aborted turn (`turn.aborted` hook), not of a failed turn. Its
+ * `outcome` is `truncated`, as in `run_finished` and the turn result. No
  * recovery runs for it.
  *
  * Limit: a wrap-up before the round request exists (during the session
@@ -107,6 +108,7 @@ export const WRAP_UP_TURN_END = Object.freeze({
   ok: false,
   aborted: true,
   error: "wrap_up",
+  outcome: "truncated",
 } as const)
 
 /** The tool list of the final request (see {@link WrapUpReason.tools}). */
@@ -276,7 +278,9 @@ async function* sendFinal(
  * prove that the provider got no request. The provider can still complete
  * that prompt and bill it, so the same prompt again can be billed two
  * times (todo 007). The final turn never retries these. (The third cut,
- * `stream_truncated`, has no class, so it never retries either.)
+ * `stream_truncated`, has no class, so it never retries either. A cut that the
+ * translator reports, `stream_closed_without_terminal`, is transient: with no
+ * text and no complete tool call, the final request can go one more time.)
  */
 const IN_FLIGHT_CUT_TAGS: ReadonlySet<string> = new Set(["attempt_too_long", "stream_idle"])
 

@@ -46,6 +46,12 @@ export interface StatusFields {
   /** Short cause code: the error's retry tag, or its class. */
   cause?: string
   /**
+   * A fixed code that says more than `cause`, only for `retrying`. Never a text
+   * of the server. `empty_reply`: the server sent a reply with nothing in it,
+   * as a wrong URL or a proxy that restarts can do. A heartbeat repeats it.
+   */
+  detail?: "empty_reply"
+  /**
    * True on a repeat of an open wait (SPEC-FLEET-8): the same wait, with
    * `nextDelayMs` set to the time that is left. It shows that the process
    * is alive. A host that shows one block or notice for each wait skips it,

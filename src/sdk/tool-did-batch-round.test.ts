@@ -14,6 +14,7 @@ import type { SendOptions, StreamedResponse, TransportFn } from "../llm/transpor
 import { fixtureSidebandOrNone, sidebandFixturePresent } from "../test-utils/sideband-fixture.ts"
 
 import { AgentCore } from "./agent-core.ts"
+import type { AgentEvent } from "./events.ts"
 import type { LifecyclePort, ToolDidBatchPayload } from "./lifecycle.ts"
 
 const AUTH: AuthResult = { type: "api-key", token: "test-token" }
@@ -39,7 +40,7 @@ const END: StreamedResponse = {
 } as StreamedResponse
 
 /** A core whose model asks for tools `toolRounds` times per run, then ends the run. */
-function makeCore(toolRounds: number, lifecycle: LifecyclePort) {
+function makeCore(toolRounds: number, lifecycle: LifecyclePort, events: AgentEvent[] = []) {
   const requests: Message[][] = []
   let inRun = 0
   const sendFn: TransportFn = async function* (opts: SendOptions) {
@@ -59,6 +60,7 @@ function makeCore(toolRounds: number, lifecycle: LifecyclePort) {
     sendFn,
     lifecycle,
     sideband: SB,
+    eventSink: { emit: (e) => events.push(e) },
   })
   return { core, requests }
 }
@@ -130,6 +132,29 @@ describe("tool.didBatch endRun", () => {
     expect(blocks.filter((b) => b.type === "tool_use")).toHaveLength(1)
     expect(blocks.filter((b) => b.type === "tool_result")).toHaveLength(1)
   })
+})
+
+it("endRun gives no warning about the end of the reply", async () => {
+  const events: AgentEvent[] = []
+  const turnEnds: unknown[] = []
+  const { core } = makeCore(
+    1,
+    {
+      afterToolBatch: async (p: ToolDidBatchPayload) => ({
+        action: "allow",
+        payload: { ...p, endRun: true },
+      }),
+      turnEnd: (p) => void turnEnds.push(p),
+    },
+    events,
+  )
+  expect((await drain(core, "go")).outcome).toBe("completed")
+  // The last reply has the stop reason `tool_use`, and its tool call ran.
+  expect(events.flatMap((e) => (e.type === "turn_completed" ? [e.stopReason] : []))).toEqual([
+    "tool_use",
+  ])
+  expect(events.filter((e) => e.type === "notice")).toEqual([])
+  expect(turnEnds).toMatchObject([{ ok: true, outcome: "completed", stopReason: "tool_use" }])
 })
 
 it("a deny wins over endRun", async () => {

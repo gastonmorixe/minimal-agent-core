@@ -7,10 +7,12 @@
 import type { CompactReason, CompactRequestOpts, CompactStats } from "../agent/context-compact.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
+import { CompactSummaryStreamError } from "../errors/compact.ts"
 import type { Message } from "../llm/messages.ts"
 import type { NetworkClient } from "../network/index.ts"
 
 import { compactOptsArgs } from "./agent-core-helpers.ts"
+import type { AgentEvent } from "./events.ts"
 import { compactSessionFacts } from "./host-facts.ts"
 import { deniedError, type HookContextEntry, isDenied, type LifecyclePort } from "./lifecycle.ts"
 import type { AgentCoreConfig, SessionPersistence, SyntheticTextResolverLike } from "./ports.ts"
@@ -63,8 +65,12 @@ export interface CompactWithLifecycleInput {
   onProgress?: CompactRequestOpts["onProgress"]
   writeStream?: CompactRequestOpts["writeStream"]
   onSummaryAttempt?: CompactRequestOpts["onSummaryAttempt"]
+  /** See `RunCompactInput.maxSummaryFailures`. */
+  maxSummaryFailures?: number
   /** Gets the status of a quota wait and its heartbeats (SPEC-FLEET-8). */
   onWaitStatus?: (fields: import("../bus/status-port.ts").StatusFields) => void
+  /** The transcript file of the session, for the checkpoint. Absent: no file. */
+  transcriptPath?: string
   appendNote?: (text: string) => void
   appendCompact?: (rec: {
     reason: CompactReason
@@ -104,7 +110,36 @@ export interface CompactCoreValues {
   readonly pluginEvents: CompactWithLifecycleInput["pluginEvents"]
   /** The compact job signal, the only abort of the job. */
   readonly signal: AbortSignal
-  readonly onWaitStatus: NonNullable<CompactWithLifecycleInput["onWaitStatus"]>
+  /** Sends the `status` events of a quota wait, and the compaction notices. */
+  readonly emit: (event: AgentEvent) => void
+}
+
+/** The first pause of queued summaries after one failed. It doubles each time. */
+export const QUEUED_SUMMARY_PAUSE_MS = 5 * 60_000
+/** The longest pause of queued summaries. */
+export const MAX_QUEUED_SUMMARY_PAUSE_MS = 60 * 60_000
+
+/** The failed queued summaries of one core since its last summary or manual compaction. */
+interface QueuedFailure {
+  count: number
+  until: number
+  error: CompactSummaryStreamError
+}
+
+const queuedFailures = new WeakMap<CompactCore, QueuedFailure>()
+
+/** Count a failed queued summary. Only the first one of a row gives a notice. */
+function noteQueuedFailure(
+  core: CompactCore,
+  error: CompactSummaryStreamError,
+  emit: CompactCoreValues["emit"],
+): void {
+  const count = (queuedFailures.get(core)?.count ?? 0) + 1
+  const pause = Math.min(MAX_QUEUED_SUMMARY_PAUSE_MS, QUEUED_SUMMARY_PAUSE_MS * 2 ** (count - 1))
+  queuedFailures.set(core, { count, until: Date.now() + pause, error })
+  if (count > 1) return
+  const { category = "request_failed", upstreamType: type = null } = error
+  emit({ type: "notice", notice: { kind: "compaction_failed", severity: "warn", category, type } })
 }
 
 /**
@@ -112,19 +147,34 @@ export interface CompactCoreValues {
  * {@link compactWithLifecycle} call. Kept out of `agent-core.ts` for its
  * max-lines budget.
  *
+ * It also sends the compaction notices: `context_cut_no_summary` after an
+ * overflow that removed messages with no summary, and for a queued request
+ * `compaction_failed` and `summary_input_cut`. Each other caller reads
+ * `summaryCut` in the stats: no user sees an event outside a run. A queued
+ * summary that failed makes the next ones pause, and each of them gets one try.
+ *
  * @param core - The core. Its history is replaced in place on success.
  * @param opts - The caller options. `opts.signal` is ignored.
  * @param values - The private values of the core and the job signal.
  * @returns The stats of the compaction.
  */
-export function compactCoreHistory(
+export async function compactCoreHistory(
   core: CompactCore,
   opts: CompactRequestOpts | undefined,
   values: CompactCoreValues,
 ): Promise<CompactStats> {
   const credentialName = core.getCredentialName()
-  const { systemPromptOverrides } = values
-  return compactWithLifecycle({
+  const { systemPromptOverrides, emit } = values
+  const facts = compactSessionFacts(values.sessionFacts, values.agentMode, (l) =>
+    core.addSessionContext(l),
+  )
+  const queuedSummary = opts?.queued === true && opts.mode !== "tail" && opts.mode !== "fork"
+  const transcriptPath = core.sessionPersistence?.transcriptPath
+  // The user asked: this compaction and the next queued one have all their tries.
+  if (!opts?.queued && (opts?.reason ?? "manual") === "manual") queuedFailures.delete(core)
+  const failed = queuedSummary ? queuedFailures.get(core) : undefined
+  if (failed && Date.now() < failed.until) throw failed.error
+  const stats = await compactWithLifecycle({
     messages: core.messages,
     model: core.getModel(),
     providerId: core.getProviderId(),
@@ -135,13 +185,41 @@ export function compactCoreHistory(
     lifecycle: values.lifecycle,
     // The live turn passes no holder (process holder) and these overrides.
     ...(systemPromptOverrides ? { systemPromptOverrides } : {}),
-    ...compactSessionFacts(values.sessionFacts, values.agentMode, (l) => core.addSessionContext(l)),
+    ...facts,
     ...compactOptsArgs(opts, values.pluginEvents, core.syntheticText, core.sideband),
     signal: values.signal,
-    onWaitStatus: values.onWaitStatus,
+    ...(failed ? { maxSummaryFailures: 1 } : {}),
+    onWaitStatus: (fields) => emit({ type: "status", ...fields }),
+    ...(transcriptPath ? { transcriptPath } : {}),
     appendNote: (text) => core.sessionPersistence?.appendNote(text),
     appendCompact: (rec) => core.sessionPersistence?.appendCompact?.(rec),
+  }).catch((error: unknown) => {
+    if (queuedSummary && error instanceof CompactSummaryStreamError) {
+      noteQueuedFailure(core, error, emit)
+    }
+    throw error
   })
+  // With no summary (a tail, a stub) the pause ends, but not the limit of one try.
+  // A remote summary also sets `summaryText`.
+  const old = !stats.summaryText && queuedFailures.get(core)
+  if (old) queuedFailures.set(core, { ...old, count: 0, until: 0 })
+  else queuedFailures.delete(core)
+  const transcriptSaved = core.sessionPersistence !== null
+  const file = transcriptSaved && facts.sid ? { sessionId: facts.sid } : {}
+  if (stats.summaryCut) {
+    stats.summaryCut = { ...stats.summaryCut, transcriptSaved, ...file }
+    const notice = { kind: "summary_input_cut", severity: "warn", ...stats.summaryCut } as const
+    if (queuedSummary) emit({ type: "notice", notice })
+  }
+  // The first message is the checkpoint.
+  const keptMessages = stats.messagesAfter - 1
+  const cut = stats.kind === "local" && !stats.summaryText && stats.messagesBefore > keptMessages
+  if (opts?.reason === "exceeded" && opts.mode !== "tail" && cut) {
+    const kind = "context_cut_no_summary"
+    const notice = { kind, severity: "warn", keptMessages, transcriptSaved, ...file } as const
+    emit({ type: "notice", notice })
+  }
+  return stats
 }
 
 /** Run beforeCompact → runCompact → afterCompact. Throws a `LifecycleDeniedError` on deny. */
@@ -200,7 +278,9 @@ export async function compactWithLifecycle(
     ...(input.onProgress ? { onProgress: input.onProgress } : {}),
     ...(input.writeStream ? { writeStream: input.writeStream } : {}),
     ...(input.onSummaryAttempt ? { onSummaryAttempt: input.onSummaryAttempt } : {}),
+    ...(input.maxSummaryFailures ? { maxSummaryFailures: input.maxSummaryFailures } : {}),
     ...(input.onWaitStatus ? { onWaitStatus: input.onWaitStatus } : {}),
+    ...(input.transcriptPath ? { transcriptPath: input.transcriptPath } : {}),
     appendNote: input.appendNote,
     appendCompact: input.appendCompact,
     // Item 8: compact requests pass message.willSend like agent sends.

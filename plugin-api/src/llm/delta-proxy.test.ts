@@ -410,8 +410,10 @@ describe("delta-proxy error classification", () => {
     ["server_is_overloaded", TERMINAL_LESS_TAG],
     ["service_unavailable_error", TERMINAL_LESS_TAG],
     ["engine_overloaded_error", TERMINAL_LESS_TAG],
+    ["engine_overloaded", TERMINAL_LESS_TAG],
     // OpenAI sends it with the status 429, so it waits as a rate limit.
     ["slow_down", "rate_limit_error"],
+    ["too_many_requests", "rate_limit_error"],
   ] as const) {
     it(`retries the overload word ${word} with no limit in each field`, () => {
       for (const frame of [

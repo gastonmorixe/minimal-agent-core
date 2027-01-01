@@ -11,8 +11,8 @@
  *
  * There is no attempt limit. The attempt number only grows the backoff. One
  * exception (todo 004): a transient error that carries `unknownProviderCode`
- * (a provider code core does not know as a transient fault, after the
- * provider ran) is limited by {@link MAX_UNKNOWN_PROVIDER_CODE_RETRIES}.
+ * (a provider code core does not know as a transient fault, or a reply that
+ * closed with no answer, after the provider ran) is limited by {@link MAX_UNKNOWN_PROVIDER_CODE_RETRIES}.
  * The agent loop (`AgentCore.run`) and the side-call retry (`withRetry`) both
  * use this module, so the two pick the same delays for the same error.
  *
@@ -29,6 +29,7 @@ import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 
 import type { StatusPort } from "../../bus/status-port.ts"
 import { tagTransientNetworkError } from "../../network/index.ts"
+import { errorCode } from "../error-hint.ts"
 
 export type { ErrorClass, RecoveryAction }
 
@@ -72,14 +73,25 @@ export function isRunaway(error: Pick<ClassifiedError, "cause">): boolean {
 /**
  * Retries of a transient error that carries an unknown provider code and
  * came after the provider ran (todo 004). One more stops the loop `waiting`,
- * or throws in `withRetry`. Every error without `unknownProviderCode` (a
+ * or throws in `withRetry`. It is also the limit for a reply that the server
+ * closed with no answer (`no_answer`) or in a tool call
+ * (`unfinished_tool_call`): `Infinity` here removes the limit. Every error without `unknownProviderCode` (a
  * timeout, a 5xx, a rate limit, a dropped connection) stays unlimited.
  */
 export const MAX_UNKNOWN_PROVIDER_CODE_RETRIES = 3
 
-/** The stop message for an unknown provider code. It names the code. */
+/** The stop reason of a code that core or a stream translator makes, not the server. */
+const CLOSED_REPLY_REASONS: ReadonlyMap<string, string> = new Map([
+  ["no_answer", "the server closed the stream with no answer."],
+  ["unfinished_tool_call", "the reply ended before a tool call was complete."],
+])
+
+/** The stop message for an unknown provider code. It names the code, or says how the reply closed. */
 export function unknownProviderCodeStopMessage(code: string): string {
-  return `Stopped after ${MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries: the provider error code "${code}" is not a known transient fault.`
+  const reason =
+    CLOSED_REPLY_REASONS.get(code) ??
+    `the provider error code "${code}" is not a known transient fault.`
+  return `Stopped after ${MAX_UNKNOWN_PROVIDER_CODE_RETRIES} retries: ${reason}`
 }
 
 /**
@@ -108,9 +120,10 @@ export const SCHEMA_ENFORCEMENT_FAILED_TAG = "schema_enforcement_failed"
  * Membership only marks the error transient; {@link SLOW_RETRY_TAGS} picks
  * the curve.
  *
- * `stream_truncated` is intentionally absent. A server that closes the SSE
- * stream without a terminator usually made a refusal or content-filter
- * decision, and the same prompt gets the same answer (session ebe61ea2).
+ * `stream_truncated` is intentionally absent. The watchdog gives it when a
+ * stream ends and its translator reports no end and no cut, so core does not
+ * know if the same request can help (session ebe61ea2). A translator that
+ * reports the cut gives {@link TERMINAL_LESS_TAG}, which is transient.
  */
 const TRANSIENT_TAGS: ReadonlySet<string> = new Set([
   "overloaded_error",
@@ -158,8 +171,17 @@ export const LONG_RETRY_AFTER_MS = 300_000
 
 const FAST_BASE_DELAY_MS = 200
 const SLOW_BASE_DELAY_MS = 30_000
-/** Floor for pre-stream stalls so multi-MB bodies are not re-sent every ~100ms (MA-882492). */
-const PRE_STREAM_BASE_DELAY_MS = 2_000
+/**
+ * The shortest wait for a time that the server gave (`Retry-After` or a quota
+ * reset). A server that always says "now" (`Retry-After: 0`, a past date)
+ * must not make the endless retry a busy loop. A lower ceiling never lowers it.
+ */
+export const MIN_SERVER_WAIT_MS = 2_000
+/**
+ * Floor for pre-stream stalls so multi-MB bodies are not re-sent every ~100ms (MA-882492).
+ * A lower ceiling never lowers it.
+ */
+const PRE_STREAM_BASE_DELAY_MS = MIN_SERVER_WAIT_MS
 
 /** A thrown error with its class resolved. */
 export interface ClassifiedError {
@@ -239,7 +261,10 @@ export const SYSTEM_CLOCK: RetryClock = { now: () => Date.now(), sleep: sliceSle
 /** Tunables shared by the loop and the side-call retry. All optional. */
 export interface RetryPolicyOptions {
   clock?: RetryClock
-  /** Ceiling for one backoff wait, in ms. Default {@link DEFAULT_RETRY_CEILING_MS}. */
+  /**
+   * Ceiling for one backoff wait, in ms. Default {@link DEFAULT_RETRY_CEILING_MS},
+   * also for a value that is not finite or not above 0.
+   */
   ceilingMs?: number
   /** Jitter source in [0, 1). Default `Math.random`. */
   random?: () => number
@@ -369,10 +394,12 @@ function classifyStamped(err: unknown): ClassifiedError | undefined {
 /**
  * The wait before the next attempt of a transient (or recovered) error.
  *
- * - `Retry-After` wins when present. A long one is a quota wait already
+ * - `Retry-After` wins when present, with a 2 s minimum
+ *   ({@link MIN_SERVER_WAIT_MS}). A long one is a quota wait already
  *   ({@link classifyError}), so it does not come here.
  * - A terminal-less close uses the progress-aware curve (a multi-second floor
- *   once the model was already producing output).
+ *   once the model was already producing output). With a code of
+ *   {@link CLOSED_REPLY_REASONS}, its waits are at least 2, 4, 8 s, up to the ceiling.
  * - Otherwise full jitter over `base * 2^(attempt-1)`, capped by the ceiling.
  *   429s use the slow base (30 s). Pre-stream stalls keep a 2 s floor.
  *
@@ -384,9 +411,13 @@ export function retryDelayMs(
   attempt: number,
   opts: RetryPolicyOptions = {},
 ): { delayMs: number; curve: RetryCurve } {
-  const ceiling = opts.ceilingMs ?? DEFAULT_RETRY_CEILING_MS
+  const asked = finiteNumber(opts.ceilingMs)
+  // 0 would retry with no wait, and NaN would give a wait that is not a number.
+  const ceiling = asked !== undefined && asked > 0 ? asked : DEFAULT_RETRY_CEILING_MS
   const random = opts.random ?? Math.random
-  if (c.retryAfterMs !== undefined) return { delayMs: c.retryAfterMs, curve: "retry-after" }
+  if (c.retryAfterMs !== undefined) {
+    return { delayMs: Math.max(c.retryAfterMs, MIN_SERVER_WAIT_MS), curve: "retry-after" }
+  }
   if (c.cause === TERMINAL_LESS_TAG) {
     const d = decideTerminalLessRecovery({
       progress: c.progress,
@@ -394,7 +425,13 @@ export function retryDelayMs(
       jitter: random(),
       ceilingMs: ceiling,
     })
-    if (d.kind === "retryTransport") return { delayMs: d.delayMs, curve: d.curve }
+    if (d.kind === "retryTransport") {
+      // Long enough for a proxy that restarts. The code of the error decides, not its retry limit.
+      const closed = CLOSED_REPLY_REASONS.has(errorCode(c.error) ?? "")
+      const grown = Math.min(ceiling, MIN_SERVER_WAIT_MS * 2 ** Math.max(0, attempt - 1))
+      const floor = closed ? Math.max(MIN_SERVER_WAIT_MS, grown) : 0
+      return { delayMs: Math.max(d.delayMs, floor), curve: d.curve }
+    }
   }
   const slow = SLOW_RETRY_TAGS.has(c.cause)
   const preStream = c.stallPhase === "pre-stream" && c.cause === "stream_idle"
@@ -403,10 +440,7 @@ export function retryDelayMs(
   const ideal = Math.min(ceiling, base * 2 ** exp)
   const raw = Math.floor(random() * ideal)
   if (preStream) {
-    return {
-      delayMs: Math.max(Math.min(PRE_STREAM_BASE_DELAY_MS, ceiling), raw),
-      curve: "pre-stream",
-    }
+    return { delayMs: Math.max(PRE_STREAM_BASE_DELAY_MS, raw), curve: "pre-stream" }
   }
   return { delayMs: raw, curve: slow ? "slow" : "fast" }
 }

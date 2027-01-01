@@ -187,8 +187,9 @@ export async function toolBatchGate(
     { kind: "tool_batch_refused", reason: gate.reason },
   )
   host.emit({ type: "error", ...(fatalErrorFields(gate.error) ?? { message: "" }) })
-  await host.lifecycle.turnEnd?.({ ok: false, error: gate.reason || "tool.didBatch" })
-  return { outcome: refused.kind === "stop" ? refused.outcome : "failed" }
+  const outcome = refused.kind === "stop" ? refused.outcome : "failed"
+  await host.lifecycle.turnEnd?.({ ok: false, outcome, error: gate.reason || "tool.didBatch" })
+  return { outcome }
 }
 
 /** The read side of the repeat breaker (D3) that the tool executor can have. */
@@ -291,6 +292,7 @@ export async function repeatBreakerStop(
     error: { kind: REPEATED_TOOL_ERROR, fields: { tool: trip.tool, count: trip.count } },
     recoverable: true,
   })
-  await host.lifecycle.turnEnd?.({ ok: false, error: REPEATED_TOOL_ERROR })
-  return d.kind === "stop" ? d.outcome : "failed"
+  const outcome = d.kind === "stop" ? d.outcome : "failed"
+  await host.lifecycle.turnEnd?.({ ok: false, outcome, error: REPEATED_TOOL_ERROR })
+  return outcome
 }

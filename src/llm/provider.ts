@@ -254,8 +254,10 @@ export interface ProviderAdapter {
 
   /**
    * Optional remote history compaction (provider-owned unary endpoint).
-   * When present, the agent prefers this over local LLM summarization.
-   * Undefined for providers without a compact API.
+   * When present, `remote` and a compaction with no mode try it first.
+   * Undefined for providers without a compact API. Throw when the answer is
+   * not complete, and give no message when no item is usable: the history is
+   * then not replaced with the answer.
    */
   compact?(input: CompactInput, model: ModelEntry, ctx: RunContext): Promise<CompactResult>
 }

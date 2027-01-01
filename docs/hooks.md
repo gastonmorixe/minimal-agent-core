@@ -395,6 +395,47 @@ races the hook against the turn abort signal, so an abort ends the turn as
 aborted at once, also when the hook never resolves. A turn that ends on a
 refusal or a content filter skips the hook.
 
+### `turn.didEnd` / `turn.aborted`
+
+Permissions `hooks:turn.didEnd` and `hooks:turn.aborted`. One of them fires
+one time at the end of each run. Payload `TurnEndPayload`:
+`{ ok, aborted?, error?, outcome?, truncatedReason?, stopReason?, usage?, durationMs?, costUsd?, source? }`.
+
+| End of the run | Channel | `ok` | `aborted` | `outcome` | `truncatedReason` | `stopReason` |
+|----------------|---------|------|-----------|-----------|-------------------|--------------|
+| Normal end, or a tool ended the run | `turn.didEnd` | true | absent | `completed` | absent | set |
+| Refusal | `turn.didEnd` | true | absent | `completed` | absent | `refusal` or `content_filter` |
+| Output limit | `turn.didEnd` | true | absent | `truncated` | `max_tokens` | absent |
+| Cut model stream | `turn.didEnd` | true | absent | `truncated` | `interrupted_text` | absent |
+| Incomplete reply | `turn.didEnd` | true | absent | `truncated` | `context_window_exceeded`, `pause_turn` or `response_incomplete` | set |
+| Repeated tool error, or a `tool.didBatch` halt | `turn.didEnd` | false | absent | `failed` | absent | absent |
+| Permanent error (the run waits for the host) | `turn.didEnd` | false | absent | `waiting` | absent | absent |
+| User abort | `turn.aborted` | false | true | `aborted` | absent | absent |
+| Thrown error | `turn.aborted` | false | absent | `failed` | absent | absent |
+| SIGTERM wrap-up (`error: "wrap_up"`) | `turn.aborted` | false | true | `truncated` | absent | absent |
+
+- `ok: true` does not say that the answer is complete. Read `outcome`.
+- `outcome` is the outcome that the run returns, or that `run_finished`
+  reports. For the wrap-up that is `truncated`: the run got one last short
+  turn. `aborted: true` still says that the host stopped it. An abort that
+  comes when the run is already at its end can also give `aborted: true` with
+  another outcome. So read `aborted` too.
+- `stopReason` is the value of the `turn_completed` event of the reply that
+  ended the run. The `result` line of the CLI has the same value. It is absent
+  when that reply has no such event.
+- `completed` is a clean end with the `stopReason` `end_turn` or
+  `stop_sequence`, and with `tool_use` when a tool ended the run. It is not a
+  clean end with `refusal` or `content_filter` (the model or the provider
+  refused), `error` (also a reason that core does not know) or `null` (the
+  server gave no reason).
+- `tool_use` also comes when the server reports a tool call and sends none.
+  The payload does not show the difference. Core then sends the notice
+  `stop_reason_unknown`.
+- A reader must accept an absent `outcome` (an older core, or a host that
+  emits the channel itself) and a value that it does not know. It must not
+  show either one as a success. The same is true for `truncatedReason` and
+  `stopReason`.
+
 ### `session.willStart`
 
 Permission `hooks:session.willStart`. Payload `SessionWillStartPayload`:

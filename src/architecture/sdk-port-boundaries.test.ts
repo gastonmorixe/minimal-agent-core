@@ -702,6 +702,12 @@ describe("SDK port boundaries scanner", () => {
     // `ToolInputFault` (plugin-api/llm/tool-arguments), and sdk/tool-calls.ts
     // type-imports `FaultyToolInput` (llm/transport/types). No forbidden
     // boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(186)
+    // +1 (compaction notices): sdk/lifecycle-compact.ts type-imports
+    // `AgentEvent` (./events) for the events it sends. No forbidden boundary
+    // is crossed.
+    // +2 (turn end outcome): sdk/lifecycle.ts type-imports `TurnOutcome`
+    // (./stop-policy) and `WireStopCause` (./wire-events) for the new fields
+    // of TurnEndPayload. No forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(189)
   })
 })

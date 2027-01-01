@@ -14,7 +14,11 @@ import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 
 import type { StatusFields } from "../bus/status-port.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import { type ClassifiedError, sliceSleep } from "../llm/transport/retry-policy.ts"
+import {
+  type ClassifiedError,
+  MIN_SERVER_WAIT_MS,
+  sliceSleep,
+} from "../llm/transport/retry-policy.ts"
 import { sleepWithHeartbeat } from "../llm/transport/status-heartbeat.ts"
 
 /** What the quota wait needs from the compaction input. */
@@ -49,7 +53,8 @@ export function compactQuotaResetAt(
 }
 
 /**
- * Wait until `resetAt` as a chain of short timers (see `sliceSleep`). Writes
+ * Wait until `resetAt`, and at least `MIN_SERVER_WAIT_MS` (2 s), as a chain of
+ * short timers (see `sliceSleep`). Writes
  * one note and one diagnostic first. With `deps.onStatus`, it also reports
  * the wait and a heartbeat every 30 s. Rejects when `deps.signal` aborts.
  *
@@ -61,7 +66,8 @@ export async function waitForCompactQuota(
   cause: string,
   deps: CompactQuotaWaitDeps,
 ): Promise<void> {
-  const waitMs = Math.max(0, resetAt - deps.now())
+  // These waits have no count limit: a reset that is always "now" must not spin.
+  const waitMs = Math.max(MIN_SERVER_WAIT_MS, resetAt - deps.now())
   const at = new Date(resetAt).toISOString()
   deps.note(`compact: waiting for quota reset at ${at} (cause=${cause}, history kept)`)
   deps.diagnostics?.warn("compact.quota-wait", `compact: waiting for quota reset at ${at}`, {

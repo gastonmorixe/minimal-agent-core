@@ -8,7 +8,12 @@ import { connect, constants } from "node:http2"
 
 import { decodeContentEncoding } from "./content-decoding.ts"
 import { TRANSIENT_NETWORK_STREAM_ERROR_TYPE } from "./transient-error.ts"
-import { type NetworkRequest, NetworkResponse, type NetworkTransport } from "./types.ts"
+import {
+  type NetworkRequest,
+  NetworkResponse,
+  type NetworkTransport,
+  type NetworkTransportInfo,
+} from "./types.ts"
 
 type SessionEntry = {
   session: ClientHttp2Session
@@ -51,6 +56,14 @@ export class Http2Transport implements NetworkTransport {
     return new Promise<NetworkResponse>((resolve, reject) => {
       const headers = buildHttp2Headers(req, url)
       const stream = entry.session.request(headers)
+      const transport: NetworkTransportInfo = {
+        id: this.id,
+        protocol: "h2",
+        origin,
+        reused,
+        fallbackUsed: false,
+      }
+      markSureEnd(stream, transport)
       let settled = false
       let response: NetworkResponse | null = null
 
@@ -90,13 +103,7 @@ export class Http2Transport implements NetworkTransport {
           status,
           headers,
           body,
-          transport: {
-            id: this.id,
-            protocol: "h2",
-            origin,
-            reused,
-            fallbackUsed: false,
-          },
+          transport,
         })
         if (req.keepRequestOpen) {
           response.writeRequestBody = (chunk: Uint8Array) => {
@@ -263,6 +270,25 @@ function transientHttp2StreamError(message: string): Error & { streamErrorType: 
   const err = new Error(message) as Error & { streamErrorType: string }
   err.streamErrorType = TRANSIENT_NETWORK_STREAM_ERROR_TYPE
   return err
+}
+
+/**
+ * Set `endIsSure` when END_STREAM arrives. A FIN, a destroyed socket and a
+ * RST_STREAM 0 or 8 also give the event `end`, and a RST_STREAM 0 then looks
+ * the same as END_STREAM. Only the state at `push(null)` is different: each
+ * fault first sets `closed`, `destroyed` or `rstCode` (Bun 1.5.0).
+ *
+ * This reads an internal of Bun. If a later Bun does not call `push`, no reply
+ * has the mark and nothing else changes: `http2-sure-end.wire.test.ts` fails then.
+ */
+function markSureEnd(stream: ClientHttp2Stream, transport: NetworkTransportInfo): void {
+  const push = stream.push
+  stream.push = (chunk, encoding) => {
+    if (chunk === null && !stream.closed && !stream.destroyed && !stream.rstCode) {
+      transport.endIsSure = true
+    }
+    return push.call(stream, chunk, encoding)
+  }
 }
 
 function nodeStreamToWeb(

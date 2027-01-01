@@ -512,14 +512,14 @@ describe("runCompact passes message.willSend (item 8)", () => {
     }
   })
 
-  it("(n) afterSend: called once on the local saved-partial path", async () => {
-    // Two partial streams: one clean retry, then the saved partial returns.
+  it("(n) afterSend: called once after two partial streams, and no partial text is kept", async () => {
+    // Two partial streams, then a complete summary.
     netPartial = 2
     const after: SendSnapshot[] = []
     const stats = await runCompact(base("local", withAfterSend(redactingLifecycle([]), after)))
     expect(stats.kind).toBe("local")
-    expect(stats.summaryText ?? "").toContain("partial-summary")
-    expect(runReqs.length).toBe(2)
+    expect(stats.summaryText).toBe("fake-summary")
+    expect(runReqs.length).toBe(3)
     expect(after.length).toBe(1)
     expect(JSON.stringify(after[0])).not.toContain("FAKESECRET")
   })

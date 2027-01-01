@@ -64,6 +64,7 @@ export async function agentCompact(
     ...(opts?.onSummaryAttempt ? { onSummaryAttempt: opts.onSummaryAttempt } : {}),
     text: agent.text ?? EMPTY_SYNTHETIC_TEXT,
     ...(agent.sideband ? { sideband: agent.sideband } : {}),
+    ...(agent.store ? { transcriptPath: agent.store.path } : {}),
     appendNote: (t) => agent.appendNote(t),
     appendCompact: (r) => agent.store?.appendCompact(r),
     // Required by runCompact: an agent with no port sends through the no-op.

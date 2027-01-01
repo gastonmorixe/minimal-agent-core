@@ -17,6 +17,7 @@ import type { AuthResult } from "../auth/auth.ts"
 import {
   MAX_UNKNOWN_PROVIDER_CODE_RETRIES,
   type RetryClock,
+  SYSTEM_CLOCK,
 } from "../llm/transport/retry-policy.ts"
 import type { StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 
@@ -140,6 +141,65 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     expect(clock.sleeps).toEqual([7_000, 7_000])
     const waits = events.filter((e) => e.type === "status")
     expect(waits.map((e) => (e.type === "status" ? e.nextDelayMs : -1))).toEqual([7_000, 7_000])
+  })
+
+  it("waits at least 2 s between 300 attempts with Retry-After 0, with no count limit", async () => {
+    const clock = fakeClock()
+    const failedAt: number[] = []
+    const sendFn = flaky(300, () => {
+      failedAt.push(clock.now())
+      return Object.assign(new Error("429"), {
+        errorClass: "transient",
+        streamErrorType: "rate_limit_error",
+        retryAfterMs: 0,
+      })
+    })
+    const { agent } = core(sendFn, clock)
+    const result = await drain(agent.run("go"))
+    expect(result.outcome).toBe("completed")
+    expect(sendFn.calls()).toBe(301)
+    const gaps = failedAt.slice(1).map((t, i) => t - (failedAt[i] ?? 0))
+    expect(Math.min(...gaps)).toBe(2_000)
+  })
+
+  for (const offsetMs of [1, 0, -60_000]) {
+    it(`waits at least 2 s when each quota reset is ${offsetMs} ms from now`, async () => {
+      const clock = fakeClock()
+      const failedAt: number[] = []
+      const sendFn = flaky(50, () => {
+        failedAt.push(clock.now())
+        return Object.assign(new Error("quota"), {
+          errorClass: "recoverable",
+          recovery: "wait_for_quota",
+          resetAt: clock.now() + offsetMs,
+        })
+      })
+      const { agent } = core(sendFn, clock)
+      const result = await drain(agent.run("go"))
+      expect(result.outcome).toBe("completed")
+      expect(sendFn.calls()).toBe(51)
+      const gaps = failedAt.slice(1).map((t, i) => t - (failedAt[i] ?? 0))
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(2_000)
+    })
+  }
+
+  it("an abort during the minimum wait stops at once (real clock)", async () => {
+    const controller = new AbortController()
+    const sendFn = flaky(Number.POSITIVE_INFINITY, () =>
+      Object.assign(new Error("429"), {
+        errorClass: "transient",
+        streamErrorType: "rate_limit_error",
+        retryAfterMs: 0,
+      }),
+    )
+    const { agent } = core(sendFn, SYSTEM_CLOCK)
+    const startedAt = Date.now()
+    setTimeout(() => controller.abort(), 50)
+    await expect(drain(agent.run("go", { signal: controller.signal }))).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(sendFn.calls()).toBe(1)
   })
 
   it("waits for a known quota reset, then retries (waiting_for_quota)", async () => {

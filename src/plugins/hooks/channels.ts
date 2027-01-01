@@ -117,10 +117,13 @@ export const CHANNELS = [
     permission: "hooks:turn.didStart",
   },
   /**
-   * Emitted after the model finishes responding. Payload `TurnEndPayload`
-   * `{ok, aborted?, error?, usage?, durationMs?, costUsd?, source?}`. Core
+   * Emitted one time at the end of a run that was not aborted and did not
+   * throw: `turn.aborted` fires for those, with the same payload. A run can
+   * also end after a tool batch, with no last answer of the model. The payload
+   * is `TurnEndPayload` (sdk/lifecycle.ts). Its `ok` is true also for a
+   * truncated run, so read `outcome` and `stopReason` (docs/hooks.md). Core
    * fills `usage`, `costUsd` and `durationMs` for the main turn only, and
-   * `source` from the run option. `turn.aborted` has the same payload.
+   * `source` from the run option.
    */
   {
     name: "turn.didEnd",

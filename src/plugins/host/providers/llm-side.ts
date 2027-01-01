@@ -52,7 +52,12 @@ import { findProviderPlugin } from "../../../llm/provider-plugin.ts"
 import { canonicalAttemptFn } from "../../../llm/transport/canonical-send.ts"
 import { SCHEMA_ENFORCEMENT_FAILED_TAG } from "../../../llm/transport/retry-policy.ts"
 import type { SendOptions, TransportFn } from "../../../llm/transport/types.ts"
-import { isSchemaEnforcementFailed } from "../../../sdk/schema-enforcement.ts"
+import {
+  CUT_STREAM_TEXT,
+  isCutStream,
+  isSchemaEnforcementFailed,
+  partialTextOf,
+} from "../../../sdk/schema-enforcement.ts"
 import { runAsAuxUsage } from "../../../session/session-tokens.ts"
 import type { LlmSideRequest, LlmSideResult, LlmSideUsage } from "../capabilities.ts"
 
@@ -467,6 +472,7 @@ export function createLlmSideRequest(
           if (signal.aborted) return abortResult()
           return {
             ...reject("transport", entry.id, entry.providerId, errorText(err)),
+            ...partialTextOf(err, streamed),
             latencyMs: Math.max(0, now() - started),
           }
         }
@@ -477,14 +483,23 @@ export function createLlmSideRequest(
         }
 
         const resp = outcome
+        // A part of an answer is not an answer.
+        if (isCutStream(resp)) {
+          return {
+            ...reject("transport", entry.id, entry.providerId, CUT_STREAM_TEXT),
+            ...partialTextOf(resp, streamed),
+          }
+        }
         const text = resp.text || streamed
         const result: LlmSideResultCore = {
           text,
-          stopReason: resp.stopReason ?? "end_turn",
+          // No reason from the server is not a good end: the plugin decides.
+          stopReason: resp.stopReason ?? "unknown",
           model: entry.id,
           provider: entry.providerId,
           usage: toSideUsage(resp.usage),
           latencyMs: Math.max(0, now() - started),
+          ...(resp.partialTextFor ? partialTextOf(resp, text) : {}),
         }
         const cost = costOf(resp.usage, entry)
         if (cost !== undefined) result.costUsd = cost
