@@ -36,6 +36,84 @@ async function waitQuiet(s: QueueStore, timeoutMs = 1000): Promise<void> {
 const Q = (text: string, commitLines: string[] = []): QueueItem => ({ text, commitLines })
 
 describe("QueueStore.save", () => {
+  it("restores injection metadata and snapshots nested schedule values", async () => {
+    const dir = tmp()
+    const store = new QueueStore("scheduled", { dir })
+    const items: QueueItem[] = [
+      Q("legacy"),
+      { ...Q("notice"), injectSource: "notify", ownTurn: false },
+      {
+        ...Q("tick"),
+        injectSource: "cron:a",
+        ownTurn: true,
+        schedule: {
+          id: "a",
+          instanceKey: "key",
+          delivery: "latest",
+          triggeredAt: 42,
+          firstQueuedAt: 0,
+          coalescedCount: 2,
+        },
+      },
+      { ...Q("each"), schedule: { id: "b", instanceKey: "next", delivery: "all", triggeredAt: 0 } },
+      {
+        ...Q("first"),
+        schedule: {
+          id: "c",
+          instanceKey: "initial",
+          delivery: "latest",
+          triggeredAt: 0,
+          coalescedCount: 0,
+        },
+      },
+    ]
+    const expected = structuredClone(items)
+    store.save([Q("prior")])
+    store.save(items)
+    for (const item of items) if (item.schedule) item.schedule.id = "changed"
+    await waitQuiet(store)
+    expect(loadQueue("scheduled", dir)).toEqual(expected)
+  })
+
+  it("persists command intent only for validated scheduled rows", async () => {
+    const dir = tmp()
+    const store = new QueueStore("commands", { dir })
+    const schedule = { id: "a", instanceKey: "key", delivery: "all", triggeredAt: 1 } as const
+    const prompt = Q("/expandme")
+    const command = { ...prompt, kind: "command" } as const
+    const rows = [
+      { ...command, schedule },
+      { ...prompt, schedule },
+      command,
+      { ...command, schedule: { ...schedule, id: "" } },
+    ]
+    const expected = [rows[0], rows[1], prompt, prompt]
+    store.save(rows)
+    await waitQuiet(store)
+    expect(JSON.parse(readFileSync(store.path, "utf8"))).toEqual(expected)
+    expect(loadQueue("commands", dir)).toEqual(expected)
+    writeFileSync(store.path, JSON.stringify(rows))
+    expect(loadQueue("commands", dir)).toEqual(expected)
+  })
+
+  it("keeps malformed legacy rows without automation ownership", () => {
+    const dir = tmp()
+    const tick = { id: "a", instanceKey: "key", delivery: "latest", triggeredAt: 42 }
+    const bad = [
+      { injectSource: 1 },
+      { ownTurn: "false" },
+      { schedule: null },
+      { schedule: { ...tick, id: " " } },
+      { schedule: { ...tick, delivery: "other" } },
+      { schedule: { ...tick, triggeredAt: "42" } },
+      { schedule: { ...tick, firstQueuedAt: -1 } },
+      { schedule: { ...tick, coalescedCount: 0.5 } },
+      { schedule: { ...tick, instanceKey: "" } },
+    ].map((fields) => Object.assign(Q("bad"), fields))
+    writeFileSync(queueFilePath("mixed", dir), JSON.stringify([...bad, Q("legacy")]))
+    expect(loadQueue("mixed", dir)).toEqual([...bad.map(() => Q("bad")), Q("legacy")])
+  })
+
   it("writes the snapshot atomically to <sid>.queue", async () => {
     const dir = tmp()
     const sid = "ma-queue-A"

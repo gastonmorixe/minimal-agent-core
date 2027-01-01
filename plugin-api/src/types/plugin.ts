@@ -350,6 +350,26 @@ export interface RunModeFact {
   target?: TargetSnapshot
 }
 
+/** A host event that cancels pending delivery for one schedule instance. */
+export interface ScheduleCancelPayload {
+  sessionId: string
+  id: string
+  instanceKey: string
+}
+
+/** A `prompt.inject` request. Only recurring checks carry schedule metadata. */
+export interface PromptInjectPayload {
+  text: string
+  source?: string
+  sessionId?: string
+  schedule?: {
+    id: string
+    instanceKey: string
+    delivery: "latest" | "all"
+    triggeredAt: number
+  }
+}
+
 /**
  * Origin of the text in a `prompt.submitted` payload (`payload.source`).
  * `user` = typed by the user; `command` = an unhandled command line sent as
@@ -458,6 +478,8 @@ export type ToolProgress =
  * Subprocess handlers receive an equivalent shape as a JSON object on stdin.
  */
 export interface TUIContext {
+  /** Only the schedule plugin can cancel a pending check in the current session. */
+  cancelSchedulePrompt?(payload: { id: string; instanceKey: string }): void
   /** Send live progress for this tool call only. Not part of the tool result. */
   progress?: (progress: ToolProgress) => void
   /** What triggered this handler. */
@@ -1922,6 +1944,8 @@ export type CommandResult =
  * Runtime context passed to a command handler's default export.
  */
 export interface CommandContext {
+  /** Only the schedule plugin can cancel a pending check in the current session. */
+  cancelSchedulePrompt?(payload: { id: string; instanceKey: string }): void
   /** Same session port as on hook handlers. Use it to update subscriptions. */
   hookEvents?: HookEvents
   /** Command name invoked, without the slash (e.g. `"loop"`). */

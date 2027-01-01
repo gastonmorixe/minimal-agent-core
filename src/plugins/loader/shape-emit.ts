@@ -10,6 +10,21 @@
 import type { EventBus } from "../event-bus.ts"
 import { CHANNEL_BY_NAME } from "../hooks/channels.ts"
 import type { Hooks } from "../hooks/hooks.ts"
+import type { ToolHandlerContext } from "../types.ts"
+
+/** Capture the session before the plugin runs. Never accept a session from the payload. */
+export function scheduleCancelPort(
+  pluginId: string,
+  sessionId: string | undefined,
+  bus: EventBus,
+): Pick<ToolHandlerContext, "cancelSchedulePrompt"> {
+  if (pluginId !== "schedule" || !sessionId) return {}
+  return {
+    cancelSchedulePrompt({ id, instanceKey }) {
+      bus.emit("schedule.cancel", { sessionId, id, instanceKey })
+    },
+  }
+}
 
 /**
  * Build a fire-and-forget `emit(channel, payload)` for a plugin context.
@@ -34,6 +49,30 @@ export function createShapeAwareEmit(
 ): (channel: string, payload?: unknown) => void {
   return (chan: string, p?: unknown): void => {
     try {
+      if (chan === "schedule.cancel") return
+      // Only the host heartbeat may replace queued schedule prompts.
+      if (chan === "prompt.inject") {
+        if (!p || typeof p !== "object" || Array.isArray(p) || "schedule" in p) return
+        const proto = Object.getPrototypeOf(p)
+        if (proto !== null && proto !== Object.prototype) return
+        const fields = Object.getOwnPropertyDescriptors(p) as Record<string, PropertyDescriptor>
+        if (Object.values(fields).some((field) => !Object.hasOwn(field, "value"))) return
+        const text: unknown = fields.text?.value
+        const source: unknown = fields.source?.value
+        const sessionId: unknown = fields.sessionId?.value
+        const ownTurn: unknown = fields.ownTurn?.value
+        if (typeof text !== "string") return
+        if (source !== undefined && typeof source !== "string") return
+        if (sessionId !== undefined && typeof sessionId !== "string") return
+        if (ownTurn !== undefined && typeof ownTurn !== "boolean") return
+        bus.emit(chan, {
+          text,
+          ...(source !== undefined && { source }),
+          ...(sessionId !== undefined && { sessionId }),
+          ...(ownTurn !== undefined && { ownTurn }),
+        })
+        return
+      }
       const shape = CHANNEL_BY_NAME.get(chan)?.shape
       if (shape === "broadcast-async" || shape === undefined) {
         bus.emit(chan, p)

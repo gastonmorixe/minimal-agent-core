@@ -51,6 +51,8 @@ import { readFileSync } from "node:fs"
 import { rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 
+import type { PromptInjectPayload } from "@minimal-agent/core/plugin-api/types/plugin"
+
 import { assertSafeSessionId } from "./session-id-safety.ts"
 import { defaultSessionsDir } from "./session-store.ts"
 
@@ -67,6 +69,56 @@ export type QueueItem = {
   commitLines: string[]
   /** ISO wall-clock time captured when Enter was pressed. */
   submittedAt?: string
+  /** Only a validated schedule can retain explicit command intent across restarts. */
+  kind?: "command"
+  /** Diagnostic source only. It does not identify a schedule. */
+  injectSource?: string
+  /** Keep this prompt out of a running turn. */
+  ownTurn?: boolean
+  /** Pending recurring prompt in the session that owns this file. */
+  schedule?: NonNullable<PromptInjectPayload["schedule"]> & {
+    /** First enqueue time in milliseconds since the epoch. */
+    firstQueuedAt?: number
+    /** Additional triggers after the first enqueue. */
+    coalescedCount?: number
+  }
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+// Copy only known fields. A malformed schedule must not own a restored prompt.
+function copySchedule(value: unknown): QueueItem["schedule"] {
+  if (!value || typeof value !== "object") return undefined
+  const { id, instanceKey, delivery, triggeredAt, firstQueuedAt, coalescedCount } = value as Record<
+    string,
+    unknown
+  >
+  if (typeof id !== "string" || !id.trim()) return undefined
+  if (typeof instanceKey !== "string" || !instanceKey.trim()) return undefined
+  if (delivery !== "latest" && delivery !== "all") return undefined
+  if (!nonnegativeInteger(triggeredAt)) return undefined
+  if (firstQueuedAt !== undefined && !nonnegativeInteger(firstQueuedAt)) return undefined
+  if (coalescedCount !== undefined && !nonnegativeInteger(coalescedCount)) return undefined
+  return {
+    id,
+    instanceKey,
+    delivery,
+    triggeredAt,
+    ...(firstQueuedAt !== undefined ? { firstQueuedAt } : {}),
+    ...(coalescedCount !== undefined ? { coalescedCount } : {}),
+  }
+}
+
+function injectionFields(item: Record<string, unknown>): Partial<QueueItem> {
+  const schedule = copySchedule(item.schedule)
+  return {
+    ...(typeof item.injectSource === "string" ? { injectSource: item.injectSource } : {}),
+    ...(typeof item.ownTurn === "boolean" ? { ownTurn: item.ownTurn } : {}),
+    ...(schedule ? { schedule } : {}),
+    ...(schedule && item.kind === "command" ? { kind: "command" } : {}),
+  }
 }
 
 /**
@@ -127,6 +179,7 @@ export function loadQueue(sid: string, dir?: string): QueueItem[] {
     out.push({
       text: obj.text,
       commitLines: lines.slice(),
+      ...injectionFields(obj),
       ...(submittedAt ? { submittedAt } : {}),
     })
   }
@@ -196,6 +249,7 @@ export class QueueStore {
     this.latestPending = queue.map((q) => ({
       text: q.text,
       commitLines: q.commitLines.slice(),
+      ...injectionFields(q),
       ...(q.submittedAt ? { submittedAt: q.submittedAt } : {}),
     }))
     if (this.inFlight) return

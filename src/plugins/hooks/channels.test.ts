@@ -29,6 +29,26 @@ describe("channels registry", () => {
     }
   })
 
+  test("registers schedule delivery and cancellation as async broadcasts", () => {
+    const inject: import("@minimal-agent/core/plugin-api/types/plugin").PromptInjectPayload = {
+      text: "tick",
+      sessionId: "session",
+      schedule: { id: "a", instanceKey: "key", delivery: "latest", triggeredAt: 42 },
+    }
+    const cancel: import("@minimal-agent/core/plugin-api/types/plugin").ScheduleCancelPayload = {
+      sessionId: "session",
+      id: "a",
+      instanceKey: "key",
+    }
+    expect({ ...inject.schedule, sessionId: inject.sessionId }).toMatchObject(cancel)
+    for (const name of ["prompt.inject", "schedule.cancel"]) {
+      expect(CHANNEL_BY_NAME.get(name)).toMatchObject({
+        shape: "broadcast-async",
+        permission: `hooks:${name}`,
+      })
+    }
+  })
+
   test("CHANNEL_BY_NAME mirrors the array", () => {
     expect(CHANNEL_BY_NAME.size).toBe(CHANNELS.length)
     for (const c of CHANNELS) expect(CHANNEL_BY_NAME.get(c.name)).toBe(c)

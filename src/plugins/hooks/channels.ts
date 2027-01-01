@@ -484,7 +484,9 @@ export const CHANNELS = [
   },
   /**
    * Plugin → host request to enqueue a prompt as if the user had submitted it.
-   * Payload `{text, source?}`. The REPL listens and routes the text through
+   * Payload `PromptInjectPayload`. Recurring prompts carry a top-level
+   * `sessionId` and a nested `schedule`. Never infer ownership from `source`.
+   * The REPL listens and routes the text through
    * the same queue/persist/wake/fan-out path as a real submit, so an injected
    * prompt fires BETWEEN turns (never mid-response) and survives crash/resume
    * like any queued submit. Blank text is ignored. Used by the `schedule`
@@ -496,6 +498,16 @@ export const CHANNELS = [
     name: "prompt.inject",
     shape: "broadcast-async",
     permission: "hooks:prompt.inject",
+  },
+  /**
+   * Payload `ScheduleCancelPayload`: `{sessionId, id, instanceKey}`.
+   * Remove only pending `latest` prompts for this session and instance.
+   * Keep active work, manual prompts and every `all` occurrence.
+   */
+  {
+    name: "schedule.cancel",
+    shape: "broadcast-async",
+    permission: "hooks:schedule.cancel",
   },
   /**
    * Plugin → host request to surface an async, between-turns notification to

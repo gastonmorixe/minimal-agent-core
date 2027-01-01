@@ -29,6 +29,7 @@ import type { DiagnosticsRelay } from "./diagnostics-relay.ts"
 import type { HandlerStdio } from "./handler-env.ts"
 import { pluginHandlerErrorText } from "./helpers.ts"
 import { type LoaderIdentity, scopedIdentity, withRunFact } from "./session-scope-ctx.ts"
+import { scheduleCancelPort } from "./shape-emit.ts"
 
 /** Default grace window (ms) for {@link runPluginDisposers}. */
 export const DEFAULT_DISPOSE_GRACE_MS = 1500
@@ -92,6 +93,9 @@ function buildToolHandlerContext(
     ...(contextDeps.hostPolicySource ? { queryHostPolicy: contextDeps.hostPolicySource } : {}),
     ...(contextDeps.startupProfile ? { startupProfile: contextDeps.startupProfile } : {}),
     ...identity,
+    ...(pluginId === "schedule" && contextDeps.hooksFacade?.eventBus
+      ? scheduleCancelPort(pluginId, identity.agent?.sessionId, contextDeps.hooksFacade.eventBus)
+      : {}),
     sideband: contextDeps.sideband,
     emitChain: (ch, payload) =>
       contextDeps.hooksFacade

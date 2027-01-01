@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2027-01-01T00:50:00-05:00"
+updated-at: "2027-01-01T16:17:47-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-01-schedule-delivery"
+    type: feat
+    status: unreleased
+    detail: "Session snapshots preserve schedule tags, trigger counts and times for pending prompts. On resume, core treats valid prompts with missing or invalid tags as ordinary prompts. Drain tagged prompts before downgrading."
   - id: "2027-01-01-activity-events"
     type: feat
     status: unreleased
