@@ -115,6 +115,12 @@ export interface RunContext {
    * absent when the host gives no signal, and in an older core.
    */
   turnSignal?: AbortSignal
+  /**
+   * True when a live fork sends this request. A fork has the session id and the
+   * history of its parent, so it must not use a connection that holds state of
+   * the parent conversation. Absent: not a fork, or an older core.
+   */
+  fork?: boolean
 }
 
 /**

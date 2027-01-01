@@ -24,10 +24,12 @@ import {
 } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 
 import type { LogEvent } from "../bus/diagnostic-bus.ts"
+import { StatusBus } from "../bus/status.ts"
 import { createDiagnostics } from "../diagnostics/hub.ts"
+import { bindPrimaryStreamRequest } from "../llm/transport/canonical-send.ts"
 
 import { NetworkClient } from "./client.ts"
-import { withDeltaProxyTransport } from "./delta-proxy-transport.ts"
+import { isNonStreamSideProbeLabel, withDeltaProxyTransport } from "./delta-proxy-transport.ts"
 import { type NetworkRequest, NetworkResponse, type NetworkTransport } from "./types.ts"
 
 const encoder = new TextEncoder()
@@ -95,6 +97,55 @@ const nativeSession = (sessionId: string) => getDeltaSession(`native\0${sessionI
 
 afterEach(() => {
   clearDeltaSessions()
+})
+
+describe("isNonStreamSideProbeLabel: file uploads", () => {
+  it("matches an upload label and no model request label", () => {
+    for (const l of ["files.upload", "prov.files.upload", "Prov.Files.Upload"]) {
+      expect(isNonStreamSideProbeLabel(l)).toBe(true)
+    }
+    for (const l of ["messages.send", "prov.responses", "myfiles.upload", "files.upload.x"]) {
+      expect(isNonStreamSideProbeLabel(l)).toBe(false)
+    }
+  })
+
+  for (const upload of ["files.upload", "prov.files.upload"]) {
+    for (const outcome of ["ok", "http error", "transport error"]) {
+      it(`${upload} (${outcome}) does not take the primary stream position`, async () => {
+        const { client: base } = makeClient((r) => {
+          if (r.label !== upload) {
+            return new NetworkResponse({
+              status: 200,
+              headers: { "content-type": "text/event-stream" },
+              body: streamOf("data: {}\n\n"),
+              transport: { id: "fake" },
+            })
+          }
+          if (outcome === "transport error") throw new Error("ECONNRESET")
+          return jsonResponse(outcome === "ok" ? 200 : 500, {})
+        })
+        const handle = new StatusBus().create("Sending request")
+        const log: string[] = []
+        const { client, detach } = bindPrimaryStreamRequest(base, {
+          statusHandle: handle,
+          onRequest: (r) => log.push(r.label),
+          onHeaders: () => log.push("headers"),
+          onBodyChunk: () => log.push("chunk"),
+        })
+        const post = (label: string) =>
+          client.request({ label, method: "POST", url: "https://up.example.com/v1", body: "{}" })
+        await post(upload).then(
+          (r) => r.text(),
+          () => "",
+        )
+        expect(log).toEqual([])
+        await (await post("llm.stream")).text()
+        expect(log).toEqual(["llm.stream", "headers", "chunk"])
+        detach()
+        handle.clear()
+      })
+    }
+  }
 })
 
 describe("withDeltaProxyTransport", () => {
@@ -626,6 +677,12 @@ describe("withDeltaProxyTransport", () => {
         url: "https://up.example.com/quota",
         body: JSON.stringify({ model: "m", stream: true, messages: [] }),
       },
+      ...["files.upload", "prov.files.upload"].map((label) => ({
+        label,
+        method: "POST" as const,
+        url: "https://up.example.com/v1/files",
+        body: JSON.stringify({ model: "m", stream: true, messages: [] }),
+      })),
       {
         label: "prov.binary",
         method: "POST",

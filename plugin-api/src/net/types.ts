@@ -40,6 +40,57 @@ export interface NetworkTransportInfo {
   endIsSure?: boolean
   reused?: boolean
   fallbackUsed?: boolean
+  /** Id of the socket that served the response. Only the `ws` transport sets it. */
+  connectionId?: string
+  /** True when the server refused the WebSocket handshake. The status is the real one. */
+  handshakeRefused?: boolean
+}
+
+/**
+ * What the caller says about one server message of a WebSocket request.
+ *
+ * - `meta`: keep the message, but do not start the response.
+ * - `event`: a normal event. The first one starts the response.
+ * - `last`: the end of the reply. With `keep`, the socket can be used again.
+ * - `reject`: the server refused the request. Before the first event, the
+ *   response gets this status and these headers, and the message is its body.
+ */
+export type WebSocketVerdict =
+  | { kind: "meta" }
+  | { kind: "event" }
+  | { kind: "last"; keep: boolean }
+  | { kind: "reject"; status: number; headers?: Record<string, string> }
+
+/** Options of a request with `protocol: "ws"`. The body is one text message. */
+export interface WebSocketRequestOptions {
+  /** Pool key. One key has one socket. It can hold a secret hash, so do not log it. */
+  connectionKey: string
+  /**
+   * Send only on the socket with this id. If that socket is gone, the request
+   * throws `ws_connection_gone` and sends nothing.
+   */
+  expectConnectionId?: string
+  /** Classify one server message. The transport calls it one time for each message. */
+  classify(text: string): WebSocketVerdict
+}
+
+/**
+ * The `code` of an error that the `ws` transport throws. The server sent no
+ * event before any of these errors.
+ */
+export type WebSocketErrorCode =
+  | "ws_busy"
+  | "ws_connection_gone"
+  | "ws_connect_failed"
+  | "ws_connect_timeout"
+  | "ws_closed_before_event"
+
+/** The view of the open sockets that a caller gets. */
+export interface WebSocketPool {
+  /** The open socket of the key. `undefined`: no socket, or it is too old to use. */
+  status(connectionKey: string): { connectionId: string; busy: boolean } | undefined
+  /** Close the socket of the key now, also when it is busy. */
+  close(connectionKey: string): void
 }
 
 /** Opt-in body capture for diagnostics/replay. */
@@ -69,6 +120,8 @@ export interface NetworkRequest {
   protocol?: NetworkProtocol
   /** Free-form labels a host network policy can match on. */
   policyTags?: ReadonlyArray<string>
+  /** Necessary with `protocol: "ws"`. Other transports ignore it. */
+  webSocket?: WebSocketRequestOptions
 }
 
 /**
@@ -112,6 +165,12 @@ export interface NetworkClient {
   preconnect?(origin: string): Promise<void> | void
   /** Optional: release transport resources. */
   close?(): Promise<void>
+  /**
+   * The WebSocket pool. Absent when the host has no `ws` transport: an older
+   * core, or a host that selected a different primary transport. Absent means:
+   * use HTTP, because a `ws` pin then goes to the primary transport.
+   */
+  readonly webSockets?: WebSocketPool
 }
 
 // ---------------------------------------------------------------------------

@@ -460,6 +460,7 @@ export async function* canonicalAttemptFn(
           // The watchdog signal below ends with the attempt. This one also
           // aborts while a tool of the turn runs.
           ...(opts.signal ? { turnSignal: opts.signal } : {}),
+          ...(fork ? { fork: true } : {}),
         }
         // acceptDegrade: when the adapter can offer a cheaper-but-valid
         // variant (e.g. fast-mode requested on a model with no fast tier →
@@ -708,6 +709,13 @@ export function bindPrimaryStreamRequest(
             input.lifecycle?.onBodyChunk?.(chunk, response)
             hooks.onAnyChunk?.(chunk, response)
             if (claimed) hooks.onBodyChunk?.()
+          },
+          onError: (error) => {
+            input.lifecycle?.onError?.(error)
+            // No response came: free the reservation for the fallback request.
+            if (reservedId !== id) return
+            networkActivityObserver.detach(id)
+            reservedId = undefined
           },
         },
       })

@@ -95,6 +95,50 @@ describe("prepareFileUploads", () => {
     expect(uploads).toHaveLength(2)
   })
 
+  it("uploads the same bytes again only when the upload MIME type differs", async () => {
+    const as = (mediaType: string): CanonicalBlock => ({
+      type: "file",
+      source: { kind: "base64", mediaType, data: b64("a,b\n") },
+    })
+    // This store sends each text type as text/plain: one upload.
+    const plain = fakeStore()
+    const same = await prepareFileUploads(req(as("text/plain"), as("text/csv")), plain.store, {
+      credential: "c",
+      cache: createFileUploadCache(),
+    })
+    expect(plain.uploads).toHaveLength(1)
+    expect([...same.used.keys()]).toEqual(["file_1"])
+    // This store keeps the type: one upload and one id for each type.
+    const typed = fakeStore()
+    delete typed.store.uploadMimeType
+    const two = await prepareFileUploads(req(as("text/plain"), as("text/csv")), typed.store, {
+      credential: "c",
+      cache: createFileUploadCache(),
+    })
+    expect(typed.uploads.map((u) => u.mimeType)).toEqual(["text/plain", "text/csv"])
+    expect([...two.used.keys()]).toEqual(["file_1", "file_2"])
+  })
+
+  it("keeps the image detail in the swap and in the restore", async () => {
+    const { store } = fakeStore()
+    const detailed: CanonicalBlock = {
+      type: "image",
+      source: { kind: "base64", mediaType: "image/png", data: b64("x"), detail: "high" },
+    }
+    const original = req(detailed, image)
+    const out = await prepareFileUploads(original, store, {
+      credential: "c",
+      cache: createFileUploadCache(),
+    })
+    // Strict: a source with no detail gets no `detail` key.
+    expect(out.req.messages[0]?.content).toStrictEqual([
+      { type: "image", source: { kind: "file_id", fileId: "file_1", detail: "high" } },
+      { type: "image", source: { kind: "file_id", fileId: "file_2" } },
+    ])
+    const retry = retryAfterMissingFile(original, out, store, 404, "file_1 is gone")
+    expect(retry?.messages[0]?.content[0]).toEqual(detailed)
+  })
+
   it("skips blocks under the threshold and types the store refuses", async () => {
     const { store, uploads } = fakeStore({ accepts: (m) => m.startsWith("image/") })
     const out = await prepareFileUploads(req(image, csv), store, {

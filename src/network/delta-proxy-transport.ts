@@ -80,7 +80,9 @@ export function isNonStreamSideProbeLabel(label: string): boolean {
     lower.includes(".quota.probe.") ||
     lower.includes(".oauth.") ||
     lower.endsWith(".oauth") ||
-    lower.endsWith(".compact")
+    lower.endsWith(".compact") ||
+    lower === "files.upload" ||
+    lower.endsWith(".files.upload")
   )
 }
 

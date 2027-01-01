@@ -9,7 +9,9 @@
  * `{kind:"file_id"}` in a COPY of the request. The canonical messages (and so
  * the transcript) keep the base64, so a file id is never persisted.
  *
- * Cache: keyed by store id, credential identity and the sha256 of the bytes.
+ * Cache: keyed by store id, credential identity, the MIME type of the upload
+ * and the sha256 of the bytes. The type is in the key because a provider can
+ * read the same bytes in a different way for each type (text and CSV).
  * The value is the upload promise, so concurrent sends of the same bytes share
  * one upload. Any upload error keeps the inline base64. A 400, 413 or 415 is
  * sticky (the item stays inline for good). A 401, 403 or 404 disables uploads
@@ -108,7 +110,7 @@ export type UploadCacheEntry = Promise<string | null>
 
 /** The upload cache of {@link prepareFileUploads}. One per process is the default. */
 export interface FileUploadCache {
-  /** Key: store id, credential identity, sha256. Value: the upload promise. */
+  /** Key: store id, credential identity, upload MIME type, sha256. Value: the upload promise. */
   readonly uploads: Map<string, UploadCacheEntry>
   /** `storeId:credential` pairs for which the store refused auth or is absent. */
   readonly disabled: Set<string>
@@ -247,6 +249,8 @@ function statusOf(err: unknown): number {
 interface UploadJob {
   key: string
   cand: Candidate
+  /** The MIME type to upload (after {@link ProviderFileStore.uploadMimeType}). */
+  mimeType: string
   sha: string
   bytes: Uint8Array
 }
@@ -269,8 +273,7 @@ interface CallState {
 function uploadOnce(job: UploadJob, st: CallState): UploadCacheEntry {
   const cached = st.cache.uploads.get(job.key)
   if (cached) return cached
-  const { cand, sha } = job
-  const mimeType = st.store.uploadMimeType?.(cand.mimeType) ?? cand.mimeType
+  const { cand, mimeType, sha } = job
   const filename = cand.filename ?? `ma-${sha.slice(0, 16)}.${extensionFor(mimeType)}`
   const p: UploadCacheEntry = st.store
     .upload({
@@ -355,9 +358,10 @@ export async function prepareFileUploads(
     if (base64DecodedSize(cand.data) < threshold) return undefined
     const bytes = Buffer.from(cand.data, "base64")
     const sha = createHash("sha256").update(bytes).digest("hex")
-    const key = `${disableKey}:${sha}`
+    const mimeType = store.uploadMimeType?.(cand.mimeType) ?? cand.mimeType
+    const key = `${disableKey}:${mimeType}:${sha}`
     if (!jobs.has(key)) {
-      const job: UploadJob = { key, cand, sha, bytes }
+      const job: UploadJob = { key, cand, mimeType, sha, bytes }
       jobs.set(key, { job, entry: uploadOnce(job, st) })
     }
     return key
@@ -393,7 +397,8 @@ export async function prepareFileUploads(
     if (!key || !id) return block
     const entry = cache.uploads.get(key)
     if (entry) used.set(id, { key, entry })
-    return { ...block, source: { kind: "file_id", fileId: id } }
+    const detail = block.type === "image" ? block.source.detail : undefined
+    return { ...block, source: { kind: "file_id", fileId: id, ...(detail && { detail }) } }
   }
   const messages: CanonicalMessage[] = req.messages.map((msg) => ({
     ...msg,

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2027-01-01T16:25:00-05:00"
+updated-at: "2027-01-01T16:30:53-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-01-websocket-transport"
+    type: feat
+    status: unreleased
+    detail: "Additive. NetworkClient can send a request through a WebSocket: the request sets protocol ws and the new field webSocket, and each server message comes back as one SSE frame. No other request changes, and core opens no socket without this pin. The caller gives a classify function, because core knows no vendor format. NetworkClient.webSockets shows the pool and is absent with MINIMAL_AGENT_TRANSPORT=fetch. The transport never sends a request two times and has no fallback, so the caller changes to HTTP. It does not use HTTPS_PROXY. RunContext.fork is true for a live fork. When the first stream request of an attempt throws, the next POST gets the status row and the watchdog hooks. Three changes of the upload contract: an uploaded image keeps its detail, the cache key has the upload MIME type (the same bytes as text and as CSV get two ids), and a request with the label files.upload, or with a label that ends with .files.upload, does not take the position of the primary stream request. Details: docs/changes/2026-12-31-websocket-transport.md."
   - id: "2026-12-31-compact-repeat-limit"
     type: fix
     status: unreleased

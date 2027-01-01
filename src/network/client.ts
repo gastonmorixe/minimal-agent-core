@@ -25,7 +25,9 @@ import {
   type NetworkRequest,
   NetworkResponse,
   type NetworkTransport,
+  type WebSocketPool,
 } from "./types.ts"
+import { WebSocketTransport } from "./ws-transport.ts"
 
 export interface NetworkClientOptions {
   primary: NetworkTransport
@@ -73,6 +75,12 @@ export type NetworkRequestInput = Omit<NetworkRequest, "id" | "transportHint"> &
 
 /** Transport-agnostic network client with observers and fallback control. */
 export class NetworkClient {
+  /**
+   * The WebSocket pool, only when a {@link WebSocketTransport} is registered.
+   * Absent means that a `protocol: "ws"` pin goes to the primary transport, so
+   * a caller must look here first.
+   */
+  readonly webSockets?: WebSocketPool
   private readonly primary: NetworkTransport
   private readonly fallback?: NetworkTransport
   /**
@@ -93,6 +101,8 @@ export class NetworkClient {
     this.observers = { current: [...(opts.observers ?? [])] }
     this.allowFetchFallback = opts.allowFetchFallback ?? false
     this.transports = opts.transports ?? new Map()
+    const ws = this.transports.get("ws")
+    if (ws instanceof WebSocketTransport) this.webSockets = ws
     this.plaintextHttpTransport = opts.plaintextHttpTransport
     this.policies = opts.policies ?? []
     this.diagnostics = opts.diagnostics
@@ -510,6 +520,9 @@ export function createDefaultNetworkClient(
     transports.set("http/1.1", fallback)
     policies.push(http2FallbackPolicy({ cache: new Http2FallbackCache() }))
   }
+  // With MINIMAL_AGENT_TRANSPORT=fetch there is no `ws` transport: `fetch` obeys
+  // HTTPS_PROXY and `ws` does not. A socket opens only for a `protocol: "ws"` pin.
+  if (usingHttp2Primary) transports.set("ws", new WebSocketTransport())
   if (h3Mode === "opt" || h3Mode === "force") {
     transports.set("h3", new Http3Transport())
     policies.push(

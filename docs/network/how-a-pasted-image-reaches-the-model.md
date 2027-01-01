@@ -260,8 +260,8 @@ call:
 1. `prepareMediaUploads(req, ctx, networkClient)` walks every message and
    every `tool_result`, and finds base64 `image` and `file` blocks.
 2. A block with a decoded size at or above the threshold is uploaded once with `POST /v1/files` (multipart,
-   `expires_in_seconds` 24 h). The process caches the result by credential
-   and SHA-256 of the bytes.
+   `expires_in_seconds` 24 h). The process caches the result by credential,
+   upload MIME type and SHA-256 of the bytes.
 3. In a **copy** of the request, the source changes to
    `{"type":"file","file_id":"file_…"}`. The transcript keeps the base64, so
    a file id is never stored in the session.
@@ -287,8 +287,10 @@ says "Files API upload … designed, not built". That line is out of date.
 
 ### Threshold: 10 bytes by default, set by env
 
-Since this trace, the plugin uploads almost every item. The setting is only in
-the Anthropic plugin (`media-upload.ts`). Core has no part in it.
+Since this trace, the Anthropic plugin uploads almost every item. The setting is
+in its `media-upload.ts`. Core has no part in it. The OpenAI plugin reads the
+same variable, but its default rule is different. See
+[The OpenAI plugin has a different rule](#the-openai-plugin-has-a-different-rule).
 
 | Setting | Effect |
 |---|---|
@@ -303,6 +305,45 @@ explicit `thresholdBytes` option to `prepareMediaUploads` wins over the env.
 With uploads on every turn, the inline/`file_id` flip above matters more. A
 process restart uploads again and gets a new id. If that id sits in
 `messages[0]`, the prompt cache misses for the full conversation once.
+
+### The OpenAI plugin has a different rule
+
+`ma-llm-openai-plugin/media-upload.ts` uploads inline media only for the
+Responses API. Chat Completions always sends base64. The two credentials have the
+same rule, but different endpoints:
+
+- **API key:** `POST https://api.openai.com/v1/files`, with a life of 24 h.
+- **ChatGPT login:** three steps, as in Codex. `POST
+  https://chatgpt.com/backend-api/files` gives a file id and a signed URL. A `PUT`
+  sends the bytes to that URL on a storage host. `POST
+  /backend-api/files/{id}/uploaded` completes the file. A login with no account id
+  or with a different base URL always sends base64.
+
+The upload cache uses a hash of the API key, or of the ChatGPT account id and user
+id. Thus a token refresh keeps the file ids. net-dbg does not show the `PUT`: it
+records the URL of each request, and this URL holds a signature. So the plugin
+sends the `PUT` with `fetch`, outside the shared network client.
+
+Uploads with the ChatGPT login are on by default. The files stay on the ChatGPT
+account: the backend gives no expiry, and we know no call that deletes them. To
+opt out, set `MINIMAL_AGENT_OPENAI_CHATGPT_UPLOADS=0`.
+
+| Setting | Effect |
+|---|---|
+| default, less than 4 MB of media in the request | every item stays inline |
+| default, 4 MB or more in total | upload each item of 100 KB or more |
+| `MINIMAL_AGENT_FILES_API_THRESHOLD_BYTES=<n>` | upload each item of `n` bytes or more, with no rule for the total |
+| `MINIMAL_AGENT_OPENAI_CHATGPT_UPLOADS=0`, or each value other than `1`, `true`, `on` and `yes` | ChatGPT login only: no upload, every item stays inline. It wins over the threshold |
+
+All sizes are decoded bytes. The total counts the full history, also images in
+tool results, because each request sends all of it. A small total stays inline
+because a speed test on 2026-12-31 showed no gain from `file_id` there. With
+this rule, the 57,861 B image of this trace stays inline.
+
+If the Responses call says that a file is missing, the plugin sends the missing
+items inline again. If one more file is missing, it sends all items inline. The
+ChatGPT backend does not say which file is missing, so there the first retry sends
+all items inline.
 
 ## How to reproduce this trace
 

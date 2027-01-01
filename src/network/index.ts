@@ -48,6 +48,10 @@ export type {
   NetworkRequest,
   NetworkTransport,
   NetworkTransportInfo,
+  WebSocketErrorCode,
+  WebSocketPool,
+  WebSocketRequestOptions,
+  WebSocketVerdict,
 } from "./types.ts"
 export { NetworkResponse } from "./types.ts"
 export {
@@ -55,3 +59,4 @@ export {
   createWireObserver,
   type WireObserverOptions,
 } from "./wire-observer.ts"
+export { WebSocketTransport, type WebSocketTransportOptions } from "./ws-transport.ts"
