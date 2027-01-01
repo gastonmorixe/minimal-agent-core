@@ -24,6 +24,7 @@ import type { LifecyclePort } from "./lifecycle.ts"
 import type { SessionPersistence } from "./ports.ts"
 import { decideNext, type StopDecision, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { persistSyntheticToolResult } from "./tool-calls.ts"
+import { turnCompletedEvent } from "./turn-event.ts"
 import type { TurnInput } from "./turn-input.ts"
 
 /** The reason and the error code of a repeat-breaker stop (row 12). */
@@ -157,21 +158,30 @@ export interface BatchGateHost {
 
 /**
  * The `tool.didBatch` gate after a tool round. A refusal stops the turn
- * (row 12) with one `error` event and a failed `turnEnd`.
+ * (row 12) with one `error` event and a failed `turnEnd`. A listener that
+ * asks for `endRun` ends the run as `completed`: the round settles here, and
+ * its results go into the history, because the next run needs them.
  *
  * @param host - The lifecycle, sideband and event sink of the core.
- * @param batch - The tool calls and results of the round.
+ * @param batch - The tool calls and results of the round, and its response.
  * @param state - The loop state for the stop table.
+ * @param history - The history of the core.
  * @returns The stop outcome, or the hook context for the next user message.
  */
 export async function toolBatchGate(
   host: BatchGateHost,
-  batch: ToolBatchRound,
+  batch: ToolBatchRound & { readonly response: Parameters<typeof turnCompletedEvent>[1] },
   state: RoundStopState,
+  history: Pick<HistoryHost, "messages">,
 ): Promise<{ outcome: TurnOutcome } | { context: ContentBlock[] }> {
   const { checkToolDidBatch } = await import("../agent/tool-batch-gate.ts")
   const gate = await checkToolDidBatch(host.lifecycle, batch, host.sideband)
-  if (!gate.halted) return { context: gate.context }
+  if (!gate.halted) {
+    if (!gate.endRun) return { context: gate.context }
+    history.messages.push({ role: "user", content: batch.toolResults })
+    host.emit(turnCompletedEvent(batch.round, batch.response))
+    return { outcome: "completed" }
+  }
   const refused = decideNext(
     { aborted: false, ...state },
     { kind: "tool_batch_refused", reason: gate.reason },

@@ -1117,9 +1117,9 @@ export class AgentCore {
       // Row 2 effect: one successful tool call resets the max_tokens streak.
       if (toolResults.some((r) => !r.is_error)) streaks = { ...streaks, maxTokens: 0 }
 
-      const batch = { toolBlocks, toolResults, round: rounds, ...(signal ? { signal } : {}) }
+      const batch = { toolBlocks, toolResults, round: rounds, response: lastResponse, signal }
       const host = { lifecycle, sideband: this.sideband, emit: (e: AgentEvent) => this.emit(e) }
-      const batchGate = await toolBatchGate(host, batch, { streaks, recoveriesTried })
+      const batchGate = await toolBatchGate(host, batch, { streaks, recoveriesTried }, this)
       if ("outcome" in batchGate) {
         outcome = batchGate.outcome
         break rounds

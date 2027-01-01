@@ -235,7 +235,9 @@ export const CHANNELS = [
   /**
    * Chain hook fired after a tool batch resolves and BEFORE the next
    * model call (PostToolBatch analogue). Payload
-   * `{results:[{tool,toolUseId,ok}]}`. `{halt:true}` stops the agentic loop.
+   * `{results:[{tool,toolUseId,ok}], round, endRun?}`. `{halt:true}` stops the
+   * agentic loop as failed. `{payload:{...payload, endRun:true}}` ends the run
+   * as completed, with no more model request.
    */
   {
     name: "tool.didBatch",

@@ -107,6 +107,45 @@ describe("tool.didBatch round", () => {
   })
 })
 
+describe("tool.didBatch endRun", () => {
+  it("ends the run as completed after the batch, with no more model request", async () => {
+    const turnEnds: unknown[] = []
+    const { core, requests } = makeCore(2, {
+      afterToolBatch: async (p: ToolDidBatchPayload) => ({
+        action: "allow",
+        payload: { ...p, endRun: true },
+      }),
+      turnEnd: (p) => void turnEnds.push(p),
+    })
+    expect((await drain(core, "go")).outcome).toBe("completed")
+    expect(requests).toHaveLength(1)
+    expect(turnEnds).toHaveLength(1)
+    expect(turnEnds[0]).toMatchObject({ ok: true })
+
+    // The next run has the result of each tool call: the history stays valid.
+    await drain(core, "more")
+    const blocks = (requests[1] ?? []).flatMap((m) =>
+      Array.isArray(m.content) ? (m.content as ContentBlock[]) : [],
+    )
+    expect(blocks.filter((b) => b.type === "tool_use")).toHaveLength(1)
+    expect(blocks.filter((b) => b.type === "tool_result")).toHaveLength(1)
+  })
+})
+
+it("a deny wins over endRun", async () => {
+  const gate = await checkToolDidBatch(
+    {
+      afterToolBatch: async (p: ToolDidBatchPayload) => ({
+        action: "deny",
+        reason: "stop",
+        payload: { ...p, endRun: true },
+      }),
+    },
+    { toolBlocks: [], toolResults: [], round: 1 },
+  )
+  expect(gate).toMatchObject({ halted: true, reason: "stop" })
+})
+
 describe.skipIf(!sidebandFixturePresent())("tool.didBatch additionalContext", () => {
   it("the gate wraps each entry in one policy text block", async () => {
     const gate = await checkToolDidBatch(

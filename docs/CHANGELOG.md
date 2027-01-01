@@ -4,9 +4,69 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2026-12-28T02:31:10-03:00"
+updated-at: "2026-12-31T19:10:30-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2026-12-31-edit-write-observation"
+    type: fix
+    status: unreleased
+    detail: "Edit and Write refuse a file that is not the one that the session read. Before, core compared only the size, the time and the file id, one time before the change. Now it also compares a SHA-256 digest of the bytes, and it checks the file again directly before the write. The record of a session from an older version has no digest, so after a resume the model must read a file again before it changes it. A Write to a file that was deleted after its Read is now refused until a new Read confirms that the file is gone. Before, that Write created the file at once. A Read that gives no content of a media file no longer permits a change. Edit now uses new_string as literal text (before, a sequence such as $& had a special meaning), counts matches that overlap, keeps the BOM, and refuses an empty old_string, equal strings, a lone surrogate and a file that is not UTF-8. Read, Edit and Write refuse a path that is not a regular file. The file <sid>.files.jsonl has the new fields deviceId, inodeId, sha256 and confirmedAbsent."
+  - id: "2026-12-31-file-lock-owner"
+    type: fix
+    status: unreleased
+    detail: "A lock of a live session on the same computer does not expire after 5 minutes. Before, a different session could remove it and write at the same time. Each lock now has a random token and the start time of its process, and a session removes only its own lock. The 5 minute limit still applies to a lock of a different computer, to a lock with no start time (for example from an older version), and to a process id that a different process uses now. A lock of a stopped process on the same computer is removed at any age, as before. Two calls on one file in the same session now wait for each other. Edit and Write check directly before the write that they still have the lock. The lock is not reentrant: a nested acquire waits and then times out. Restart old sessions after the update, because an old process can still remove a lock of a live session."
+  - id: "2026-12-31-user-lock-files"
+    type: fix
+    status: unreleased
+    detail: "Edit and Write no longer delete a file of the user that has the lock name. Before, an Edit of notes deleted notes.locked and reported success. A file is now a lock only when it has exactly the form of our lock record, or is the cut start of one. For any other content, a symbolic link, a folder or a file with no read permission, Edit and Write stop at once and change nothing. The user must examine, move or rename that file. This includes the locks of other harnesses and of other record versions: they are not accepted. An empty .locked file is never removed by Edit or Write. They wait while it is recent, and refuse at once when it is older than 5 minutes. Only an explicit LockStatus clear, or the user, removes it. In acquireLock, a harness value that is not minimal-agent is now an error."
+  - id: "2026-12-31-edit-refusal-reason"
+    type: feat
+    status: unreleased
+    detail: "Additive. The tool_result event of a refused Edit has data.reason, one of: missing_read, stale, absent, ambiguous, no_op, invalid_input, lock_timeout, lock_aborted, lock_error, lock_lost. A refused Write has no reason. An Edit that fails for a different cause has none too. An error result with empty text now keeps its data, for all tools."
+  - id: "2026-12-31-edit-write-change-data"
+    type: feat
+    status: unreleased
+    detail: "Additive. A completed Edit or Write has data in its tool_result event and in the session record. Edit: v, matches and lines (the old start line of each match). Write on a file with text: v, added and removed. Write of a new or empty file: v and newFile. The values are numbers, true and a list of numbers, never text or a path of the file. The model does not get this data. There is no data for an Edit with more than 100 matches, for a Write with a partial diff or no change, or when a hook changed an input other than the path. In a preview, equal first and last lines of old_string and new_string are now context, not changes."
+  - id: "2026-12-31-file-records-fault"
+    type: fix
+    status: unreleased
+    detail: "A fault of the file records no longer turns off a check or a Read. When the records exist but cannot be read, FileTrackingStore opens empty with the new field openError, so each change needs a new Read. The host must show that error. When a record cannot be saved, Read, Edit and Write still work, with one warning (file-tracking.save-failed). Before, Read gave an error and no content. The option dir is now optional: with no dir the store is in memory only."
+  - id: "2026-12-31-similar-file-names"
+    type: fix
+    status: unreleased
+    detail: "Edit uses a file with a similar name (a different white space character) only when a Read by the requested name opened that same file in the same process. After a restart or a fork, such a file needs a new Read. A host with no store no longer gets a similar name for Edit: it must send the exact name. Read still finds the similar name."
+  - id: "2026-12-31-host-file-records"
+    type: feat
+    status: unreleased
+    detail: "Additive. BootedHost.toolExecutorFor has the new option fileTrackingStore. With it, Edit and Write need a Read in that session. Without it, they change a file with no Read, as before. Make one store for each session and never share it between sessions. A lock now has the id of the session that runs the tool, also when one process has many sessions."
+  - id: "2026-12-31-edit-write-refusal-facts"
+    type: fix
+    status: unreleased
+    detail: "Write keeps the BOM of an existing file. Before, it removed the BOM. Write refuses content with a lone surrogate. Before, it wrote U+FFFD and reported success. An Edit in a folder that does not exist no longer creates the folder. Core gives the text provider new optional facts, so a refusal can name a step that works: state and similar for not_read, similar for stale, crlf for Edit.not_found, reason, noAccess and newFile for lock_failed, and reason for aborted. A provider can ignore them."
+  - id: "2026-12-31-link-target-virtual-files"
+    type: fix
+    status: unreleased
+    detail: "Read and Write of a symbolic link with no target now name the missing target and a step that can work. The refusal stays, and no tool creates the target through the link. Read shows the content of a virtual file whose reported size is not the size of its data. Such a Read does not permit an Edit or a Write. The virtual files were tested only as simulated files."
+  - id: "2026-12-31-edit-preview-lines"
+    type: fix
+    status: unreleased
+    detail: "The preview of an Edit shows each changed line one time, also when a line has two matches. When a change adds or removes the final line break, the patch has the row: No newline at end of file, after a backslash. A host that parses the patch text must accept this row."
+  - id: "2026-12-31-write-preview-limits"
+    type: fix
+    status: unreleased
+    detail: "The diff of a large Write has a limit. Before, core compared all lines of the two texts, and the memory use could become very large before the write. Now equal first and last lines are skipped. When the rest needs more than 10 million line comparisons (about 3100 lines changed to 3100 other lines), or when an existing file has more than 20000 changed lines (removed plus added), the patch shows only the start of the change, with at most 20 rows for each side and a last row that says so. The file is written in full. New in ./host/diff: isPartialDiff and diffLineCounts. Changes of an Edit that are near each other are in one hunk, so no context line shows two times. A Write that changes only the final line break now has a diff. A line break in a file path no longer makes false rows in the patch."
+  - id: "2026-12-31-fork-token-estimate"
+    type: fix
+    status: unreleased
+    detail: "The token estimate of a live fork no longer counts the metadata of tool results, because no provider gets it. Before, a session with much metadata could give a fork a smaller output limit, or let a prefix pass the minimum size by mistake. This applies only when the last live call reported no token usage."
+  - id: "2026-12-31-login-refresh-at-exit"
+    type: fix
+    status: unreleased
+    detail: "A login refresh that still runs when a session ends is now saved. Before, the end of the process could stop the request after the server had made a new token, and the login was lost. withRefreshWait makes dispose wait for an active refresh, 25 s at most. An abort of a turn ends only the wait of that turn, not the refresh. The host module auth-strategies exports withRefreshWait, hasActiveCredentialRefresh and the type RefreshWaitNotice. Only a host that calls withRefreshWait has the wait."
+  - id: "2026-12-31-tool-did-batch-end-run"
+    type: feat
+    status: unreleased
+    detail: "A tool.didBatch hook can set endRun to end the run normally after this batch, with no more model request. A halt wins over endRun. With endRun, core does not send turn.willStop and drops additionalContext."
   - id: "2026-12-28-tool-group-writes"
     type: feat
     status: released

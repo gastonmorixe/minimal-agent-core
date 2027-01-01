@@ -287,7 +287,12 @@ each call:
   not keep "the current call" in one variable, and do not expect the
   `tool.didInvoke` order to be the call order.
 - `tool.didBatch` still runs one time after the batch, with the results in
-  call order.
+  call order. A listener can end the run there, with no more model request:
+  `{halt: true}` ends it as `failed`, and
+  `{payload: {...payload, endRun: true}}` ends it as `completed`. A `halt` of
+  a later listener wins over `endRun`. With `endRun`, the `additionalContext`
+  of the listeners is dropped, and `turn.willStop` does not run. A listener
+  with a lower priority sees `payload.endRun` and can do its end work there.
 - In a wave, a call gets its run slot before `tool.willInvoke`. Thus
   `tool.willInvoke` runs for a call only when the call can start right
   after it, and a slow human approval holds one run slot. A call that

@@ -246,6 +246,12 @@ export interface ToolDidBatchPayload {
    * continues the count of the paused turn. A new run starts at 1 again.
    */
   round: number
+  /**
+   * A listener sets it to true to end the run after this batch as
+   * `completed`, with no more model request. A `halt` ends the run as
+   * `failed`.
+   */
+  endRun?: boolean
 }
 
 export interface CompactWillRunPayload {

@@ -18,7 +18,7 @@ import { NO_SIDEBAND } from "../sideband/api.ts"
 import type { SidebandApi } from "../sideband/types.ts"
 
 export type ToolBatchGateResult =
-  | { halted: false; context: ContentBlock[] }
+  | { halted: false; context: ContentBlock[]; endRun?: true }
   | { halted: true; reason: string; error: LifecycleDeniedError }
 
 /** The facts of one finished tool round for {@link checkToolDidBatch}. */
@@ -38,7 +38,8 @@ export interface ToolBatchRound {
  * no reason halts with reason "". `error` is the typed deny for the host.
  * On allow, `context` holds one text block (one `<ma::agent::policy>` line
  * per entry) of the listener `additionalContext`, or no block. The loop
- * adds it to the user message of the next request. `sb` renders the
+ * adds it to the user message of the next request. `endRun` is set when a
+ * listener asked to end the run (`ToolDidBatchPayload.endRun`). `sb` renders the
  * `policy` tags (design step 6). Default `NO_SIDEBAND`: no tag text.
  */
 export async function checkToolDidBatch(
@@ -66,6 +67,7 @@ export async function checkToolDidBatch(
       return {
         halted: false,
         context: text ? [hookContextBlock(text, groupOrigin(placed))] : [],
+        ...(batchDecision.payload?.endRun === true ? { endRun: true as const } : {}),
       }
     }
     const error = deniedError("tool.didBatch", batchDecision)
