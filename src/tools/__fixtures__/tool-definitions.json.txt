@@ -55,21 +55,21 @@
   },
   {
     "name": "Write",
-    "description": "Write a file to the local filesystem. If the file is on the disk, the tool replaces it.",
+    "description": "Write a new file or replace a file in full.\nBefore you replace a file, use Read on all pages. Wait for the results.\nFor small changes, use Edit.",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "file_path": {
-          "description": "The full path of the file to write.",
+          "description": "The full path.",
           "type": "string"
         },
         "content": {
-          "description": "The text to write to the file. You can also use the alias `contents`.",
+          "description": "The text to write. Alias: `contents`.",
           "type": "string"
         },
         "contents": {
-          "description": "An alias for `content`. If `content` has a value, the tool ignores this alias.",
+          "description": "An alias for `content`. Ignored if `content` has a value.",
           "type": "string"
         }
       },
@@ -82,7 +82,7 @@
   },
   {
     "name": "Edit",
-    "description": "Replace text in a file.",
+    "description": "Read first. Replace file text.",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",

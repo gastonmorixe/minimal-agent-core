@@ -69,6 +69,7 @@ import {
 } from "../tools/binary-guard.ts"
 import { scrubEmbeddedPayloads } from "../tools/embedded-payload-scrub.ts"
 import type { ToolFeedbackTracker } from "../tools/feedback-tracker.ts"
+import type { ReadDelivery } from "../tools/shown-lines.ts"
 import { normalizeToolInput, validateToolInput } from "../tools/tool-input.ts"
 import {
   abortedText,
@@ -139,6 +140,8 @@ export interface ToolRoundContext extends RepairFields {
   store: SessionStore | null
   /** Durable per-session file observations for Read/Edit/Write safety. */
   fileTrackingStore?: FileTrackingStore
+  /** When the SDK saves the result, leave the Read note for that append. */
+  deferRead?: (note: () => void) => void
   /** Per-turn cancellation signal forwarded into tool execution. */
   signal?: AbortSignal | undefined
   /**
@@ -400,7 +403,9 @@ export async function executeToolRound(
   // `sb`: the sideband API of the session. The core tags of this round render here.
   const { signal, sidebandApi: sb = NO_SIDEBAND, diagnostics } = ctx
   // `R`: the resolver of the clamp, the lift and the core annotations.
-  const { toolView: view = null, text: R = EMPTY_SYNTHETIC_TEXT } = ctx
+  const { toolView: view = null, text: R = EMPTY_SYNTHETIC_TEXT, gates } = ctx
+  // Read sets `note`. The steps below can hide lines, so it gets the final body at the end.
+  const delivery: ReadDelivery = { answerId: ctx.answerId }
   /** The tool block with the input the round runs with at this moment. */
   const viewTool = (): ToolUseBlock => ({ ...tool, input: execInput })
   /** Send one event to the host view. The view can never break the round. */
@@ -440,7 +445,6 @@ export async function executeToolRound(
   const droppedKinds = new Set<string>()
   // The scheduler gates (only in a batch with a wave). Each gate is called
   // at most one time. Without gates they are no-ops.
-  const gates = ctx.gates
   const called = { admit: false, ran: false, inCallOrder: false }
   /** True when the call runs in the wave (it passed the per-input check). */
   const admit = async (input: Record<string, unknown> | null): Promise<boolean> => {
@@ -813,9 +817,7 @@ export async function executeToolRound(
             // lines come after the clamp, so the clamp never cuts them.
             const call = { tool, input: execInput, text: R, sb }
             o = await addToolAttachments(o, pluginResult.attachments, ctx, call)
-            await runAfterRun(async () => {
-              await chainPhase("clamp")
-            })
+            await runAfterRun(async () => void (await chainPhase("clamp")))
           } else {
             o = liftText(nonToolResultText(ctx.text, tool.name), { isError: true })
             isError = true
@@ -868,6 +870,7 @@ export async function executeToolRound(
             onStderr: streams ? onChunk : undefined,
             fileTrackingStore: ctx.fileTrackingStore,
             toolEnv: ctx.toolEnv,
+            delivery,
             ...(ctx.text ? { text: ctx.text } : {}),
           })
           // The lift reads `_truncParts`, `_raw` (pre-clamp body for the
@@ -1324,14 +1327,12 @@ export async function executeToolRound(
   }
   // Persist the result. New records carry no presentation fields (spec
   // S29): a host replay derives its own view from the stored record.
-  ctx.store?.appendToolResult(
-    resultBlock,
-    undefined,
-    blobWrite
-      ? { path: blobWrite.path, bytes: blobWrite.bytes, sha256: blobWrite.sha256 }
-      : undefined,
-    rec,
-  )
+  ctx.store?.appendToolResult(resultBlock, undefined, blobWrite ?? undefined, rec)
+  if (delivery.note) {
+    // Bind only the final body, not the outcome with its raw blob and media.
+    if (ctx.deferRead) ctx.deferRead(delivery.note.bind(undefined, o.body.text))
+    else delivery.note(o.body.text)
+  }
   return resultBlock
 }
 

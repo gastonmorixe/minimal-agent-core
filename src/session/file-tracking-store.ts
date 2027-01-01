@@ -37,7 +37,23 @@ export interface FileObservation extends FileMetadata {
   sha256: string
 }
 
-export interface FileTrackingRecord {
+/** What the model did not see of the observed version. Numbers only, no text of the file. */
+export interface FileCoverage {
+  /**
+   * The lines that no Read showed, as flat pairs: start, then end (not
+   * included), from 0. Empty: the model knows the full file. Absent: not known.
+   */
+  unread?: number[]
+  /** The part of `unread` that Read cannot show, in the same form. Never on disk. */
+  cut?: number[]
+  /**
+   * `unread` before the first Read of this model answer. The model wrote all
+   * calls of one answer before it saw a result of them. Never on disk.
+   */
+  before?: { answerId: string; unread?: number[] }
+}
+
+export interface FileTrackingRecord extends FileCoverage {
   path: string
   metadata: FileMetadata | null
   observation?: FileObservation
@@ -46,7 +62,7 @@ export interface FileTrackingRecord {
   recordedAt: string
 }
 
-export interface TrackedFile {
+export interface TrackedFile extends FileCoverage {
   path: string
   metadata: FileMetadata | null
   observation?: FileObservation
@@ -150,6 +166,15 @@ function isObservation(metadata: FileMetadata): metadata is FileObservation {
   )
 }
 
+/** Sorted pairs of line indexes. All other values count as no data. */
+function isUnread(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length % 2 === 0 &&
+    value.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (i === 0 || n > value[i - 1]))
+  )
+}
+
 /** Append-only per-session file tracking sidecar. */
 export class FileTrackingStore {
   readonly sid: string
@@ -228,6 +253,7 @@ export class FileTrackingStore {
           if (value.confirmedAbsent === true) record.confirmedAbsent = true
         } else if (value.observation === undefined && isObservation(metadata)) {
           record.observation = metadata
+          if (isUnread(value.unread)) record.unread = value.unread
         }
         if (record.observation || record.confirmedAbsent) observedPaths.add(path)
         this.records.set(path, record)
@@ -270,7 +296,7 @@ export class FileTrackingStore {
    * make a new Read necessary. An old confirmed absence on disk permits Write to
    * create the file again when it was created and then deleted.
    */
-  private persist(record: FileTrackingRecord): TrackedFile {
+  private persist(record: FileTrackingRecord, save = true): TrackedFile {
     this.records.set(record.path, record)
     this.similarNames.delete(record.path)
     if (!record.observation) {
@@ -278,7 +304,7 @@ export class FileTrackingStore {
         if (target === record.path) this.similarNames.delete(name)
       }
     }
-    if (!this.path) return record
+    if (!this.path || !save) return record
     // Delete first, so that the newest record is the last one.
     this.unsaved.delete(record.path)
     this.unsaved.set(record.path, record)
@@ -307,7 +333,8 @@ export class FileTrackingStore {
   private appendUnsaved(): void {
     mkdirSync(dirname(this.path), { recursive: true })
     let lines = ""
-    for (const { observation: _observation, ...line } of this.unsaved.values()) {
+    for (const record of this.unsaved.values()) {
+      const { observation: _observation, cut: _cut, before: _before, ...line } = record
       // An observation already contains all stat fields. Store it once as metadata.
       lines += `${JSON.stringify(line)}\n`
     }
@@ -341,11 +368,18 @@ export class FileTrackingStore {
    * @param observation - the captured metadata and digest, or null for absence.
    * @param requested - the name that the Read used. When it is not `path`, Edit
    *   can use the same name again in this process, see {@link similarName}.
+   * @param coverage - what the model did not see. Omitted: not known, so Write
+   *   needs a new Read.
+   * @param save - false for a Read that is not delivered yet. The record is then
+   *   in memory only. The delivery makes the call that saves. An aborted Read has
+   *   no delivery, so the disk keeps the older record of the path.
    */
   trackObserved(
     path: string,
     observation: FileObservation | null,
     requested: string = path,
+    coverage: FileCoverage = {},
+    save = true,
   ): TrackedFile {
     const record = {
       path: normalizeTrackedPath(path, this.cwd),
@@ -355,7 +389,18 @@ export class FileTrackingStore {
       return this.persist({ ...record, metadata: null, confirmedAbsent: true })
     }
     const metadata = { ...observation }
-    const tracked = this.persist({ ...record, metadata, observation: metadata })
+    const { unread, cut, before } = coverage
+    const tracked = this.persist(
+      {
+        ...record,
+        metadata,
+        observation: metadata,
+        ...(unread ? { unread } : {}),
+        ...(cut?.length ? { cut } : {}),
+        ...(before ? { before } : {}),
+      },
+      save,
+    )
     const name = normalizeTrackedPath(requested, this.cwd)
     if (name !== record.path) this.similarNames.set(name, record.path)
     return tracked

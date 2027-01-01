@@ -14,6 +14,8 @@ import type { SyntheticFacts, SyntheticKind } from "../../plugin-api/src/types/s
 import { EMPTY_SYNTHETIC_TEXT, type SyntheticTextResolver } from "../agent/synthetic-text.ts"
 import type { SchemaError } from "../sdk/output-schema.ts"
 
+import type { UnreadCause } from "./shown-lines.ts"
+
 type Text = SyntheticTextResolver | undefined
 
 function say(text: Text, kind: SyntheticKind, facts: SyntheticFacts): string {
@@ -245,13 +247,14 @@ export function previewTagText(
  * `tool_text.<Tool>.not_read`: Edit or Write on a file with no current record.
  * `cause` has a fact only when a Read of this path cannot help: the last Read
  * found no file (`absent`), Read cannot make a record for it (`unreadable`), or
- * a Read opens the file `similar`.
+ * a Read opens the file `similar`. A Write also has a fact when the Reads did not
+ * show the full file, see `UnreadCause` in `./shown-lines.ts`.
  */
 export function notReadText(
   text: Text,
   tool: "Edit" | "Write",
   path: string,
-  cause: { state?: "absent" | "unreadable"; similar?: string } = {},
+  cause: { state?: "absent" | "unreadable"; similar?: string } | UnreadCause = {},
 ): string {
   const kind = tool === "Edit" ? "tool_text.Edit.not_read" : "tool_text.Write.not_read"
   return say(text, kind, { path, ...cause })

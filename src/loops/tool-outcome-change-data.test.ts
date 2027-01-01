@@ -146,7 +146,18 @@ describe("privacy guard: outcome.data of a completed change", () => {
           .map((l) => JSON.parse(l) as { tool_use_id?: string; outcome?: { data?: unknown } })
           .find((r) => r.tool_use_id === "c2")
 
-        expect(event.isError).toBe(false)
+        // A Write needs all lines of the file, so after a partial Read it changes nothing.
+        const refused = partial && name === "Write"
+        expect(event.isError).toBe(refused)
+        if (refused) {
+          expect(record).toBeDefined()
+          expect(viewData).toHaveLength(1)
+          expect(readFileSync(file, "utf8")).toBe(`${LINES.join("\n")}\n`)
+          expect([event.data, record?.outcome?.data, viewData[0]]).toEqual(Array(3).fill(undefined))
+          expect(JSON.stringify(record?.outcome) ?? "").not.toMatch(FORBIDDEN)
+          expect(JSON.stringify(events) + text).not.toMatch(/mark[3-6]/)
+          return
+        }
         for (const data of [event.data, record?.outcome?.data, viewData[0]]) {
           expect(JSON.stringify(data)).not.toMatch(FORBIDDEN)
           expect(otherLeaves(data)).toEqual([])

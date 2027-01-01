@@ -54,12 +54,8 @@ import { resolveGlobExecArgs } from "./glob-input.ts"
 import { walkGlobMatches } from "./glob-walk.ts"
 import { jsGrep } from "./grep-js.ts"
 import { assertAliasValid, observedPath, readMutationSnapshot } from "./observed-path.ts"
-import {
-  clearReadRefusal,
-  noteReadRefusal,
-  noteVirtualRead,
-  refuseMutation,
-} from "./read-refusals.ts"
+import { noteReadRefusal, noteVirtualRead, refuseMutation } from "./read-refusals.ts"
+import { coverageAfter, type ReadDelivery, trackRead, unreadCause } from "./shown-lines.ts"
 import { BUILTIN_TOOL_NAMES, buildToolDefinitions, TOOL_SPECS } from "./tool-definitions.ts"
 import { prepareBuiltInToolInput } from "./tool-input.ts"
 import * as T from "./tool-result-text.ts"
@@ -365,6 +361,11 @@ export interface ToolExecOpts {
   toolEnv?: ToolEnvPort
   /** Synthetic text resolver (G3) for the result texts. Omitted: the fallback text. */
   text?: SyntheticTextResolver
+  /**
+   * For a caller that changes the text of the result after this call. It calls
+   * `note` with the final body. Omitted: the text of the result is final.
+   */
+  delivery?: ReadDelivery
 }
 
 /**
@@ -444,7 +445,8 @@ export async function executeTool(
   if (opts.signal?.aborted) return ABORTED_RESULT(opts)
   const prepared = prepareBuiltInToolInput(name, input, opts.text)
   if (!prepared.ok) return { content: prepared.error, is_error: true }
-  const r = await dispatch(name, prepared.input, opts)
+  const delivery: ReadDelivery = opts.delivery ?? {}
+  const r = await dispatch(name, prepared.input, { ...opts, delivery })
   // Universal post-hoc clamp. Skip when a diff is set : diffs are bounded
   // by Edit/Write inputs and the host shows them intact.
   // Aborted results are clamped too: the canned "tool aborted by user"
@@ -474,6 +476,7 @@ export async function executeTool(
     // cannot write multi-MB blobs. See `src/blob-store.ts` /
     // `MAX_TOOL_RAW_BYTES`.
     if (info.truncated) r._raw = clampToolRaw(preClamp)
+    if (!opts.delivery) delivery.note?.(parts.kept)
   }
   // `_truncCtx` was an executor→clamp ferry; once consumed, drop it. We
   // intentionally KEEP `_truncInfo`, `_truncParts`, `_aborted`, and `_raw`
@@ -582,6 +585,8 @@ function execMutation(
       }
     } else {
       snapshot = readMutationSnapshot(target, prior)
+      const cause = tool === "Write" && unreadCause(tracked, snapshot, opts.delivery)
+      if (cause) return { content: T.notReadText(text, tool, display, cause), is_error: true }
     }
 
     const commit: Commit = (content, result) => {
@@ -598,7 +603,7 @@ function execMutation(
       }
       const observation = commitSnapshot(target, snapshot, content, assertHeld)
       try {
-        store?.trackObserved(target, observation)
+        store?.trackObserved(target, observation, target, coverageAfter(tool, tracked))
       } catch {
         const detail =
           "File written but tracking failed. Read the file before taking further action."
@@ -1012,15 +1017,15 @@ async function execRead(
     noteReadRefusal(store, filePath, observation)
     return { content: note + decision.message }
   }
-  const result =
-    decision?.kind === "image"
-      ? { content: note + decision.summary, blocks: [decision.block] }
-      : renderTextRead(new TextDecoder().decode(bytes), offset, limit, note)
-  if (observation) {
-    store?.trackObserved(filePath, observation, path.requested)
-    clearReadRefusal(store, filePath)
+  const image = decision?.kind === "image" ? decision : undefined
+  const content = image ? "" : new TextDecoder().decode(bytes)
+  if (observation && store) {
+    const file = { path: filePath, requested: path.requested, observation, bytes }
+    trackRead(store, file, image ? "media" : { content, offset, limit, note }, opts.delivery)
   }
-  return result
+  return image
+    ? { content: note + image.summary, blocks: [image.block] }
+    : renderTextRead(content, offset, limit, note)
 }
 
 /**

@@ -122,7 +122,13 @@
  * `tool_text.Write.not_read`, `tool_text.Edit.not_read`: `path` (a file with
  * no current Read record), `state?` when a Read cannot help: `absent` (Edit
  * only, the last Read found no file) or `unreadable` (Read cannot make a
- * record, because of the type or the size), `similar?`. `tool_text.Write.stale`,
+ * record, because of the type or the size), `similar?`. Write only: `state` is
+ * `partial` (the Reads did not show the lines `unread`) or `cut` (Read cannot
+ * show the lines `unread` in full), `unread` (line numbers from 1, for example
+ * `6-20,31`), `more?` (the number of ranges that `unread` does not name). Or
+ * `state` is `same_answer` (the model sent the Write in the same answer as the
+ * Read, before it saw the result), with no `unread`.
+ * `tool_text.Write.stale`,
  * `tool_text.Edit.stale`: `path`, `status` (`missing` or `changed`),
  * `similar?`. `similar` is the path of another file with a similar name that a
  * Read of `path` opens. It is set only when `path` has a record and is gone.

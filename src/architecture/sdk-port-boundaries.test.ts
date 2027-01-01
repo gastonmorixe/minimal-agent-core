@@ -708,6 +708,8 @@ describe("SDK port boundaries scanner", () => {
     // +2 (turn end outcome): sdk/lifecycle.ts type-imports `TurnOutcome`
     // (./stop-policy) and `WireStopCause` (./wire-events) for the new fields
     // of TurnEndPayload. No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(189)
+    // +1 (Read delivery): sdk/read-delivery.ts type-imports `ToolExecContext`
+    // and `ToolExecResult` from ./ports.ts. No forbidden boundary is crossed.
+    expect(typeOnlySdkImportCount(result)).toBe(190)
   })
 })

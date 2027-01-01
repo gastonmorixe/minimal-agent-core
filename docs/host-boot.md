@@ -139,11 +139,25 @@ plugin loader and tool presentation. `options.statusPort` replaces the boot
 
 `options.fileTrackingStore` is the Read record of the session
 (`FileTrackingStore` from `@minimal-agent/core/host-kit/file-tracking-store`).
-With it, `Edit` and `Write` refuse an existing file that the session did not
-read, or a file that changed after its Read. `Write` of a new file needs no
-Read. Without it, `Edit` and `Write` change a file with no Read. Make one
-store for each session, give it to each executor of that session, and never
-share it between sessions. A store with no `dir` is in memory only. A host
+With it, `Edit` and `Write` refuse a file that changed after its last `Read`.
+`Edit` can use a partial `Read`. To replace an existing text file, `Write`
+needs all lines of the current version. Separate `Read` results count together.
+A line that the output limit cuts does not count. The model must receive the
+last required result before it sends `Write` in a later answer. A new file needs no `Read`.
+
+With session persistence, the built-in SDK executor credits a `Read` only
+after the SDK appends the result to the transcript.
+Pass the original context and result. Do not clone, omit or modify them.
+A custom executor that clones or omits the context can credit a `Read`
+before the append. After a crash, `Write` can still succeed without that result in
+the transcript.
+
+Older session records have no line ranges. After resuming one, read the whole
+file before replacing it. The store saves the unread ranges, not the file text.
+
+Without a store, the host does not enforce these checks. Make one store for
+each session, give it to each executor of that session, and never share it
+between sessions. A store with no `dir` is in memory only. A host
 that gives a `dir` must show `store.openError`: the saved records cannot be
 read, so the store is empty and each change needs a new Read.
 

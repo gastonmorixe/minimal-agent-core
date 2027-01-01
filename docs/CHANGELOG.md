@@ -75,6 +75,10 @@ latest-unreleased:
     type: feat
     status: unreleased
     detail: "Additive. Three new plugin channels, for observation only: work.didChange (the agent starts or ends work), wait.didChange (the run waits for the user) and background.didChange (the number of background items that will start a new turn). Core declares them and never emits them. The CLI emits the first two. ma-sub-agents-plugin and ma-background-plugin emit background.didChange. The payload types WorkDidChangePayload, WaitDidChangePayload, WaitKind and BackgroundDidChangePayload are in plugin-api/types/plugin. A consumer must accept a wait kind that it does not know. The order rules are in docs/hooks.md."
+  - id: "2027-01-01-write-full-read"
+    type: fix
+    status: unreleased
+    detail: "With file tracking, Write refuses to replace an existing file after a partial Read. Read the missing lines of the current version and wait for the results before sending Write again. Separate pages count together. With session persistence, the built-in SDK executor credits a Read only after the SDK appends the result to the transcript. Pass the original context and result. Do not clone, omit or modify them. A custom executor that clones or omits the context can credit a Read before the append. After a crash, Write can still succeed without that result in the transcript. Compaction and rewind keep credit for delivered Read results for the same file version, but a changed file needs a new Read. Text that replaces invalid UTF-8 bytes does not count as a full Read. The session saves unread line ranges, not file text. Older records without ranges need a new Read. For a small change, read the relevant part and use Edit. A new file needs no Read."
   - id: "2026-12-31-edit-write-observation"
     type: fix
     status: unreleased

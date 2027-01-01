@@ -33,6 +33,7 @@ import type {
   ToolExecResult,
   ToolExecutor,
 } from "./ports.ts"
+import { takeReadDelivery, withReadDelivery } from "./read-delivery.ts"
 import {
   summarizeToolInput,
   summarizeToolOutput,
@@ -167,7 +168,9 @@ export async function executeToolCall(
   context: ToolExecContext,
 ): Promise<ToolExecResult> {
   const inputFault = inputFaultOf(host, tool)
-  if (inputFault === undefined) return host.executor.execute(tool, signal, context)
+  if (inputFault === undefined) {
+    return withReadDelivery(context, () => host.executor.execute(tool, signal, context))
+  }
   if (host.executor.refusesFaultyInput === true) {
     return host.executor.execute(tool, signal, { ...context, inputFault })
   }
@@ -233,7 +236,12 @@ export function deliverToolResult(
   // No executor saved the result of a call that the core refused itself.
   if (inputFaultOf(host, tool) !== undefined && host.executor.refusesFaultyInput !== true) {
     persistSyntheticToolResult(host.persistence, toolResult)
-  } else host.persistence?.appendToolResult(toolResult)
+  } else {
+    const note = takeReadDelivery(result)
+    host.persistence?.appendToolResult(toolResult)
+    // Without persistence this live block is the delivery.
+    note?.()
+  }
   if (host.wantsToolOutput) host.emit(toolOutputEvent(tool, result.content))
   // The tool result joins back to its item_started on the SAME id (the
   // tool_use block id), per the frozen correlation contract.

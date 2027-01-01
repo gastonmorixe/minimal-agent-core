@@ -102,6 +102,7 @@ import type {
   ToolExecResult,
   ToolExecutor,
 } from "../sdk/ports.ts"
+import { readCandidates } from "../sdk/read-delivery.ts"
 import type { OutputStrictConfig } from "../sdk/run-output-strict.ts"
 import type { ToolEnvPort } from "../sdk/tool-env.ts"
 import { type ToolNamePolicy, toolFilterFromNamePolicy } from "../sdk/tool-filter.ts"
@@ -277,6 +278,14 @@ export class ToolExecutorAdapter implements ToolExecutor {
       ...(this.deps.toolSchema ? { toolSchema: this.deps.toolSchema } : {}),
     }
 
+    // A round with its own store already knows when the result is durable.
+    const candidates = ctx.store ? undefined : readCandidates(context)
+    let note: (() => void) | undefined
+    if (candidates) {
+      ctx.deferRead = (callback) => {
+        note = callback
+      }
+    }
     const block = await executeToolRound(toolUse, ctx)
 
     // Map ToolResultBlock -> ToolExecResult. `content` passes through as-is
@@ -291,6 +300,7 @@ export class ToolExecutorAdapter implements ToolExecutor {
       isError: !!block.is_error,
       ...(block.sideband ? { sideband: block.sideband } : {}),
     }
+    if (note) candidates?.set(result, { content: result.content, note })
     return withInternalOutcome(result, block.outcome)
   }
 

@@ -208,6 +208,23 @@ The core ships a small tool set:
 - **`FilesStats`:** Report the status of files that the session tracks.
 - **`Mode`:** Report the active operating mode and its tool permissions.
 
+With file tracking, `Write` refuses to replace an existing file until the
+session has seen all its contents. Read large files in pages with `offset`
+and `limit`. Wait for the last result before sending `Write`. With session
+persistence, the built-in SDK executor credits a `Read` only after the SDK
+appends the result to the transcript.
+Pass the original context and result. Do not clone, omit or modify them.
+A custom executor that clones or omits the context can credit a `Read`
+before the append.
+After a crash, `Write` can still succeed without that result in the transcript.
+Compaction and rewind keep credit for delivered `Read` results
+for the same file version, but a changed file needs a new `Read`.
+For a small change, read the relevant part and use `Edit`. A new file needs
+no `Read`.
+
+Host authors: [set up a separate file store for each session](docs/host-boot.md).
+Without a store, the host does not enforce these checks.
+
 Core holds the code and the input schema of each tool. The descriptions that
 the model reads are in `ma-core-tools-plugin`, in the plugins repo.
 
