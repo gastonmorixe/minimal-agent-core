@@ -8,6 +8,8 @@
 
 import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs"
 
+import type { FileIdentity } from "./session-writer-guard.ts"
+
 const NEWLINE_BYTE = 0x0a
 
 /**
@@ -20,8 +22,11 @@ const NEWLINE_BYTE = 0x0a
  *
  * @param path - Target JSONL file path
  * @param line - Serialized JSON record without a trailing newline
+ * @param _expect - The identity that the opened file must have. Not used yet:
+ *   the stale check (WP-C4) throws `SessionRewoundElsewhereError` and writes
+ *   nothing when the opened file differs.
  */
-export function appendJsonlLine(path: string, line: string): void {
+export function appendJsonlLine(path: string, line: string, _expect?: FileIdentity): void {
   const fd = openSync(path, "a+")
   try {
     let prefix = ""

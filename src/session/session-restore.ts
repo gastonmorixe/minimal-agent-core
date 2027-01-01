@@ -184,7 +184,12 @@ export function lastThinkingPolicy(
   let historyReplaced = false
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]
-    if (r.kind === "compact" || r.kind === "rewind" || r.kind === "history_edit") {
+    if (
+      r.kind === "compact" ||
+      r.kind === "rewind" ||
+      r.kind === "history_edit" ||
+      r.kind === "history_restore"
+    ) {
       historyReplaced = true
       continue
     }
@@ -395,6 +400,7 @@ function foldRecordsInternal(
       case "meta":
       case "note":
       case "history_edit":
+      case "history_restore":
       case "round_checkpoint":
       case "target_switch":
       case "control_action":

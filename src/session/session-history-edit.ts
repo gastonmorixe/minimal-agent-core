@@ -12,6 +12,7 @@ import {
   type SessionRecord,
   sessionFilePath,
 } from "./session-store.ts"
+import { adoptPath } from "./session-writer-guard.ts"
 
 export type HistoryEditResult<T> = { ok: true } & T
 export type HistoryEditFailure = { ok: false; code: string; message: string }
@@ -166,6 +167,8 @@ export function commitHistoryEdit(
   try {
     writeFileSync(tmp, replacement, { flag: "wx" })
     renameSync(tmp, path)
+    // Same tick as the rename: the stale check must not see this process as another writer.
+    adoptPath(path)
   } catch (err) {
     return failure("write_failed", err instanceof Error ? err.message : String(err))
   }

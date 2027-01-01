@@ -26,6 +26,7 @@ import type { UsagePeriod, UsageReport } from "../utils/usage-report.ts"
 
 import type { ControlActionEntry } from "./control-action.ts"
 import type { PluginLogger } from "./logger.ts"
+import type { PromptSource } from "./plugin.ts"
 
 // ---------------------------------------------------------------------------
 // Capability tokens
@@ -393,6 +394,25 @@ export interface SessionMetaRecord {
   backupOfSid?: string
 }
 
+/** Structural copy of the core `RemovedCounts`: the counts of the records that a rewind or an undo removed. */
+export interface SessionRemovedCounts {
+  prompts: number
+  replies: number
+  toolCalls: number
+  firstTs: string
+  lastTs: string
+  firstNumber: number
+  lastNumber: number
+}
+
+/** Structural copy of the core `RewindNote`: the note for the model about a rewind or an undo. */
+export interface SessionRewindNote {
+  firstRemoved: number
+  lastRemoved: number
+  filesThatStay: readonly string[]
+  text?: string
+}
+
 /** Structural copy of the core `SessionRecord` union. */
 export type SessionStoreRecord =
   | SessionMetaRecord
@@ -401,6 +421,7 @@ export type SessionStoreRecord =
       ts: string
       content: string | SessionContentBlock[]
       id?: string
+      origin?: { source: PromptSource | "harness"; injectSource?: string; midTurn?: boolean }
     }
   | {
       kind: "assistant"
@@ -446,6 +467,17 @@ export type SessionStoreRecord =
       targetUserId: string
       backupSid: string
       droppedRecordCount: number
+      mode?: "send" | "stop"
+      removed?: SessionRemovedCounts
+      notePending?: SessionRewindNote
+    }
+  | {
+      kind: "history_restore"
+      ts: string
+      restoredFrom: string
+      savedAs: string
+      removed?: SessionRemovedCounts
+      notePending?: SessionRewindNote
     }
   | {
       kind: "round_checkpoint"

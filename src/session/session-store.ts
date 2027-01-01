@@ -48,13 +48,22 @@ import { NO_SIDEBAND } from "../sideband/api.ts"
 import type { SidebandReader } from "../sideband/types.ts"
 
 import { appendJsonlLine } from "./append-jsonl-line.ts"
+import { isRewindScratchFile } from "./removed-index.ts"
+import type {
+  HistoryEditRecord,
+  HistoryRestoreRecord,
+  RewindRecord,
+  UserRecord,
+} from "./rewind-records.ts"
 import { linkSessionFilesTree } from "./session-files-tree.ts"
 import { assertSafeSessionId } from "./session-id-safety.ts"
+import { rewindOpenHook } from "./session-store-rewind-hooks.ts"
 import {
   appendIndexSummary as appendIndexSummaryLine,
   computeSessionSummary,
   toIndexSummaryRecord,
 } from "./session-summary.ts"
+import { adoptPath, isStalePath, trackedIdentity } from "./session-writer-guard.ts"
 import { buildThinkingPolicyRecord, type ThinkingPolicyRecord } from "./thinking-policy-record.ts"
 import {
   buildUserRollbackRecord,
@@ -62,6 +71,7 @@ import {
   type UserRollbackRecord,
 } from "./user-rollback-record.ts"
 
+export type * from "./rewind-records.ts"
 export * from "./short-hash.ts"
 export * from "./thinking-policy-record.ts"
 export * from "./user-rollback-record.ts"
@@ -122,18 +132,7 @@ export interface MetaRecord {
   backupOfSid?: string
 }
 
-export interface UserRecord {
-  kind: "user"
-  ts: string
-  /** Same shape we push onto `Agent.messages` — string OR content blocks. */
-  content: string | ContentBlock[]
-  /**
-   * Stable unique id for this user prompt. Generated at write time. Used as
-   * the target by `RewindRecord.to`. Optional for backward compat with
-   * sessions written before this field existed.
-   */
-  id?: string
-}
+// `UserRecord` is in `rewind-records.ts` (max-lines budget), with its `origin`.
 
 export interface AssistantRecord {
   kind: "assistant"
@@ -262,36 +261,9 @@ export interface CompactRecord {
   meta?: CompactMeta
 }
 
-/**
- * Rewind marker. When folding records into the live `messages[]`, encountering
- * a rewind drops every message after the target user prompt (the prompt with
- * `id === to` is KEPT). Multiple rewinds compose: each operates on the
- * already-folded message list at that point in the log.
- *
- * The rewind itself is metadata — it is NOT a message. `droppedCount` is
- * informational (used by the replay renderer to show "M messages discarded").
- */
-export interface RewindRecord {
-  kind: "rewind"
-  ts: string
-  /** `UserRecord.id` of the prompt to rewind to. That prompt is kept. */
-  to: string
-  /** Number of dropped records, for replay/UX. Not load-bearing. */
-  droppedCount: number
-}
-
-/**
- * Durable audit marker emitted immediately before a replacement prompt follows
- * a history edit. The selected original prompt is excluded from the active
- * JSONL, so this record links the edited timeline to its full backup.
- */
-export interface HistoryEditRecord {
-  kind: "history_edit"
-  ts: string
-  targetUserId: string
-  backupSid: string
-  droppedRecordCount: number
-}
+// `RewindRecord`, `HistoryEditRecord` and `HistoryRestoreRecord` are in
+// `rewind-records.ts` (max-lines budget). This file exports them again
+// (`export type *` at the top).
 
 /**
  * Round checkpoint (S50). Written after each completed round of the
@@ -397,6 +369,7 @@ export type SessionRecord =
   | CompactRecord
   | RewindRecord
   | HistoryEditRecord
+  | HistoryRestoreRecord
   | RoundCheckpointRecord
   | TargetSwitchRecord
   | ControlActionRecord
@@ -661,7 +634,10 @@ function lineageFields(sid: string, lineage: IndexLineage | null | undefined): I
 // Parse helpers (also used by session-restore)
 // ---------------------------------------------------------------------------
 
-/** Return whether a record counts as durable conversation content. */
+/**
+ * Return whether a record counts as durable conversation content.
+ * A `history_restore` marker does not count: it is metadata of an undo.
+ */
 function isConversationRecord(rec: SessionRecord): boolean {
   return (
     rec.kind === "user" ||
@@ -913,6 +889,11 @@ export class SessionStore {
      * process env (`subagentIdentity()`). `null` writes none.
      */
     lineage?: IndexLineage | null
+    /**
+     * Track the file identity, so that {@link isStale} sees a replace of the
+     * file by another process. Default false: no path is tracked.
+     */
+    staleCheck?: boolean
   }): SessionStore {
     const dir = opts.dir ?? defaultSessionsDir()
     mkdirSync(dir, { recursive: true })
@@ -972,6 +953,8 @@ export class SessionStore {
       }
     }
 
+    // The sweep of rewind leftovers (a file that exists) and the stale check.
+    rewindOpenHook(store.path, opts.sid, dir, fileExists, opts.staleCheck, opts.now)
     return store
   }
 
@@ -1150,6 +1133,9 @@ export class SessionStore {
         if (!entry.isFile()) continue
         if (entry.name === srcJsonlBasename) continue
         if (!entry.name.startsWith(srcPrefix)) continue
+        // The lock and the temporary files of a rewind belong to the parent.
+        // The sidecar `<srcSid>.removed.jsonl` is copied with the other files.
+        if (isRewindScratchFile(entry.name)) continue
         const suffix = entry.name.slice(opts.srcSid.length) // includes the leading "."
         const srcPath = join(dir, entry.name)
         const dstPath = join(dir, `${opts.dstSid}${suffix}`)
@@ -1552,7 +1538,20 @@ export class SessionStore {
     return true
   }
 
+  /**
+   * Tell whether another process replaced the session file. Always false
+   * when the store was opened with no `staleCheck`.
+   */
+  isStale(): boolean {
+    return isStalePath(this.path)
+  }
+
+  /** Take the new file identity after this process replaced the session file. */
+  adoptFile(): void {
+    adoptPath(this.path)
+  }
+
   private write(rec: SessionRecord): void {
-    appendJsonlLine(this.path, JSON.stringify(rec))
+    appendJsonlLine(this.path, JSON.stringify(rec), trackedIdentity(this.path))
   }
 }

@@ -415,6 +415,7 @@ export function recordBodyParts(r: SessionRecord, sb: SidebandReader = NO_SIDEBA
     case "meta":
     case "rewind":
     case "history_edit":
+    case "history_restore":
     case "round_checkpoint":
     case "target_switch":
     case "control_action":

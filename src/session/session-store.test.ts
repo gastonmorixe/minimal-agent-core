@@ -694,6 +694,8 @@ describe("SessionStore.fork", () => {
     expect(existsSync(join(dir, `${dstSid}.scratch.md`))).toBe(false)
     expect(existsSync(join(dir, `${dstSid}.draft`))).toBe(false)
   })
+
+  // The rewind cases of fork and open are in `session-store.rewind-hooks.test.ts`.
 })
 
 describe("MetaRecord (parentSid / forkedAt)", () => {
