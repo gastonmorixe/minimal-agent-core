@@ -24,7 +24,7 @@ import {
   TOOL_OUTCOME_RECORD_DROPPED,
   validatePersistedToolOutcome,
 } from "../sdk/tool-outcome-record.ts"
-import type { SessionStore } from "../session/session-store.ts"
+import type { SessionStore, UserRecordOrigin } from "../session/session-store.ts"
 
 /** A {@link SessionPersistence} that writes every record straight through to `store`. */
 export class SessionStorePersistence implements SessionPersistence {
@@ -44,8 +44,8 @@ export class SessionStorePersistence implements SessionPersistence {
     return this.store.path
   }
 
-  appendUser(content: string | ContentBlock[]): string {
-    return this.store.appendUser(content)
+  appendUser(content: string | ContentBlock[], origin?: UserRecordOrigin): string {
+    return this.store.appendUser(content, undefined, origin)
   }
 
   appendAssistant(

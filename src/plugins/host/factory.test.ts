@@ -71,6 +71,33 @@ describe("buildPluginHost", () => {
     expect(begun).toMatchObject({ ok: false, code: "target_not_found" })
   })
 
+  it("passes the rewind handler to sessions:write, and reads it at each call", async () => {
+    let asked = 0
+    const host = buildPluginHost({
+      capabilities: ["sessions:write"],
+      sessionsDir: dir,
+      activeSessionId: "host-sid",
+      rewindHandler: () => {
+        asked++
+        return undefined
+      },
+    })
+    const input = {
+      targetUserId: "missing",
+      expect: { tailRecords: 0, lastTs: null },
+      mode: "send" as const,
+    }
+    expect(asked).toBe(0)
+    for (const n of [1, 2]) {
+      expect(await host.sessionsWrite?.rewind(input)).toMatchObject({
+        ok: false,
+        code: "handler_unavailable",
+      })
+      expect(asked).toBe(n)
+    }
+    expect(await host.sessionsWrite?.removedChat()).toBeNull()
+  })
+
   it("clock honors the injected now()", () => {
     const host = buildPluginHost({ capabilities: ["clock"], now: () => 1_000_000 })
     expect(host.clock?.now()).toBe(1_000_000)

@@ -50,6 +50,7 @@ import {
 } from "./agent-core-helpers.ts"
 import {
   advertisedToolSchemas,
+  appendHarnessTurn,
   appendInitialUserTurn,
   buildRoundUserContent,
   dropTruncatedCalls,
@@ -102,7 +103,7 @@ import {
   startRunTemperature,
 } from "./run-temperature.ts"
 import { type AttemptSend, type RoundRequest, sendAttemptInto } from "./send-attempt.ts"
-import { insertSessionTake, SessionContextQueue } from "./session-context.ts"
+import { SessionContextQueue } from "./session-context.ts"
 import { createSinkGuard, reportSinkError } from "./sink-guard.ts"
 import { decideNext, responseFacts, type Streaks, type TurnOutcome } from "./stop-policy.ts"
 import { adoptionChange, TargetChange, type TargetChangeListener } from "./target-change.ts"
@@ -601,12 +602,9 @@ export class AgentCore {
     }
   }
 
-  /** Append one user message to history and persist it. No blocks: no message. */
+  /** Append one user message of the harness to history and persist it. No blocks: no message. */
   private appendUserContent(content: ContentBlock[]): void {
-    insertSessionTake(content, this.sessionContext.take(this.sideband, this.messages))
-    if (content.length === 0) return
-    this.messages.push({ role: "user", content })
-    this.turnInput.add(content, this.sessionPersistence?.appendUser(content))
+    appendHarnessTurn(this.roundUserContentDeps(), this.turnInput, content)
   }
 
   /** What the tool-call step (S19) needs from this core. */
@@ -813,6 +811,7 @@ export class AgentCore {
       outputStrict: _runStrict,
       additionalContext,
       source: _runSource,
+      origin,
       onBlockEdge: _hostEdge,
       ...sendOpts
     } = opts ?? {}
@@ -858,6 +857,7 @@ export class AgentCore {
         turnMarker,
         turnContext: additionalContext,
         turnInput: this.turnInput,
+        origin,
       })
     }
 

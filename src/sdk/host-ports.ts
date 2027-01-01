@@ -16,6 +16,7 @@
  * @module sdk/host-ports
  */
 
+import type { SessionStoreRecord } from "../../plugin-api/src/types/host-capabilities.ts"
 import type { AskUserFn } from "../agent/preflight-pipeline.ts"
 
 import type { AskUserEvent } from "./events.ts"
@@ -33,6 +34,13 @@ export interface AskUserPort {
   ask(request: AskUserRequest, signal?: AbortSignal): Promise<string | null>
 }
 
+/**
+ * Who wrote the text of a `user` record. The same shape as `UserRecordOrigin`
+ * of `session/rewind-records.ts`: the SDK does not import the session store,
+ * so it reads the plugin API copy, which a drift test compares.
+ */
+export type UserRecordOrigin = NonNullable<Extract<SessionStoreRecord, { kind: "user" }>["origin"]>
+
 /** User text the host queued while a turn runs. */
 export interface InputQueuePort {
   /**
@@ -40,6 +48,12 @@ export interface InputQueuePort {
    * it between rounds, and when a `resume` run continues a paused turn.
    */
   take(): string | null
+  /**
+   * Who wrote the text that the last {@link take} gave. The loop calls it
+   * directly after `take`. One text has one origin, so a take must not join
+   * typed rows and rows that are not typed. Absent: not known.
+   */
+  lastOrigin?(): UserRecordOrigin | undefined
   /** The loop added `text` to the next request. */
   injected?(text: string): void
 }
@@ -81,6 +95,32 @@ export function runPorts(built: HostPorts, overrides: RunPortOverrides): HostPor
   // function takes it as is.
   if (askUser) ports.askUser = { ask: (request) => askUser(request) }
   return ports
+}
+
+/**
+ * Wrap the input queue so that each `take` also reads the origin of its text.
+ * The read is in the same step as the take: a later host change (for example
+ * while the queued prompt hook waits) cannot give the origin of another text.
+ *
+ * @param ports - The ports of the run.
+ * @returns The ports to take from, and `origin`: the origin of the last take.
+ */
+export function trackTakenOrigin(ports: HostPorts): {
+  ports: HostPorts
+  origin: () => UserRecordOrigin | undefined
+} {
+  const queue = ports.inputQueue
+  let origin: UserRecordOrigin | undefined
+  if (!queue) return { ports, origin: () => undefined }
+  const inputQueue: InputQueuePort = {
+    take: () => {
+      const text = queue.take()
+      origin = text === null ? undefined : queue.lastOrigin?.()
+      return text
+    },
+    injected: (text) => queue.injected?.(text),
+  }
+  return { ports: { ...ports, inputQueue }, origin: () => origin }
 }
 
 /**

@@ -32,7 +32,7 @@ import type { NetworkClient } from "../network/index.ts"
 import type { SystemPromptBaseHolder } from "../plugins/system-prompt-base.ts"
 
 import type { EventSink, ToolProgressEvent } from "./events.ts"
-import type { HostPorts } from "./host-ports.ts"
+import type { HostPorts, UserRecordOrigin } from "./host-ports.ts"
 import type { LifecyclePort } from "./lifecycle.ts"
 import type { SwitchTargetCredentialNames } from "./target-credential-names.ts"
 
@@ -326,8 +326,11 @@ export interface SessionPersistence {
    * when the summary does not have all older messages. Absent: no file.
    */
   readonly transcriptPath?: string
-  /** Append a user prompt record. Returns the generated message id. */
-  appendUser(content: string | ContentBlock[]): string
+  /**
+   * Append a user prompt record. Returns the generated message id. `origin`
+   * tells who wrote the text. Absent: not known.
+   */
+  appendUser(content: string | ContentBlock[], origin?: UserRecordOrigin): string
   /** Append a completed assistant turn. */
   appendAssistant(
     content: ContentBlock[],
@@ -738,5 +741,6 @@ export type {
   HostPorts,
   InputQueuePort,
   PendingCompact,
+  UserRecordOrigin,
 } from "./host-ports.ts"
 export { isUnfinished, type RoundCheckpoint, TURN_START } from "./round-checkpoint.ts"

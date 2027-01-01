@@ -7,7 +7,13 @@ import type {
   WorkDidChangePayload,
 } from "@minimal-agent/core/plugin-api/types/plugin"
 
-import { CHANNEL_BY_NAME, CHANNELS, hasPermission, permissionMatches } from "./channels.ts"
+import {
+  CHANNEL_BY_NAME,
+  CHANNELS,
+  type HistoryDidRewindPayload,
+  hasPermission,
+  permissionMatches,
+} from "./channels.ts"
 
 describe("channels registry", () => {
   test("no duplicate names", () => {
@@ -89,6 +95,22 @@ describe("channels registry", () => {
     }
     expect(hasPermission(["hooks:turn.*"], "hooks:turn.willStop")).toBe(true)
     expect(hasPermission(["hooks:session.*"], "hooks:session.willStart")).toBe(true)
+  })
+
+  test("history.didRewind is an async broadcast with its own permission", () => {
+    const payload: HistoryDidRewindPayload = {
+      sid: "s1",
+      kind: "undo",
+      cutTs: "2027-01-01T00:00:00.000Z",
+      removedChatId: "s1-backup-01",
+      removedToolUseIds: [],
+      restoredToolUseIds: ["t1"],
+    }
+    expect(payload.targetUserId).toBeUndefined()
+    const c = CHANNEL_BY_NAME.get("history.didRewind")
+    expect(c?.shape).toBe("broadcast-async")
+    expect(c?.permission).toBe("hooks:history.didRewind")
+    expect(hasPermission(["hooks:history.edit.expanded"], "hooks:history.didRewind")).toBe(false)
   })
 
   test.each(["work.didChange", "wait.didChange", "background.didChange"])(

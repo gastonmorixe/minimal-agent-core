@@ -1236,11 +1236,16 @@ export class SessionStore {
   /**
    * Append a `user` record. Call this immediately after pushing onto
    * `Agent.messages`. Returns the freshly-generated `id` so callers (e.g.
-   * the rewind picker) can reference this prompt later.
+   * the rewind picker) can reference this prompt later. `origin` tells who
+   * wrote the text. With none, the record has no such field.
    */
-  appendUser(content: string | ContentBlock[], now: Date = new Date()): string {
+  appendUser(
+    content: string | ContentBlock[],
+    now: Date = new Date(),
+    origin?: UserRecord["origin"],
+  ): string {
     const id = randomUUID()
-    this.write({ kind: "user", ts: now.toISOString(), content, id })
+    this.write({ kind: "user", ts: now.toISOString(), content, id, ...(origin && { origin }) })
     this.hasConversation = true
     return id
   }

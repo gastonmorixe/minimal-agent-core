@@ -82,7 +82,8 @@ function appendRunawayNote(host: HistoryHost, note: ContentBlock): void {
   } else {
     messages.push({ role: "user", content: [note] })
   }
-  host.turnInput.add([note], host.sessionPersistence?.appendUser([note]))
+  const origin = { source: "harness", injectSource: "runaway" } as const
+  host.turnInput.add([note], host.sessionPersistence?.appendUser([note], origin))
 }
 
 /** The history side of the core that the run start and the runaway note use. */

@@ -64,7 +64,11 @@ import {
 } from "./providers/session-files.ts"
 import { createSessionMetaApi } from "./providers/sessions-meta.ts"
 import { createSessionsReadApi } from "./providers/sessions-read.ts"
-import { createSessionsWriteApi, type HistoryEditCommitNotice } from "./providers/sessions-write.ts"
+import {
+  createSessionsWriteApi,
+  type HistoryEditCommitNotice,
+  type SessionsWriteDeps,
+} from "./providers/sessions-write.ts"
 import { createTransportRegistryApi } from "./transport-registry.ts"
 
 /** Inputs for {@link buildPluginHost}. All injectable for tests. */
@@ -85,6 +89,10 @@ export interface BuildHostOptions {
   onHistoryEditCommitted?: (notice: HistoryEditCommitNotice) => Promise<void>
   /** Synchronous availability guard checked before the durable cut. */
   isHistoryEditCommitReady?: () => boolean
+  /** The host side of a rewind and an undo, read at each call. None: each act is refused. */
+  rewindHandler?: SessionsWriteDeps["rewindHandler"]
+  /** Emit `history.didRewind` after a rewind or an undo. */
+  emitDidRewind?: SessionsWriteDeps["emitDidRewind"]
   /** Clock override (tests). */
   now?: () => number
   /**
@@ -202,6 +210,8 @@ export function buildPluginHost(opts: BuildHostOptions): PluginHost {
               beforeCommit: opts.beforeHistoryEditCommit,
               onCommitted: opts.onHistoryEditCommitted,
               canCommit: opts.isHistoryEditCommitReady,
+              rewindHandler: opts.rewindHandler,
+              emitDidRewind: opts.emitDidRewind,
             }),
           ),
         }

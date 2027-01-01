@@ -22,7 +22,7 @@ import {
 import { appendUserTurn } from "./conversation-history.ts"
 import type { AgentEvent } from "./events.ts"
 import type { HookContextEntry } from "./hook-context.ts"
-import type { HostPorts } from "./host-ports.ts"
+import { type HostPorts, trackTakenOrigin, type UserRecordOrigin } from "./host-ports.ts"
 import type {
   AgentCoreConfig,
   ModeProvider,
@@ -37,7 +37,7 @@ import {
   type SessionContextQueue,
   type SessionContextSideband,
 } from "./session-context.ts"
-import type { TurnInput } from "./turn-input.ts"
+import { harnessOrigin, type TurnInput } from "./turn-input.ts"
 
 type TurnContentProviders = NonNullable<AgentCoreConfig["turnContentProviders"]>
 type RoundTools = NonNullable<RoundRequest["tools"]>
@@ -110,6 +110,8 @@ export async function appendInitialUserTurn(
     turnMarker: "aborted" | "resumed" | null
     turnContext: readonly HookContextEntry[] | undefined
     turnInput: TurnInput
+    /** Who wrote `userText`, for the `user` record. */
+    origin: UserRecordOrigin | undefined
   },
 ): Promise<void> {
   const { userText, orphanRepair, turnMarker } = opts
@@ -127,9 +129,28 @@ export async function appendInitialUserTurn(
     orphanRepair.length > 0
       ? initialUserContent.filter((b) => b.type !== "tool_result")
       : initialUserContent
-  opts.turnInput.start(initialUserContent, userRecordContent, deps.sessionPersistence)
+  const { sessionPersistence: store } = deps
+  opts.turnInput.start(initialUserContent, userRecordContent, store, opts.origin)
   if (deps.sessionPersistence) commitContributors(deps.promptContributors)
   if (userText.length > 0) deps.emit({ type: "user_message", text: userText })
+}
+
+/**
+ * Append one user message that the harness wrote (a mode attachment, a stop
+ * hook note, a continue nudge) to history, with the session context that
+ * waits, and persist it. No blocks: no message. The origin names the harness
+ * text, not the session context.
+ */
+export function appendHarnessTurn(
+  deps: RoundUserContentDeps,
+  turnInput: TurnInput,
+  content: ContentBlock[],
+): void {
+  const origin = harnessOrigin(content)
+  insertSessionTake(content, deps.sessionContext.take(deps.sideband, deps.messages))
+  if (content.length === 0) return
+  deps.messages.push({ role: "user", content })
+  turnInput.add(content, deps.sessionPersistence?.appendUser(content, origin))
 }
 
 /** What {@link buildRoundUserContent} needs from the core. */
@@ -154,6 +175,9 @@ export interface RoundUserContentDeps extends NextRoundContentDeps {
  * (the `tool.didBatch` listener context) goes last, after the turn content
  * providers. Like the provider blocks, it is not persisted on its own.
  *
+ * The record has one origin, with `midTurn`: the origin of the queued text
+ * (none when the host does not know it), else the harness.
+ *
  * After the record write, `saveEchoesCommitted` tells each contributor that
  * the content of this seam is in the session log (spec S2 4.4).
  */
@@ -168,16 +192,20 @@ export async function buildRoundUserContent(
   },
 ): Promise<ContentBlock[]> {
   const sessionTake = deps.sessionContext.take(deps.sideband, deps.messages)
+  const taken = trackTakenOrigin(opts.ports)
   const { content, queuedText } = await nextRoundContent(
     deps,
     opts.toolResults,
     opts.salvaged,
-    opts.ports,
+    taken.ports,
   )
   insertSessionTake(content, sessionTake)
   const record = content.filter((b) => b.type !== "tool_result")
   if (deps.sessionPersistence) {
-    if (record.length > 0) deps.sessionPersistence.appendUser(record)
+    const origin = queuedText ? taken.origin() : harnessOrigin(record)
+    if (record.length > 0) {
+      deps.sessionPersistence.appendUser(record, origin && { ...origin, midTurn: true })
+    }
     commitContributors(deps.promptContributors)
   }
   const tp = deps.turnContentProviders

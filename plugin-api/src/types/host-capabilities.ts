@@ -394,23 +394,101 @@ export interface SessionMetaRecord {
   backupOfSid?: string
 }
 
-/** Structural copy of the core `RemovedCounts`: the counts of the records that a rewind or an undo removed. */
-export interface SessionRemovedCounts {
+/** The counts of the records that one rewind or one undo removed. */
+export interface RemovedCounts {
+  /** The number of removed prompts. */
   prompts: number
+  /** The number of removed replies. */
   replies: number
+  /** The number of removed tool calls. */
   toolCalls: number
+  /** The timestamp of the first removed record. */
   firstTs: string
+  /** The timestamp of the last removed record. */
   lastTs: string
+  /** The number of the first removed prompt. 0 when core counted the records itself. */
   firstNumber: number
+  /** The number of the last removed prompt. 0 when core counted the records itself. */
   lastNumber: number
 }
 
-/** Structural copy of the core `RewindNote`: the note for the model about a rewind or an undo. */
-export interface SessionRewindNote {
+/** The description of the removed part, which the caller gives. */
+export interface RemovedSummary {
+  /** The counts of the removed records. */
+  counts: RemovedCounts
+  /** The start of the first removed prompt: 200 characters maximum. */
+  firstText?: string
+  /** The start of the last removed prompt: 200 characters maximum. */
+  lastText?: string
+}
+
+/** The note for the model about a rewind or an undo. */
+export interface RewindNote {
+  /** The number of the first removed prompt. */
   firstRemoved: number
+  /** The number of the last removed prompt. */
   lastRemoved: number
+  /** The paths of the files that the act did not change back. */
   filesThatStay: readonly string[]
+  /** The full text of the note. */
   text?: string
+}
+
+/**
+ * The state of the session tail that the caller saw. It counts only `user`,
+ * `assistant`, `tool_result` and `compact` records, from the target to the end.
+ * For an undo: from the last `history_edit` or `history_restore` record.
+ */
+export interface RewindExpect {
+  /** The number of counted records. */
+  tailRecords: number
+  /** The timestamp of the last counted record, or `null` for none. */
+  lastTs: string | null
+}
+
+/** One saved copy of a removed chat. An undo can bring it back. */
+export interface RemovedChatInfo extends RemovedCounts {
+  /** The id of the saved copy: `<sid>-backup-NN`. */
+  removedChatId: string
+  /** The act that saved the copy. */
+  by: "rewind" | "undo"
+  /** The timestamp of the act. */
+  at: string
+  /** The start of the first removed prompt. */
+  firstText?: string
+  /** The start of the last removed prompt. */
+  lastText?: string
+  /** The size of the saved copy in bytes. */
+  bytes?: number
+  /** The session id of the saved copy (the same value as `removedChatId`). */
+  backupSid: string
+  /** The session id of the chat that the copy came from. */
+  backupOfSid: string
+  /** Set when nobody counted: the 7 count fields are then 0 or the empty string. */
+  noCounts?: true
+}
+
+/** The reason why a rewind or an undo was refused. */
+export type RewindFailureCode =
+  | "busy"
+  | "compacting"
+  | "changed"
+  | "target_not_found"
+  | "save_failed"
+  | "write_failed"
+  | "locked"
+  | "handler_unavailable"
+  | "copy_missing"
+  | "not_found"
+  | "invalid_input"
+
+/** The result of a refused rewind or undo. The session file did not change. */
+export interface RewindFailure {
+  ok: false
+  code: RewindFailureCode
+  message: string
+  /** With the code `changed`: the state of the tail now. */
+  now?: RewindExpect
 }
 
 /** Structural copy of the core `SessionRecord` union. */
@@ -468,16 +546,16 @@ export type SessionStoreRecord =
       backupSid: string
       droppedRecordCount: number
       mode?: "send" | "stop"
-      removed?: SessionRemovedCounts
-      notePending?: SessionRewindNote
+      removed?: RemovedCounts
+      notePending?: RewindNote
     }
   | {
       kind: "history_restore"
       ts: string
       restoredFrom: string
       savedAs: string
-      removed?: SessionRemovedCounts
-      notePending?: SessionRewindNote
+      removed?: RemovedCounts
+      notePending?: RewindNote
     }
   | {
       kind: "round_checkpoint"
@@ -583,8 +661,48 @@ export interface SessionsReadApi {
   records(sid: string): Promise<SessionRecordsView | null>
 }
 
-/** Narrow active-session history-edit transaction. */
+/** The input of {@link SessionsWriteApi.rewind}. The session is always the active one. */
+export interface RewindInput {
+  /** The id of the first prompt to remove. */
+  targetUserId: string
+  /** What the caller saw in the file. The act is refused with `changed` when it differs. */
+  expect: RewindExpect
+  /** `send`: the caller queues a prompt next. `stop`: nothing is sent. */
+  mode: "send" | "stop"
+  /** The description of the removed part. Absent: core counts the records. */
+  removed?: RemovedSummary
+  /** The note for the model. */
+  note?: RewindNote
+}
+
+/** The result of a rewind or an undo. With `ok: false` the chat did not change. */
+export type RewindResult =
+  | {
+      ok: true
+      /** The id of the saved copy of the chat before the act. */
+      removedChatId: string
+      removedRecords: number
+      /** True when the host cut the live messages and did not fold from disk. */
+      liveCut: boolean
+    }
+  | RewindFailure
+
+/** `sessions:write` — narrow, host-owned mutations of the active session. */
 export interface SessionsWriteApi {
+  /** Remove a prompt and everything after it. A full copy is saved first. */
+  rewind(input: RewindInput): Promise<RewindResult>
+  /** Make a removed chat active again. The active chat is saved first. */
+  restoreRemovedChat(input: {
+    removedChatId: string
+    expect: RewindExpect
+    removed?: RemovedSummary
+    note?: RewindNote
+  }): Promise<RewindResult>
+  /** The newest removed chat, or null. */
+  removedChat(): Promise<RemovedChatInfo | null>
+  /** Each removed chat of the session, newest first. It reads no copy file. */
+  removedChats(): Promise<readonly RemovedChatInfo[]>
+  /** The old 2-call flow. New code uses `rewind`. */
   beginHistoryEdit(input: { targetUserId: string }): Promise<
     | {
         ok: true
@@ -596,6 +714,7 @@ export interface SessionsWriteApi {
       }
     | { ok: false; code: string; message: string }
   >
+  /** The old 2-call flow. New code uses `rewind`. */
   commitHistoryEdit(input: {
     targetUserId: string
     backupSid: string

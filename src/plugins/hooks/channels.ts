@@ -430,6 +430,17 @@ export const CHANNELS = [
     permission: "hooks:history.edit.expanded",
   },
   /**
+   * Emitted by core one time after a rewind or an undo is on the disk and the
+   * host applied it. Payload {@link HistoryDidRewindPayload}. A plugin with
+   * background work uses the tool-use ids to mark work that a removed chat
+   * started. A refused act emits nothing.
+   */
+  {
+    name: "history.didRewind",
+    shape: "broadcast-async",
+    permission: "hooks:history.didRewind",
+  },
+  /**
    * One fresh queue batch between tool rounds, before media resolution.
    * Rewrite `{text}` for the model or halt just this injection. This is
    * not a new turn. It excludes tool results, attachments and history.
@@ -622,6 +633,23 @@ export const CHANNELS = [
 ] as const satisfies readonly ChannelSpec[]
 
 export type ChannelName = (typeof CHANNELS)[number]["name"]
+
+/** Payload of `history.didRewind`. */
+export interface HistoryDidRewindPayload {
+  /** The session that changed. */
+  sid: string
+  kind: "rewind" | "undo"
+  /** The first removed prompt. Absent for an undo. */
+  targetUserId?: string
+  /** The timestamp of the act. */
+  cutTs: string
+  /** The id of the saved copy of the chat before the act. */
+  removedChatId: string
+  /** The tool calls that are no longer in the active chat. */
+  removedToolUseIds: readonly string[]
+  /** The tool calls that an undo put back. */
+  restoredToolUseIds: readonly string[]
+}
 
 /** Quick-lookup map; built once at module load. */
 export const CHANNEL_BY_NAME: ReadonlyMap<string, ChannelSpec> = new Map(

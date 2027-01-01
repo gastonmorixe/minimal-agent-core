@@ -44,6 +44,7 @@ import { createHookEvents } from "./hook-events.ts"
 import { Hooks } from "./hooks/hooks.ts"
 import type { PluginHost } from "./host/capabilities.ts"
 import { buildPluginHost, type LoaderHostOptions } from "./host/factory.ts"
+import type { RewindHostHandler } from "./host/providers/sessions-write.ts"
 import { findToolCollision } from "./loader/collisions.ts"
 import type { CommandDispatchOptions } from "./loader/commands.ts"
 import { createDiagnosticsRelay, type DiagnosticsRelay } from "./loader/diagnostics-relay.ts"
@@ -364,6 +365,7 @@ export class PluginLoader {
   private readonly promptProvider: () => PromptTemplateProvider | undefined
   /** Capability-host overrides (test sessionsDir injection). See {@link PluginLoaderOptions.hostOptions}. */
   private readonly hostOptions: LoaderHostOptions | undefined
+  private rewindHandler: RewindHostHandler | undefined
   private historyEditCommitHandler:
     | {
         beforeCommit: (
@@ -1298,6 +1300,8 @@ export class PluginLoader {
         await this.historyEditCommitHandler.afterCommit(notice)
       },
       isHistoryEditCommitReady: () => this.historyEditCommitHandler !== undefined,
+      rewindHandler: () => this.rewindHandler,
+      emitDidRewind: (p) => this.hooksFacade.emitAsync("history.didRewind", p),
     })
     this.hostCache.set(pluginId, host)
     return host
@@ -1324,6 +1328,14 @@ export class PluginLoader {
     ) => Promise<void>
   }): void {
     this.historyEditCommitHandler = handler
+  }
+
+  /**
+   * Register the host side of a rewind and an undo. Without it, `rewind` and
+   * `restoreRemovedChat` of `sessions:write` give `handler_unavailable`.
+   */
+  setRewindHandler(handler: RewindHostHandler): void {
+    this.rewindHandler = handler
   }
 
   /**

@@ -38,9 +38,21 @@ import type { UsagePeriod, UsageReport } from "@minimal-agent/core/plugin-api/ut
 import type { PluginLogger } from "../../bus/diagnostic-bus.ts"
 import type { Message } from "../../llm/messages.ts"
 import type { ModelEntry } from "../../llm/model-registry.ts"
+import type { RemovedChatInfo } from "../../session/removed-index.ts"
+import type { RemovedSummary, RewindExpect, RewindNote } from "../../session/rewind-records.ts"
+import type { RewindFailure } from "../../session/session-rewind.ts"
 import type { MetaRecord, SessionRecord } from "../../session/session-store.ts"
 
 import type { TransportRegistryApi } from "./transport-registry.ts"
+
+export type { RemovedChatInfo } from "../../session/removed-index.ts"
+export type {
+  RemovedCounts,
+  RemovedSummary,
+  RewindExpect,
+  RewindNote,
+} from "../../session/rewind-records.ts"
+export type { RewindFailure, RewindFailureCode } from "../../session/session-rewind.ts"
 
 // ---------------------------------------------------------------------------
 // Capability tokens
@@ -410,9 +422,48 @@ export interface SessionsReadApi {
   records(sid: string): Promise<SessionRecordsView | null>
 }
 
-/** `blobs:read` — spilled tool-output access for a session. */
-/** Narrow, host-owned mutation surface for history-edit plugins. */
+/** The input of {@link SessionsWriteApi.rewind}. The session is always the active one. */
+export interface RewindInput {
+  /** The id of the first prompt to remove. */
+  targetUserId: string
+  /** What the caller saw in the file. The act is refused with `changed` when it differs. */
+  expect: RewindExpect
+  /** `send`: the caller queues a prompt next. `stop`: nothing is sent. */
+  mode: "send" | "stop"
+  /** The description of the removed part. Absent: core counts the records. */
+  removed?: RemovedSummary
+  /** The note for the model. */
+  note?: RewindNote
+}
+
+/** The result of a rewind or an undo. With `ok: false` the chat did not change. */
+export type RewindResult =
+  | {
+      ok: true
+      /** The id of the saved copy of the chat before the act. */
+      removedChatId: string
+      removedRecords: number
+      /** True when the host cut the live messages and did not fold from disk. */
+      liveCut: boolean
+    }
+  | RewindFailure
+
+/** `sessions:write` — narrow, host-owned mutations of the active session. */
 export interface SessionsWriteApi {
+  /** Remove a prompt and everything after it. A full copy is saved first. */
+  rewind(input: RewindInput): Promise<RewindResult>
+  /** Make a removed chat active again. The active chat is saved first. */
+  restoreRemovedChat(input: {
+    removedChatId: string
+    expect: RewindExpect
+    removed?: RemovedSummary
+    note?: RewindNote
+  }): Promise<RewindResult>
+  /** The newest removed chat, or null. */
+  removedChat(): Promise<RemovedChatInfo | null>
+  /** Each removed chat of the session, newest first. It reads no copy file. */
+  removedChats(): Promise<readonly RemovedChatInfo[]>
+  /** The old 2-call flow. New code uses `rewind`. */
   beginHistoryEdit(input: { targetUserId: string }): Promise<
     | {
         ok: true
@@ -424,6 +475,7 @@ export interface SessionsWriteApi {
       }
     | { ok: false; code: string; message: string }
   >
+  /** The old 2-call flow. New code uses `rewind`. */
   commitHistoryEdit(input: {
     targetUserId: string
     backupSid: string
@@ -432,6 +484,7 @@ export interface SessionsWriteApi {
   >
 }
 
+/** `blobs:read` — spilled tool-output access for a session. */
 export interface BlobsReadApi {
   list(
     sid: string,

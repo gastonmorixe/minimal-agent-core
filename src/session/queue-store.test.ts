@@ -82,19 +82,20 @@ describe("QueueStore.save", () => {
     const keyed = { ...notice, coalesceKey: "x".repeat(128) }
     const recovery = { ...Q("retry"), source: "recovery", retryDraft: "typed" } as const
     const schedule = { id: "a", instanceKey: "key", delivery: "all", triggeredAt: 1 } as const
-    const rows = [
-      keyed,
-      recovery,
-      { ...Q("plain"), source: "user", coalesceKey: "key" },
+    const typed = { ...Q("plain"), source: "user", held: true } as const
+    const rows: QueueItem[] = [
+      { ...keyed, source: "inject", held: true },
+      { ...recovery, held: true },
+      { ...typed, coalesceKey: "key" },
       { ...notice, coalesceKey: " " },
       { ...notice, coalesceKey: `${keyed.coalesceKey}x` },
       { ...keyed, injectSource: " " },
-      { ...keyed, schedule },
+      { ...keyed, schedule, held: true },
     ]
-    const expected = [
-      keyed,
+    const expected: QueueItem[] = [
+      { ...keyed, source: "inject" },
       recovery,
-      Q("plain"),
+      typed,
       notice,
       notice,
       { ...notice, injectSource: " " },

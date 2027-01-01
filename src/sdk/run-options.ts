@@ -9,6 +9,7 @@ import type { AskUserFn } from "../agent/preflight-pipeline.ts"
 import type { SendOptions } from "../llm/transport/types.ts"
 
 import type { HookContextEntry } from "./hook-context.ts"
+import type { UserRecordOrigin } from "./host-ports.ts"
 
 /** The options of one `AgentCore.run`. */
 export type AgentRunOptions = Partial<SendOptions> & {
@@ -67,4 +68,11 @@ export type AgentRunOptions = Partial<SendOptions> & {
    * lasts) and to `TurnEndPayload.source`. Absent for a typed prompt.
    */
   source?: string
+  /**
+   * Who wrote the prompt of this run. It goes to the `user` record of the
+   * session and nowhere else: it is never sent. Set it also for a typed prompt
+   * (`{ source: "user" }`), which the option `source` does not name. Absent:
+   * the record has no origin. Ignored on a `resume`, which writes no prompt.
+   */
+  origin?: UserRecordOrigin
 }

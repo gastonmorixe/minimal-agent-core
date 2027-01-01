@@ -23,6 +23,7 @@ import { runInSessionScope, type SessionScope } from "../infra/session-scope.ts"
 import { type AgentCore, type TurnResult } from "../sdk/agent-core.ts"
 import { type AgentEvent, ALL_EVENT_KINDS, type ToolProgressEvent } from "../sdk/events.ts"
 import type { HookContextEntry } from "../sdk/hook-context.ts"
+import type { UserRecordOrigin } from "../sdk/host-ports.ts"
 import type { HostPorts } from "../sdk/ports.ts"
 import type { RoundCheckpoint } from "../sdk/round-checkpoint.ts"
 import {
@@ -79,6 +80,11 @@ export interface SessionRunOptions {
    * sent to the model. Absent for a typed prompt.
    */
   source?: string
+  /**
+   * Who wrote the prompt of this run. Forwarded unchanged to `AgentCore.run`,
+   * which puts it on the `user` record of the session. Never sent to the model.
+   */
+  origin?: UserRecordOrigin
 }
 
 /**
@@ -333,6 +339,7 @@ export class Session {
             ...(options.resume !== undefined ? { resume: options.resume } : {}),
             ...(options.askUser ? { askUser: options.askUser } : {}),
             ...(options.source !== undefined ? { source: options.source } : {}),
+            ...(options.origin !== undefined ? { origin: options.origin } : {}),
             ...(options.additionalContext !== undefined && options.additionalContext.length > 0
               ? { additionalContext: options.additionalContext }
               : {}),

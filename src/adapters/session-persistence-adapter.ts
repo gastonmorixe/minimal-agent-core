@@ -29,7 +29,7 @@
 
 import type { ContentBlock, ToolResultBlock } from "../llm/messages.ts"
 import type { SessionPersistence } from "../sdk/ports.ts"
-import type { SessionStore } from "../session/session-store.ts"
+import type { SessionStore, UserRecordOrigin } from "../session/session-store.ts"
 
 /**
  * A {@link SessionPersistence} over a {@link SessionStore}.
@@ -48,8 +48,8 @@ export class SessionPersistenceAdapter implements SessionPersistence {
   }
 
   /** Append a user prompt record. Returns the store-generated message id. */
-  appendUser(content: string | ContentBlock[]): string {
-    return this.store.appendUser(content)
+  appendUser(content: string | ContentBlock[], origin?: UserRecordOrigin): string {
+    return this.store.appendUser(content, undefined, origin)
   }
 
   /** Append a completed assistant turn (content + stop reason + usage). */

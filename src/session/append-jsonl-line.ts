@@ -6,11 +6,18 @@
  * @module session/append-jsonl-line
  */
 
-import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, writeSync } from "node:fs"
 
-import type { FileIdentity } from "./session-writer-guard.ts"
+import {
+  type FileIdentity,
+  SessionRewoundElsewhereError,
+  sameFileIdentity,
+} from "./session-writer-guard.ts"
 
 const NEWLINE_BYTE = 0x0a
+
+/** The flags of `a+` without `O_CREAT`. */
+const APPEND_EXISTING = constants.O_RDWR | constants.O_APPEND
 
 /**
  * Append one JSONL line to `path` with `O_APPEND`.
@@ -22,15 +29,18 @@ const NEWLINE_BYTE = 0x0a
  *
  * @param path - Target JSONL file path
  * @param line - Serialized JSON record without a trailing newline
- * @param _expect - The identity that the opened file must have. Not used yet:
- *   the stale check (WP-C4) throws `SessionRewoundElsewhereError` and writes
- *   nothing when the opened file differs.
+ * @param expect - The identity that the opened file must have (the stale
+ *   check). Absent: no check, and a file that is not there is made.
+ * @throws SessionRewoundElsewhereError when the opened file differs from
+ *   `expect`, or when the file is gone. Then nothing is written or made.
  */
-export function appendJsonlLine(path: string, line: string, _expect?: FileIdentity): void {
-  const fd = openSync(path, "a+")
+export function appendJsonlLine(path: string, line: string, expect?: FileIdentity): void {
+  const fd = expect ? openExisting(path) : openSync(path, "a+")
   try {
     let prefix = ""
-    const { size } = fstatSync(fd)
+    const stat = fstatSync(fd)
+    if (expect && !sameFileIdentity(stat, expect)) throw new SessionRewoundElsewhereError()
+    const { size } = stat
     if (size > 0) {
       const tail = new Uint8Array(1)
       const bytesRead = readSync(fd, tail, 0, 1, size - 1)
@@ -49,5 +59,15 @@ export function appendJsonlLine(path: string, line: string, _expect?: FileIdenti
     }
   } finally {
     closeSync(fd)
+  }
+}
+
+/** Open a tracked file for an append. A file that is gone is not made again. */
+function openExisting(path: string): number {
+  try {
+    return openSync(path, APPEND_EXISTING)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new SessionRewoundElsewhereError()
+    throw err
   }
 }

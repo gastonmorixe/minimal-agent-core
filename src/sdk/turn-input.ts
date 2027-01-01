@@ -11,7 +11,30 @@
 import { rollbackPendingTurn } from "../agent/history-repair.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 
-import type { SessionPersistence, UserRollback } from "./ports.ts"
+import { HOOK_CONTEXT_KIND } from "./hook-context.ts"
+import type { SessionPersistence, UserRecordOrigin, UserRollback } from "./ports.ts"
+
+/** The longest `injectSource` label, in characters. */
+const MAX_LABEL = 64
+
+/**
+ * The origin of a `user` record that holds only text of the harness. The mark
+ * of the first marked block gives the label: `hook:<id>` for hook context
+ * (`hook` when the hook has no id), else the kind of the block.
+ *
+ * @param blocks - The blocks of the record.
+ * @returns The origin, with no label when no block has a mark.
+ */
+export function harnessOrigin(blocks: readonly ContentBlock[]): UserRecordOrigin {
+  for (const b of blocks) {
+    if (b.type !== "text" || !b.sideband) continue
+    const { kind, origin } = b.sideband
+    const hook = origin ? `hook:${origin}` : "hook"
+    const label = kind === HOOK_CONTEXT_KIND ? hook : kind
+    return { source: "harness", injectSource: label.slice(0, MAX_LABEL) }
+  }
+  return { source: "harness" }
+}
 
 /** Tracks what one turn added, and the rollback that waits for the next prompt. */
 export class TurnInput {
@@ -54,12 +77,13 @@ export class TurnInput {
 
   /**
    * A new turn starts with `blocks`. Saves `record` (the blocks to persist),
-   * after the rollback that waits, if any.
+   * after the rollback that waits, if any. `origin` tells who wrote the prompt.
    */
   start(
     blocks: readonly ContentBlock[],
     record: ContentBlock[],
     store: Pick<SessionPersistence, "appendUser" | "appendUserRollback"> | null | undefined,
+    origin?: UserRecordOrigin,
   ): void {
     // A retry can extend an unanswered turn. Its rollback must cover both
     // inputs, by block identity in memory and by record id on disk.
@@ -71,7 +95,7 @@ export class TurnInput {
       store.appendUserRollback(this.pending)
       this.pending = null
     }
-    this.add(blocks, record.length > 0 ? store?.appendUser(record) : undefined)
+    this.add(blocks, record.length > 0 ? store?.appendUser(record, origin) : undefined)
   }
 
   /** The turn added a note: `blocks`, saved as record `id`. */

@@ -224,7 +224,7 @@ function appendNote(host: WrapUpHost, wrap: WrapUpReason): void {
   if (last?.role === "user" && Array.isArray(last.content))
     last.content = [...last.content, ...note]
   else messages.push({ role: "user", content: note })
-  const id = persistence?.appendUser(note)
+  const id = persistence?.appendUser(note, { source: "harness", injectSource: WRAP_UP_KIND })
   host.turnInput?.add(note, id)
 }
 

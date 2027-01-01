@@ -36,8 +36,9 @@
  *     JSONL log atomically.
  *
  * On-disk format:
- *   - JSON-encoded array of `{text, commitLines}` items, UTF-8, no BOM,
- *     no trailing newline. An empty queue deletes the file (so a stale
+ *   - JSON-encoded array of `{text, commitLines}` items with the optional
+ *     fields of {@link QueueItem}, UTF-8, no BOM, no trailing newline. An
+ *     older build ignores a field that it does not know. An empty queue deletes the file (so a stale
  *     queue file from a prior session does not survive a clean drain).
  *
  * Errors:
@@ -51,7 +52,7 @@ import { readFileSync } from "node:fs"
 import { rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 
-import type { PromptInjectPayload } from "@minimal-agent/core/plugin-api/types/plugin"
+import type { PromptInjectPayload, PromptSource } from "@minimal-agent/core/plugin-api/types/plugin"
 
 import { assertSafeSessionId } from "./session-id-safety.ts"
 import { defaultSessionsDir } from "./session-store.ts"
@@ -71,8 +72,11 @@ export type QueueItem = {
   submittedAt?: string
   /** Only a validated schedule can retain explicit command intent across restarts. */
   kind?: "command"
-  /** Prevent a recovered prompt from triggering another recovery after a crash. */
-  source?: "recovery" | "inject"
+  /**
+   * Where the text came from. The recovery source prevents a second recovery after a crash.
+   * Absent in a file of an older build: see {@link queueItemSource}.
+   */
+  source?: PromptSource
   /** Original editor text when the retry uses a different model-facing string. */
   retryDraft?: string
   /** Scope for ordinary injection keys. It does not identify a schedule. */
@@ -88,6 +92,22 @@ export type QueueItem = {
     /** Additional triggers after the first enqueue. */
     coalescedCount?: number
   }
+  /** A rewind holds this typed row until the next prompt of the user. Never `false`. */
+  held?: true
+}
+
+/**
+ * The source of a queue row. A row of an older build has no `source`: it is
+ * `inject` when it has an inject label or a schedule, else `user` (a guess).
+ *
+ * @param item - The queue row.
+ * @returns The saved source, or the default for a row with none.
+ */
+export function queueItemSource(
+  item: Pick<QueueItem, "source" | "injectSource" | "schedule">,
+): PromptSource {
+  if (item.source) return item.source
+  return item.injectSource !== undefined || item.schedule ? "inject" : "user"
 }
 
 function nonnegativeInteger(value: unknown): value is number {
@@ -117,11 +137,35 @@ function copySchedule(value: unknown): QueueItem["schedule"] {
   }
 }
 
-function injectionFields(item: Record<string, unknown>): Partial<QueueItem> {
+/** Each known source, and true when the user typed the text. A new source must be added here. */
+const SOURCE_IS_TYPED: Record<PromptSource, boolean> = {
+  user: true,
+  command: true,
+  expand: true,
+  recovery: false,
+  continue: false,
+  inject: false,
+}
+
+function isPromptSource(value: unknown): value is PromptSource {
+  return typeof value === "string" && Object.hasOwn(SOURCE_IS_TYPED, value)
+}
+
+// Only a typed row can wait for the user. A mark on another row would stall a
+// report or a schedule, also when a "latest" tick replaced a marked row.
+function canBeHeld(item: Record<string, unknown>): boolean {
+  if (item.schedule !== undefined || item.injectSource !== undefined) return false
+  if (item.ownTurn === true || item.kind === "command") return false
+  return !isPromptSource(item.source) || SOURCE_IS_TYPED[item.source]
+}
+
+/** The optional fields of a row, checked. The save and the load both use it. */
+function optionalFields(item: Record<string, unknown>): Partial<QueueItem> {
   const schedule = copySchedule(item.schedule)
   const { injectSource, coalesceKey } = item
   return {
-    ...(item.source === "recovery" || item.source === "inject" ? { source: item.source } : {}),
+    ...(isPromptSource(item.source) ? { source: item.source } : {}),
+    ...(item.held === true && canBeHeld(item) ? { held: true } : {}),
     ...(item.source === "recovery" &&
     !schedule &&
     injectSource === undefined &&
@@ -201,7 +245,7 @@ export function loadQueue(sid: string, dir?: string): QueueItem[] {
     out.push({
       text: obj.text,
       commitLines: lines.slice(),
-      ...injectionFields(obj),
+      ...optionalFields(obj),
       ...(submittedAt ? { submittedAt } : {}),
     })
   }
@@ -271,7 +315,7 @@ export class QueueStore {
     this.latestPending = queue.map((q) => ({
       text: q.text,
       commitLines: q.commitLines.slice(),
-      ...injectionFields(q),
+      ...optionalFields(q),
       ...(q.submittedAt ? { submittedAt: q.submittedAt } : {}),
     }))
     if (this.inFlight) return
