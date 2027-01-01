@@ -9,4 +9,9 @@
  * @module host-public/auth-strategies
  */
 
+export {
+  hasActiveCredentialRefresh,
+  type RefreshWaitNotice,
+  withRefreshWait,
+} from "../auth/active-refreshes.ts"
 export * from "../auth/auth-strategies.ts"

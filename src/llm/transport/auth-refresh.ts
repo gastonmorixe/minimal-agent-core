@@ -32,6 +32,7 @@
  * @module llm/transport/auth-refresh
  */
 
+import { refreshUntilAborted } from "../../auth/active-refreshes.ts"
 import { Severity } from "../../bus/diagnostic-bus.ts"
 import type { Diagnostics } from "../../diagnostics/hub.ts"
 import { emitTyped } from "../../diagnostics/typed.ts"
@@ -54,6 +55,8 @@ export interface AuthRefreshOptions {
   peerToken?: () => string | undefined | null
   /** Where the `auth.refresh` diagnostics go: the caller's handle (S20). */
   diagnostics: Diagnostics
+  /** The abort of the caller. It ends the wait for a refresh, not the refresh. */
+  signal?: AbortSignal
 }
 
 /** True when an error explicitly opts out of upstream OAuth 401 refresh. */
@@ -78,7 +81,7 @@ export function is401(err: unknown): boolean {
  *
  * @param makeAttempt - Fresh attempt factory; re-reads `state.auth` each call.
  * @param state - Mutable auth holder; `auth.token` is updated on refresh.
- * @param opts - Peer-token hook and the diagnostics handle.
+ * @param opts - Peer-token hook, the diagnostics handle and the abort signal.
  * @yields the attempt's text deltas.
  * @returns the successful attempt's `StreamedResponse`.
  */
@@ -134,7 +137,7 @@ export async function* withAuthRefresh(
             code: "refreshing",
           },
         )
-        const next = await auth.refresh()
+        const next = await refreshUntilAborted(auth.refresh, opts.signal)
         auth.token = next.token
         continue
       }

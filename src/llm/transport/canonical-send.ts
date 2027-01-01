@@ -476,6 +476,7 @@ export async function* canonicalAttemptFn(
         ? () => providerPeerToken(providerId, undefined, opts.credentialName)
         : undefined,
       diagnostics,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     })
 
   // Quota refresh events go to the send's `pluginEvents` port (spec S28).

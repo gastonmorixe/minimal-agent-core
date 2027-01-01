@@ -15,6 +15,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { waitForCredentialRefreshes } from "../auth/active-refreshes.ts"
 import { defaultAuthStore, resetDefaultAuthStoreForTests } from "../auth/auth-store.ts"
 import type { CanonicalEvent } from "../llm/canonical-events.ts"
 import type { Message } from "../llm/messages.ts"
@@ -57,6 +58,7 @@ describe("runCompact local summary OAuth refresh", () => {
   let remoteTokens: string[] = []
   let refreshedToken = "fresh-token"
   let onFirstRemoteCall: (() => void) | undefined
+  let onRefresh: (() => Promise<void>) | undefined
   let handle: TestProviderHandle
 
   beforeEach(() => {
@@ -69,6 +71,7 @@ describe("runCompact local summary OAuth refresh", () => {
     refreshCalls = 0
     refreshedToken = "fresh-token"
     onFirstRemoteCall = undefined
+    onRefresh = undefined
 
     const oauthLogin: OAuthLoginProvider = {
       serviceId: SERVICE,
@@ -89,6 +92,7 @@ describe("runCompact local summary OAuth refresh", () => {
       },
       async refreshCredential(secrets) {
         refreshCalls++
+        await onRefresh?.()
         return {
           credential: {
             serviceId: SERVICE,
@@ -255,6 +259,47 @@ describe("runCompact local summary OAuth refresh", () => {
     expect(refreshCalls).toBe(1)
     expect(remoteTokens).toEqual(["expired-token", "fresh-token"])
   })
+
+  for (const mode of ["local", "remote"] as const) {
+    it(`an abort during the refresh ends a ${mode} compact at once`, async () => {
+      const started = Promise.withResolvers<void>()
+      const reply = Promise.withResolvers<void>()
+      onRefresh = () => {
+        started.resolve()
+        return reply.promise
+      }
+      handle.adapter.run = async function* () {
+        throw new Error("HTTP 401: OAuth access token has expired")
+      }
+      const user = new AbortController()
+      const ended = runCompact({
+        text: COMPACT_TEST_TEXT,
+        lifecycle: NOOP_LIFECYCLE,
+        messages: Array.from({ length: 16 }, (_, i) => ({
+          role: i % 2 ? ("assistant" as const) : ("user" as const),
+          content: `m${i}`,
+        })),
+        model: "compact-oauth-model",
+        providerId: "compact-oauth-prov",
+        credentialName: CRED,
+        auth: { type: "oauth", token: "expired-token" },
+        reason: "manual",
+        mode,
+        signal: user.signal,
+      }).then(
+        () => "compacted",
+        (err: Error) => err.name,
+      )
+      await started.promise
+      user.abort()
+      expect(await Promise.race([ended, Bun.sleep(1_000).then(() => "still waits")])).toBe(
+        "AbortError",
+      )
+      reply.resolve()
+      await waitForCredentialRefreshes()
+      expect(defaultAuthStore().getSecrets(SERVICE, CRED)?.accessToken).toBe("fresh-token")
+    })
+  }
 
   it("adopts a peer-rotated stored token without a network refresh", async () => {
     // A peer process rotates the stored token while our first request is in

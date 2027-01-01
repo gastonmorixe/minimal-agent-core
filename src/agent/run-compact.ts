@@ -34,6 +34,7 @@
 
 import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 
+import { refreshUntilAborted } from "../auth/active-refreshes.ts"
 import { type AuthResult, authResultToProviderAuth } from "../auth/auth.ts"
 import { providerPeerToken, resolveStoredProviderAuth } from "../auth/auth-strategies.ts"
 import { NOOP_PLUGIN_EVENTS, type PluginEventsPort } from "../bus/plugin-events-port.ts"
@@ -778,6 +779,7 @@ async function runLocalSummary(
           authRecovery,
           entry.providerId,
           input.credentialName,
+          input.signal,
         )
       ) {
         continue
@@ -944,6 +946,7 @@ async function tryRemoteCompact(input: RunCompactInput): Promise<CompactResult |
           authRecovery,
           entry.providerId,
           input.credentialName,
+          input.signal,
         )
       ) {
         continue
@@ -1034,6 +1037,7 @@ interface CompactAuthRecovery {
  *
  * Policy (same as `withAuthRefresh`): adopt a token a peer process already
  * rotated into the store, else do one network refresh. Mutates `auth.token`.
+ * An abort of `signal` ends the wait for the refresh, not the refresh.
  *
  * @returns `true` when the caller should retry with the updated token.
  */
@@ -1043,6 +1047,7 @@ async function recoverCompactAuth401(
   state: CompactAuthRecovery,
   providerId: string,
   credentialName: string | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
   if (!is401(err) || auth.kind !== "oauth" || !auth.refresh) return false
   if (!state.triedPeerToken) {
@@ -1055,7 +1060,7 @@ async function recoverCompactAuth401(
   }
   if (!state.triedRefresh) {
     state.triedRefresh = true
-    const next = await auth.refresh()
+    const next = await refreshUntilAborted(auth.refresh, signal)
     auth.token = next.token
     return true
   }

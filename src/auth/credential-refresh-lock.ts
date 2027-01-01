@@ -13,13 +13,15 @@ import { createHash } from "node:crypto"
 
 import { acquireLock, type LockHandle } from "../infra/lockfile.ts"
 
+import { trackCredentialRefresh } from "./active-refreshes.ts"
 import { normalizeProviderId } from "./auth-store.ts"
 
 /**
  * The longest wait for the refresh of another session. A normal refresh takes
- * one or two seconds.
+ * one or two seconds. The limit of a token request in a provider plugin must
+ * stay below this wait: after it, a session refreshes without the lock.
  */
-const REFRESH_LOCK_WAIT_MS = 30_000
+export const REFRESH_LOCK_WAIT_MS = 30_000
 
 /** A lock this old has no refresh behind it: its process id is a different process now. */
 const REFRESH_LOCK_STALE_MS = 120_000
@@ -47,6 +49,9 @@ export function credentialRefreshLockPath(
  * is the smaller problem: the alternative is a session that cannot continue.
  * Thus `fn` must read the store itself and not rely on the lock.
  *
+ * While `fn` runs, the refresh is active for `waitForCredentialRefreshes`.
+ * The wait for the lock is not: no request was sent, so nothing can be lost.
+ *
  * Do not call it again for the same credential inside `fn`: the inner call
  * waits for its full `waitMs`.
  */
@@ -65,7 +70,7 @@ export async function withCredentialRefreshLock<T>(
     // For example a file system with no hard links.
   }
   try {
-    return await fn()
+    return await trackCredentialRefresh(fn())
   } finally {
     lock?.release()
   }
