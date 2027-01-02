@@ -5,7 +5,14 @@
  * budget.
  */
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -80,6 +87,41 @@ describe("SessionStore.open and the rewind hooks", () => {
     store.appendUser("hello")
     const { records } = parseLines(readFileSync(sessionFilePath(sid, dir), "utf-8"))
     expect(records.map((r) => r.kind)).toEqual(["meta", "user"])
+  })
+
+  it("sweeps what an old rewind left only with rewindSweep", () => {
+    const dir = tmp()
+    const sid = "ma-sweep-A"
+    const copySid = `${sid}-backup-01`
+    SessionStore.open({ ...baseOpenOpts, sid, dir }).appendUser("hello")
+    const meta = {
+      kind: "meta",
+      formatVersion: 1,
+      sid: copySid,
+      createdAt: "2027-01-01T00:00:00.000Z",
+      ...baseOpenOpts,
+      backup: true,
+      backupOfSid: sid,
+    }
+    const user = { kind: "user", ts: "2027-01-01T00:00:01.000Z", content: "old", id: "u1" }
+    writeFileSync(
+      sessionFilePath(copySid, dir),
+      `${JSON.stringify(meta)}\n${JSON.stringify(user)}\n`,
+    )
+    const leftover = join(dir, `${sid}.jsonl.history-edit-1-1.tmp`)
+    writeFileSync(leftover, "x\n")
+    const old = new Date(Date.now() - 61_000)
+    utimesSync(leftover, old, old)
+    const names = readdirSync(dir).sort()
+
+    for (const rewindSweep of [undefined, false]) {
+      SessionStore.open({ ...baseOpenOpts, sid, dir, existsOk: true, rewindSweep })
+      expect(readdirSync(dir).sort()).toEqual(names)
+    }
+
+    SessionStore.open({ ...baseOpenOpts, sid, dir, existsOk: true, rewindSweep: true })
+    expect(existsSync(leftover)).toBe(false)
+    expect(existsSync(join(dir, `${sid}.removed.jsonl`))).toBe(true)
   })
 
   it("a second open with existsOk changes no file and adds none", () => {

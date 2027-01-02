@@ -329,6 +329,7 @@ describe("C-02: an open after a real kill during an undo", () => {
         toolsHash: "t",
         agentVersion: "0",
         existsOk: true,
+        rewindSweep: true,
         now: () => new Date(Date.now() + 120_000),
       })
       expect(names(dir).filter((n) => n.endsWith(".tmp") || n.endsWith(".lock"))).toEqual([])

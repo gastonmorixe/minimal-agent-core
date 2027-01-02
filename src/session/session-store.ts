@@ -894,12 +894,13 @@ export class SessionStore {
      * file by another process. Default false: no path is tracked.
      */
     staleCheck?: boolean
+    /** Sweep what a crashed rewind left. It can write files. Default false. */
+    rewindSweep?: boolean
   }): SessionStore {
     const dir = opts.dir ?? defaultSessionsDir()
     mkdirSync(dir, { recursive: true })
     const store = new SessionStore(opts.sid, dir, opts.agentVersion)
-    const now = (opts.now ?? (() => new Date()))()
-    const createdAt = now.toISOString()
+    const createdAt = (opts.now?.() ?? new Date()).toISOString()
 
     const fileExists = (() => {
       try {
@@ -954,7 +955,7 @@ export class SessionStore {
     }
 
     // The sweep of rewind leftovers (a file that exists) and the stale check.
-    rewindOpenHook(store.path, opts.sid, dir, fileExists, opts.staleCheck, opts.now)
+    rewindOpenHook(store.path, opts.sid, dir, fileExists, opts)
     return store
   }
 
