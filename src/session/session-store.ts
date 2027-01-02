@@ -1133,10 +1133,9 @@ export class SessionStore {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isFile()) continue
         if (entry.name === srcJsonlBasename) continue
-        if (!entry.name.startsWith(srcPrefix)) continue
         // The lock and the temporary files of a rewind belong to the parent.
         // The sidecar `<srcSid>.removed.jsonl` is copied with the other files.
-        if (isRewindScratchFile(entry.name)) continue
+        if (!entry.name.startsWith(srcPrefix) || isRewindScratchFile(entry.name)) continue
         const suffix = entry.name.slice(opts.srcSid.length) // includes the leading "."
         const srcPath = join(dir, entry.name)
         const dstPath = join(dir, `${opts.dstSid}${suffix}`)
