@@ -69,7 +69,7 @@ import {
   type SessionRecord,
   sessionFilePath,
 } from "./session-store.ts"
-import { adoptPath, sameFileIdentity } from "./session-writer-guard.ts"
+import { adoptPath, type FileIdentity, sameFileIdentity } from "./session-writer-guard.ts"
 
 /** The reason why a rewind or an undo was refused. */
 export type RewindFailureCode =
@@ -498,6 +498,9 @@ export function writeSavedCopy(
  * @param lines - The new lines of the file, each with no newline
  * @param readSize - The size of the file in bytes at the read
  * @param deps - The injected parts
+ * @param expect - The identity of the file of the read. With it, a file that
+ *   another process replaced after the read gives `changed`, also with the
+ *   same size. The caller keeps its handle of the read open until the return
  * @returns `lateLines`: each complete record line after `readSize` in the old
  *   file. `changed` when the file is not the file of the read any more
  */
@@ -506,8 +509,9 @@ export function replaceActiveFile(
   lines: readonly string[],
   readSize: number,
   deps: RewindDeps,
+  expect?: FileIdentity,
 ): { ok: true; lateLines: string[] } | { ok: false; code: "changed" | "write_failed" } {
-  return replaceFile(path, lines, readSize, deps)
+  return replaceFile(path, lines, readSize, deps, undefined, expect)
 }
 
 /**
@@ -522,6 +526,7 @@ function replaceFile(
   readSize: number,
   deps: RewindDeps,
   readFd?: number,
+  expect?: FileIdentity,
 ): { ok: true; lateLines: string[] } | { ok: false; code: "changed" | "write_failed" } {
   let old: number
   if (readFd === undefined) {
@@ -551,7 +556,10 @@ function replaceFile(
       const atPath = statSync(path)
       const opened = fstatSync(old)
       same =
-        atPath.size === readSize && opened.size === readSize && sameFileIdentity(atPath, opened)
+        atPath.size === readSize &&
+        opened.size === readSize &&
+        sameFileIdentity(atPath, opened) &&
+        (expect === undefined || sameFileIdentity(atPath, expect))
     } catch {
       remove(tmp)
       return { ok: false, code: "write_failed" }
