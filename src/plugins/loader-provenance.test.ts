@@ -170,8 +170,16 @@ describe("PluginLoader / prompt provenance and tool owners", () => {
     expect(owners.get("dyn_tool")).toEqual({
       pluginId: "ctx_frag",
       packageDir: join(PLUGINS, "ctx_frag"),
+      dynamicSource: PROV_HOME,
     })
     expect(owners.has("Bash")).toBe(false)
+  })
+
+  it("loadedPackages has the display name of each manifest", async () => {
+    const loader = await loadFixture()
+    const names = new Map(loader.loadedPackages().map((p) => [p.id, p.name]))
+    expect(names.get("prov-tool")).toBe("prov-tool")
+    expect(names.get("ctx_frag")).toBe("ctx_frag")
   })
 
   it("provenance is undefined before getPromptBlocksAsync and set after", async () => {

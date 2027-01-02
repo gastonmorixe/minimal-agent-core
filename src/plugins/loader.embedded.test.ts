@@ -130,7 +130,14 @@ describe("embedded plugin table", () => {
     )
     if (loader.loadedPackages().length === 0) throw new Error(logs.join("\n"))
     expect(withoutFixture(loader.loadedPackages())).toEqual([
-      { id: "ma-emb", packageDir: pkgDir, capabilities: [], permissions: [], sidebandKinds: [] },
+      {
+        id: "ma-emb",
+        name: "Emb",
+        packageDir: pkgDir,
+        capabilities: [],
+        permissions: [],
+        sidebandKinds: [],
+      },
     ])
     expect(loader.hasTool("emb_echo")).toBe(true)
 
@@ -186,6 +193,7 @@ describe("embedded plugin table", () => {
     expect(withoutFixture(loader.loadedPackages())).toEqual([
       {
         id: "ma-emb",
+        name: "Emb",
         packageDir: join(userRoot, "ma-emb-plugin"),
         capabilities: [],
         permissions: [],

@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2027-01-02T00:55:48-05:00"
+updated-at: "2027-01-02T06:18:59-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-02-tool-owner-source"
+    type: feat
+    status: unreleased
+    detail: "Additive. PluginLoader.loadedPackages() gives the display name of each plugin. PluginLoader.toolOwners() gives dynamicSource for a tool that a plugin registered at run time: the entryAbsolute of its handler, which is the skill folder for a skill tool. A host can then group tools by plugin and by skill."
   - id: "2027-01-02-overflow-recovery"
     type: fix
     status: unreleased

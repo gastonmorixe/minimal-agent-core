@@ -665,6 +665,8 @@ export function emptySidebandRegistry(): LoadedSidebandRegistry {
 /** One accepted plugin package, as `PluginLoader.loadedPackages()` gives it. */
 export interface LoadedPackage {
   readonly id: string
+  /** The display `name` of the validated manifest. */
+  readonly name: string
   readonly packageDir: string
   /** The `capabilities` of the validated manifest. */
   readonly capabilities: readonly string[]
@@ -694,6 +696,7 @@ export function loadedPackagesOf(
     }
     return {
       id,
+      name: p.manifest.name,
       packageDir: p.packageDir,
       capabilities: Object.freeze([...(p.manifest.capabilities ?? [])]),
       permissions: Object.freeze([...(p.manifest.permissions ?? [])]),

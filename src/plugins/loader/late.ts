@@ -56,6 +56,9 @@ import type {
 import { pluginToolDefinitionFromTrigger } from "./helpers.ts"
 import type { ToolOwner } from "./prompt-blocks.ts"
 
+/** The handlers that {@link addDynamicTools} added, to tell them from manifest tools. */
+const dynamicHandlers = new WeakSet<ResolvedHandler>()
+
 /**
  * Map each plugin tool name to its owner plugin. Reads `pkg.handlers`, so
  * it holds the canonical names (set at load) and the dynamic tools
@@ -67,7 +70,12 @@ export function collectToolOwners(plugins: readonly LoadedPlugin[]): Map<string,
     for (const h of pkg.handlers) {
       if (h.definition.trigger.type !== "tool") continue
       const name = h.definition.trigger.tool.name
-      if (!out.has(name)) out.set(name, { pluginId: pkg.manifest.id, packageDir: pkg.packageDir })
+      if (out.has(name)) continue
+      out.set(name, {
+        pluginId: pkg.manifest.id,
+        packageDir: pkg.packageDir,
+        ...(dynamicHandlers.has(h) ? { dynamicSource: h.entryAbsolute } : {}),
+      })
     }
   }
   return out
@@ -113,6 +121,7 @@ export function addDynamicTools(
       )
     }
     toolIndex.set(name, h)
+    dynamicHandlers.add(h)
     const pkg = plugins.find((p) => p.manifest.id === pluginId)
     if (pkg) pkg.handlers.push(h)
   }

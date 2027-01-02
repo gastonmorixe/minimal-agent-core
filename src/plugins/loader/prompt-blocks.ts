@@ -87,6 +87,11 @@ export interface ToolOwner {
   readonly pluginId: string
   /** Absolute package directory of that plugin. */
   readonly packageDir: string
+  /**
+   * Only for a tool that the plugin registered at run time: the
+   * `entryAbsolute` of its handler. For a skill tool it is the skill folder.
+   */
+  readonly dynamicSource?: string
 }
 
 /**
