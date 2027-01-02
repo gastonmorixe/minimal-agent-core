@@ -6,7 +6,7 @@
  * @module session/append-jsonl-line
  */
 
-import { closeSync, constants, fstatSync, openSync, readSync, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs"
 
 import {
   type FileIdentity,
@@ -31,10 +31,19 @@ const APPEND_EXISTING = constants.O_RDWR | constants.O_APPEND
  * @param line - Serialized JSON record without a trailing newline
  * @param expect - The identity that the opened file must have (the stale
  *   check). Absent: no check, and a file that is not there is made.
+ * @param beforeWrite - Test hook: runs after the check of the opened file and
+ *   before the write
  * @throws SessionRewoundElsewhereError when the opened file differs from
- *   `expect`, or when the file is gone. Then nothing is written or made.
+ *   `expect`, or when the file is gone. Then nothing is written or made. Also
+ *   when another process replaced the file during the write: the line is then
+ *   in the old file, and the file at `path` does not have it.
  */
-export function appendJsonlLine(path: string, line: string, expect?: FileIdentity): void {
+export function appendJsonlLine(
+  path: string,
+  line: string,
+  expect?: FileIdentity,
+  beforeWrite?: () => void,
+): void {
   const fd = expect ? openExisting(path) : openSync(path, "a+")
   try {
     let prefix = ""
@@ -48,6 +57,7 @@ export function appendJsonlLine(path: string, line: string, expect?: FileIdentit
         prefix = "\n"
       }
     }
+    beforeWrite?.()
     const data = Buffer.from(`${prefix}${line}\n`, "utf8")
     let offset = 0
     while (offset < data.length) {
@@ -57,8 +67,20 @@ export function appendJsonlLine(path: string, line: string, expect?: FileIdentit
       }
       offset += written
     }
+    // A rewind of another process can come between the check and the write.
+    if (expect && isReplaced(path, expect)) throw new SessionRewoundElsewhereError()
   } finally {
     closeSync(fd)
+  }
+}
+
+/** True when the file at `path` is gone or is another file. A failed `stat` is no answer. */
+function isReplaced(path: string, expect: FileIdentity): boolean {
+  try {
+    const now = statSync(path, { throwIfNoEntry: false })
+    return now === undefined || !sameFileIdentity(now, expect)
+  } catch {
+    return false
   }
 }
 

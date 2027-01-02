@@ -272,6 +272,27 @@ describe("the guard functions", () => {
     expect(readFileSync(path, "utf8")).toBe('{"to\n{"a":1}\n')
   })
 
+  it("appendJsonlLine throws when the file is replaced between its check and its write", () => {
+    const path = join(tmp(), "a.jsonl")
+    writeFileSync(path, "{}\n")
+    const { dev, ino } = statSync(path)
+    const append = (beforeWrite: () => void) => () =>
+      appendJsonlLine(path, '{"a":1}', { dev, ino }, beforeWrite)
+    // The line goes to the old file, which has no name now: the caller must know it.
+    expect(append(() => replaceFile(path))).toThrow(SessionRewoundElsewhereError)
+    expect(readFileSync(path, "utf8")).toBe("{}\n")
+  })
+
+  it("appendJsonlLine throws when the file goes away between its check and its write", () => {
+    const path = join(tmp(), "a.jsonl")
+    writeFileSync(path, "{}\n")
+    const { dev, ino } = statSync(path)
+    expect(() => appendJsonlLine(path, '{"a":1}', { dev, ino }, () => unlinkSync(path))).toThrow(
+      SessionRewoundElsewhereError,
+    )
+    expect(existsSync(path)).toBe(false)
+  })
+
   it("trackPath and adoptPath never throw, and adoptPath tracks no new path", () => {
     const dir = tmp()
     const absent = join(dir, "absent.jsonl")

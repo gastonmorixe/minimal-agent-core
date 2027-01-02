@@ -25,19 +25,15 @@ import {
   appendFileSync,
   closeSync,
   fstatSync,
-  fsyncSync,
   openSync,
   readdirSync,
   readFileSync,
   readSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
 
-import { processDiagnostics } from "../diagnostics/hub.ts"
-import { currentDiagnosticsScope } from "../diagnostics/run-scope.ts"
 import type { Message } from "../llm/messages.ts"
 
 import {
@@ -68,6 +64,13 @@ import {
   withRewindLock,
   writeSavedCopy,
 } from "./session-rewind.ts"
+import {
+  isProcessRecord,
+  type RecordLine as Line,
+  saveLateLines,
+  targetAfterUndo,
+  warnLate,
+} from "./session-rewind-lines.ts"
 import {
   defaultSessionsDir,
   indexFilePath,
@@ -237,9 +240,15 @@ function restoreRead(
   // The try: what the undo takes out of the chat.
   const tried = records.slice(auditIndex + 1).filter(isChat)
   const counts = input.removed ? cleanCounts(input.removed.counts) : countRecords(tried)
+  const at = clock(deps).toISOString()
+  // An undo changes the chat, not the target: the file must name the target of now.
+  const restored = copy.map((l) => l.record)
+  const target = targetAfterUndo(records, restored, meta, at)
   let modelMessages: Message[]
   try {
-    modelMessages = repairMessages(foldRecordsForModel([meta, ...copy.map((l) => l.record)]))
+    modelMessages = repairMessages(
+      foldRecordsForModel([meta, ...restored, ...(target ? [target] : [])]),
+    )
   } catch (err) {
     return fail("copy_missing", `the removed chat is damaged: ${text(err)}`)
   }
@@ -249,7 +258,6 @@ function restoreRead(
   if (refusal) return refusal
 
   // Step 4: the saved copy of the present chat.
-  const at = clock(deps).toISOString()
   let saved: { removedChatId: string; bytes: number }
   try {
     saved = writeSavedCopy(records, input.sid, dir, at)
@@ -284,7 +292,8 @@ function restoreRead(
   deps.fault?.(5)
 
   // Steps 6 to 8: the active meta, the removed chat, the process records of
-  // the active file (a saved copy has none), and the audit record.
+  // the active file (a saved copy has none), the target of now when the removed
+  // chat ends on another one, and the audit record.
   const audit: HistoryRestoreRecord = {
     kind: "history_restore",
     ts: at,
@@ -297,6 +306,7 @@ function restoreRead(
     metaLine.raw,
     ...copy.map((l) => l.raw),
     ...active.filter((l) => isProcessRecord(l.record)).map((l) => l.raw),
+    ...(target ? [JSON.stringify(target)] : []),
     JSON.stringify(audit),
   ]
   const replaced = replaceActiveFile(path, newLines, buf.length, deps, fstatSync(fd))
@@ -316,7 +326,7 @@ function restoreRead(
   if (replaced.lateLines.length > 0) keepLateLines(dir, input.sid, line, replaced.lateLines, late)
   appendSharedIndex(meta, saved.removedChatId, input.sid, dir, at)
   const before = toolUseIds([...records, ...late])
-  const after = toolUseIds(copy.map((l) => l.record))
+  const after = toolUseIds(restored)
   const beforeSet = new Set(before)
   const afterSet = new Set(after)
   return {
@@ -329,12 +339,6 @@ function restoreRead(
     removedToolUseIds: before.filter((id) => !afterSet.has(id)),
     restoredToolUseIds: after.filter((id) => !beforeSet.has(id)),
   }
-}
-
-/** One line of a session file that is a record, with its exact text. */
-interface Line {
-  raw: string
-  record: SessionRecord
 }
 
 /** The record lines of a text. `bad` is the number of lines that are not a record. */
@@ -420,16 +424,10 @@ function keepLateLines(
   lateLines: readonly string[],
   late: readonly SessionRecord[],
 ): void {
+  const act = `An undo of session ${sid}`
+  const bytes = saveLateLines(dir, line.removedChatId, lateLines, act)
+  if (bytes === null) return
   try {
-    const fd = openSync(join(dir, `${line.removedChatId}.jsonl`), "a")
-    let bytes: number
-    try {
-      writeFileSync(fd, `${lateLines.join("\n")}\n`)
-      fsyncSync(fd)
-      bytes = fstatSync(fd).size
-    } finally {
-      closeSync(fd)
-    }
     if (late.length === 0) {
       appendRemovedLine(sid, dir, { ...line, bytes })
       return
@@ -450,16 +448,10 @@ function keepLateLines(
       }),
     )
   } catch (err) {
-    // The late lines can be in no file now. Tell it: this must never be silent.
-    try {
-      const diagnostics = currentDiagnosticsScope() ?? processDiagnostics()
-      diagnostics.warn(
-        "session-rewind.late-lines-not-saved",
-        `An undo of session ${sid} could not add ${lateLines.length} late line(s) of another process to the saved copy ${line.removedChatId} (${text(err)}).`,
-      )
-    } catch {
-      // The undo is done: no error after the rename can go to the caller.
-    }
+    // The lines are in the copy. Only the counts of its row are old.
+    warnLate(
+      `${act} saved late lines in ${line.removedChatId}, but not their counts (${text(err)}).`,
+    )
   }
 }
 
@@ -675,11 +667,6 @@ function asRow(line: RemovedChatInfo): RemovedChatInfo {
 
 function isAudit(r: SessionRecord): boolean {
   return r.kind === "history_edit" || r.kind === "history_restore"
-}
-
-/** A record about a process. It belongs to the session file, not to a chat. */
-function isProcessRecord(r: SessionRecord): boolean {
-  return r.kind === "attach" || r.kind === "detach"
 }
 
 function isChat(r: SessionRecord): boolean {

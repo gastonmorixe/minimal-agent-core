@@ -9,7 +9,8 @@
  * 3. Ask the host (`beforeWrite`, synchronous).
  * 4. Write the saved copy `<sid>-backup-NN.jsonl` with `wx`, then fsync.
  * 5. Append the line of the copy to the sidecar, then fsync.
- * 6. Write the temporary file (the prefix and the audit record), then fsync.
+ * 6. Write the temporary file, then fsync: the prefix, the lines of the cut
+ *    part that stay (`session-rewind-lines.ts`), and the audit record.
  * 7. `stat` the active file: another size gives `changed`.
  * 8. `rename` the temporary file to the active file. Then move each line that
  *    another process appended in the meantime to the saved copy.
@@ -41,8 +42,6 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { processDiagnostics } from "../diagnostics/hub.ts"
-import { currentDiagnosticsScope } from "../diagnostics/run-scope.ts"
 import { isProcessAlive } from "../infra/lockfile.ts"
 import type { Message } from "../llm/messages.ts"
 
@@ -61,6 +60,7 @@ import type {
   RewindNote,
 } from "./rewind-records.ts"
 import { foldRecordsForModel, repairMessages } from "./session-restore.ts"
+import { isProcessRecord, linesThatStay, saveLateLines, warnLate } from "./session-rewind-lines.ts"
 import {
   defaultSessionsDir,
   indexFilePath,
@@ -248,12 +248,22 @@ function rewindRead(
     return { ...fail("changed", "the chat changed after it was read"), now: tail }
   const meta = records.find((r): r is MetaRecord => r.kind === "meta")
   if (!meta) return fail("save_failed", "the session has no meta record, so no copy can be saved")
-  const removedTail = records.slice(targetIndex)
+  // A process record of the cut part stays in the file, so it is not removed.
+  const removedTail = records.slice(targetIndex).filter((r) => !isProcessRecord(r))
   const counts = input.removed ? cleanCounts(input.removed.counts) : countRemoved(removedTail)
   // The note goes into the audit record. It must serialize before a byte is written.
   const note = plainNote(input.note)
   if (note === null) return fail("invalid_input", "the note of the rewind is not plain data")
-  const modelMessages = repairMessages(foldRecordsForModel(records.slice(0, targetIndex)))
+  // The file after the cut, without its audit record: each line before the line
+  // of the target with its exact bytes, then the lines of the cut part that stay.
+  const cut = records.slice(targetIndex).map((record, i) => ({
+    raw: lines[lineOf[targetIndex + i] ?? -1] ?? JSON.stringify(record),
+    record,
+  }))
+  const kept = [...lines.slice(0, lineOf[targetIndex]), ...linesThatStay(cut)]
+  // Fold what a resume will read. It parses the lines again, because the fold
+  // can add a tool result to a user record, and `records` go to the saved copy.
+  const modelMessages = repairMessages(foldRecordsForModel(parseLines(kept.join("\n")).records))
 
   // Step 3: the host check. No byte is written before it.
   const refusal = askHost(deps, {
@@ -308,9 +318,7 @@ function rewindRead(
     removed: counts,
   }
   if (note) audit.notePending = note
-  // The prefix is each line before the line of the target, with its exact bytes.
-  const newLines = [...lines.slice(0, lineOf[targetIndex]), JSON.stringify(audit)]
-  const replaced = replaceFile(path, newLines, readSize, deps, read.fd)
+  const replaced = replaceFile(path, [...kept, JSON.stringify(audit)], readSize, deps, read.fd)
   if (!replaced.ok) {
     // The act is refused: the active file still holds the full chat, and no
     // record names the new copy. This is the only delete of a copy file.
@@ -638,7 +646,10 @@ function releaseLock(lock: string, mine: string): void {
  * Limit: 2 processes that find the same stale lock in the same instant can
  * both take it. The second read below makes that window small. Each of the 2
  * acts then saves a full copy from its own read before its cut, and step 7
- * refuses the act that sees the rename of the other. So no chat is lost.
+ * refuses the act that sees the rename of the other. One very small loss stays
+ * possible: one act ends, and its process appends a new record, while the
+ * other act is between the `stat` of step 7 and the `rename` of step 8. That
+ * rename then replaces the file with the new record, and no copy has it.
  */
 function removeStaleLock(lock: string, deps: RewindDeps): boolean {
   const seen = readText(lock)
@@ -846,17 +857,10 @@ function keepLateLines(
   lateLines: readonly string[],
   late: readonly SessionRecord[],
 ): void {
+  const act = `A rewind of session ${sid}`
+  const bytes = saveLateLines(dir, line.removedChatId, lateLines, act)
+  if (bytes === null) return
   try {
-    const path = join(dir, `${line.removedChatId}.jsonl`)
-    const fd = openSync(path, "a")
-    let bytes: number
-    try {
-      writeAll(fd, Buffer.from(`${lateLines.join("\n")}\n`, "utf8"))
-      fsyncSync(fd)
-      bytes = fstatSync(fd).size
-    } finally {
-      closeSync(fd)
-    }
     const more = countRemoved(late)
     appendRemovedLine(sid, dir, {
       ...line,
@@ -867,16 +871,10 @@ function keepLateLines(
       bytes,
     })
   } catch (err) {
-    // The late lines can be in no file now. Tell it: this must never be silent.
-    try {
-      const diagnostics = currentDiagnosticsScope() ?? processDiagnostics()
-      diagnostics.warn(
-        "session-rewind.late-lines-not-saved",
-        `A rewind of session ${sid} could not add ${lateLines.length} late line(s) of another process to the saved copy ${line.removedChatId} (${text(err)}).`,
-      )
-    } catch {
-      // The chat is cut: no error after the rename can go to the caller.
-    }
+    // The lines are in the copy. Only the counts of its row are old.
+    warnLate(
+      `${act} saved late lines in ${line.removedChatId}, but not their counts (${text(err)}).`,
+    )
   }
 }
 
@@ -974,7 +972,7 @@ function copyNumber(sid: string, id: unknown): number {
 }
 
 function inCopy(r: SessionRecord): boolean {
-  return r.kind !== "meta" && r.kind !== "attach" && r.kind !== "detach"
+  return r.kind !== "meta" && !isProcessRecord(r)
 }
 
 function writeAll(fd: number, data: Uint8Array): void {

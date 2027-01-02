@@ -303,6 +303,47 @@ describe("C-01: a crash after a step of the transaction", () => {
   })
 })
 
+describe("C-01: a crash, with an attach and a target_switch in the cut part", () => {
+  const attached = line({ kind: "attach", ts: ts(7), pid: 2, startTime: "y", hostname: "h" })
+  const switched = line({
+    kind: "target_switch",
+    ts: ts(8),
+    providerId: "p",
+    model: "other",
+    discardedThinking: true,
+  })
+
+  /** The fixture, with the 2 records after `reply 2`. The counts of `EXPECT` do not change. */
+  function resumedSession(): Fixture {
+    const f = session()
+    f.lines.splice(9, 0, attached, switched)
+    f.full = `${f.lines.join("\n")}\n`
+    writeFileSync(f.path, f.full)
+    return f
+  }
+
+  it.each([4, 5, 6, 7, 8] as const)(
+    "step %i: the full chat, or the cut chat with the 2 records, and never a part",
+    (step) => {
+      const f = resumedSession()
+      crashAfter(f, step)
+      const active = readFileSync(f.path, "utf8")
+      if (step < 8) {
+        expect(active).toBe(f.full)
+      } else {
+        // The 2 lines are in the same replace as the cut, with their exact bytes.
+        const head = `${f.prefix}${attached}\n${switched}\n`
+        expect(active.startsWith(head)).toBe(true)
+        const rest = active.slice(head.length).split("\n").filter(Boolean)
+        expect(rest.length).toBe(1)
+        expect(JSON.parse(rest[0] ?? "")).toMatchObject({ kind: "history_edit" })
+      }
+      // The copy has the full chat, with the switch and with no process record.
+      expectCopyIsFullChat(f)
+    },
+  )
+})
+
 // ---------------------------------------------------------------------------
 // C-03
 // ---------------------------------------------------------------------------

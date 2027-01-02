@@ -641,7 +641,12 @@ export interface HistoryDidRewindPayload {
   kind: "rewind" | "undo"
   /** The first removed prompt. Absent for an undo. */
   targetUserId?: string
-  /** The timestamp of the act. */
+  /**
+   * The place of the cut in chat time, not the time of the act. For a rewind:
+   * the timestamp of the first removed prompt. For an undo: the timestamp of
+   * the first record after the last rewind or undo, or the time of the act
+   * when there is none.
+   */
   cutTs: string
   /** The id of the saved copy of the chat before the act. */
   removedChatId: string
