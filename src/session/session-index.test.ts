@@ -82,17 +82,44 @@ describe("matchSidPrefix", () => {
     })
   })
 
-  test("a session and its backup make the short prefix ambiguous, and the full sid resolves", () => {
+  describe("saved copies", () => {
     const primary = rec("0a1b2c3d-1111-4222-8333-444455556666")
-    const backup = { ...rec("0a1b2c3d-1111-4222-8333-444455556666-backup-01"), backup: true }
-    expect(matchSidPrefix("0a1b2c3d", [primary, backup])).toEqual({
-      kind: "ambiguous",
-      prefix: "0a1b2c3d",
-      matches: [primary, backup],
+    const copy = (n: string): IndexRecord => ({
+      ...rec(`${primary.sid}-backup-${n}`),
+      backup: true,
     })
-    expect(matchSidPrefix(primary.sid, [primary, backup])).toEqual({
-      kind: "resolved",
-      sid: primary.sid,
+    const copies = [copy("01"), copy("02")]
+    const all = [primary, ...copies]
+
+    test("a short id and the full sid resolve to the session, not to its copies", () => {
+      const session = { kind: "resolved", sid: primary.sid } as const
+      expect(matchSidPrefix("0a1b2c3d", all)).toEqual(session)
+      expect(matchSidPrefix(primary.sid, all)).toEqual(session)
+    })
+
+    test("with no line for the session, its full sid does not resolve to a copy", () => {
+      const unchanged = { kind: "resolved", sid: primary.sid } as const
+      expect(matchSidPrefix(primary.sid, [copy("01")])).toEqual(unchanged)
+      expect(matchSidPrefix(primary.sid, copies)).toEqual(unchanged)
+    })
+
+    test("a target with `-backup-` finds a copy: the full id, a prefix, and an ambiguous prefix", () => {
+      const resolved = { kind: "resolved", sid: `${primary.sid}-backup-02` } as const
+      expect(matchSidPrefix(resolved.sid, all)).toEqual(resolved)
+      expect(matchSidPrefix(`${primary.sid}-BACKUP-02`, all)).toEqual(resolved)
+      const first = { kind: "resolved", sid: `${primary.sid}-backup-01` } as const
+      expect(matchSidPrefix(`${primary.sid}-backup-`, [primary, copy("01")])).toEqual(first)
+      const prefix = `${primary.sid}-backup-`
+      expect(matchSidPrefix(prefix, all)).toEqual({ kind: "ambiguous", prefix, matches: copies })
+    })
+
+    test("2 sessions with one prefix stay ambiguous, and no copy is in the matches", () => {
+      const other = rec("0a1b2c3d-9999-4222-8333-444455556666")
+      expect(matchSidPrefix("0a1b2c3d", [...all, other])).toEqual({
+        kind: "ambiguous",
+        prefix: "0a1b2c3d",
+        matches: [primary, other],
+      })
     })
   })
 

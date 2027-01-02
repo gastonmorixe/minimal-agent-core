@@ -322,10 +322,16 @@ export type SidPrefixMatch =
  * - No prefix match -\> `resolved` with the target unchanged (pass-through so
  *   the caller's downstream lookup can produce a specific "no such session"
  *   error).
+ * - A saved copy (`backup: true`, id `<sid>-backup-NN`) matches only a target
+ *   that contains `-backup-`. So the short id of a session stays good after a
+ *   rewind, and the id of a session never resolves to one of its copies.
  */
 export function matchSidPrefix(target: string, records: readonly IndexRecord[]): SidPrefixMatch {
   const needle = target.toLowerCase()
-  const matches = records.filter((e) => e.sid.toLowerCase().startsWith(needle))
+  const wantsCopy = needle.includes("-backup-")
+  const matches = records.filter(
+    (e) => (wantsCopy || !e.backup) && e.sid.toLowerCase().startsWith(needle),
+  )
   if (matches.length === 1) return { kind: "resolved", sid: matches[0].sid }
   if (matches.length > 1) {
     const exact = matches.find((e) => e.sid.toLowerCase() === needle)
