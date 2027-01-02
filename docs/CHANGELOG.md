@@ -4,9 +4,13 @@ title: "Changelog"
 type: changelog
 status: living
 created-at: "2026-05-01T00:00:00-0400"
-updated-at: "2027-01-01T16:30:53-05:00"
+updated-at: "2027-01-02T00:55:48-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-02-overflow-recovery"
+    type: fix
+    status: unreleased
+    detail: "Context recovery excludes marked attachments from retry text. In-place retries require fewer messages or a smaller payload. Rollback covers unanswered retries across local overflow checkpoints. Queue snapshots keep retry and wake metadata."
   - id: "2027-01-01-attachment-delivery"
     type: fix
     status: unreleased

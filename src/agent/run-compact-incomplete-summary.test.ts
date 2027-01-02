@@ -321,9 +321,10 @@ describe("AgentCore: a cut summary in a session with a full context", () => {
     // One send, one recovery compaction, one more send. Then the turn stops.
     expect(counter.sends).toBe(2)
     expect(summaries.calls).toBe(1)
-    // The next prompt ends too.
+    // The next overflow keeps the same checkpoint and tail. No resend
+    // is useful when neither message count nor payload size decreased.
     expect((await drain(agent.run("again"))).outcome).toBe("waiting")
-    expect(counter.sends).toBe(4)
+    expect(counter.sends).toBe(3)
     expect(summaries.calls).toBe(2)
   }, 60_000)
 

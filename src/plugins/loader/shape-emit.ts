@@ -65,8 +65,15 @@ export function createShapeAwareEmit(
         if (source !== undefined && typeof source !== "string") return
         if (sessionId !== undefined && typeof sessionId !== "string") return
         if (ownTurn !== undefined && typeof ownTurn !== "boolean") return
+        const coalesceKey: unknown = fields.coalesceKey?.value
+        const keyed =
+          source?.trim() &&
+          typeof coalesceKey === "string" &&
+          coalesceKey.length <= 128 &&
+          coalesceKey.trim()
         bus.emit(chan, {
           text,
+          ...(keyed && { coalesceKey }),
           ...(source !== undefined && { source }),
           ...(sessionId !== undefined && { sessionId }),
           ...(ownTurn !== undefined && { ownTurn }),

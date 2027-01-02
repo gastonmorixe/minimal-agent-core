@@ -75,6 +75,39 @@ describe("QueueStore.save", () => {
     expect(loadQueue("scheduled", dir)).toEqual(expected)
   })
 
+  it("keeps recovery and valid ordinary injection keys on save and load", async () => {
+    const dir = tmp()
+    const store = new QueueStore("keys", { dir })
+    const notice = { ...Q("notice"), injectSource: "notify" }
+    const keyed = { ...notice, coalesceKey: "x".repeat(128) }
+    const recovery = { ...Q("retry"), source: "recovery", retryDraft: "typed" } as const
+    const schedule = { id: "a", instanceKey: "key", delivery: "all", triggeredAt: 1 } as const
+    const rows = [
+      keyed,
+      recovery,
+      { ...Q("plain"), source: "user", coalesceKey: "key" },
+      { ...notice, coalesceKey: " " },
+      { ...notice, coalesceKey: `${keyed.coalesceKey}x` },
+      { ...keyed, injectSource: " " },
+      { ...keyed, schedule },
+    ]
+    const expected = [
+      keyed,
+      recovery,
+      Q("plain"),
+      notice,
+      notice,
+      { ...notice, injectSource: " " },
+      { ...notice, schedule },
+    ]
+    store.save(rows)
+    await waitQuiet(store)
+    const path = queueFilePath("keys", dir)
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(expected)
+    writeFileSync(path, JSON.stringify(rows))
+    expect(loadQueue("keys", dir)).toEqual(expected)
+  })
+
   it("persists command intent only for validated scheduled rows", async () => {
     const dir = tmp()
     const store = new QueueStore("commands", { dir })

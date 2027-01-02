@@ -88,6 +88,8 @@ export interface CompactStats {
   /** Optional token estimates when the caller computed them. */
   tokensBefore?: number
   tokensAfter?: number
+  /** Change in history text bytes on overflow. Positive means the rewrite saved space. */
+  bytesSaved?: number
   /**
    * When `kind === "local"` because remote compact failed or was
    * unavailable, the facts of the cause (row c7). Core holds no text: a
@@ -471,8 +473,10 @@ export function extractPendingUserText(messages: Message[]): string | null {
   }
   if (typeof last.content === "string") return last.content
   if (!Array.isArray(last.content)) return null
+  // A retry is a new submit. Never turn a runtime attachment into user input.
+  // Match the metadata, not tag-shaped text that the user might have typed.
   const parts = last.content
-    .filter((b): b is { type: "text"; text: string } => b.type === "text")
+    .filter((b): b is { type: "text"; text: string } => b.type === "text" && !b.sideband)
     .map((b) => b.text)
   const text = parts.join("\n").trim()
   return text.length > 0 ? text : null
@@ -511,6 +515,25 @@ function summaryBody(m: Message): string {
       return `[${b.type}]`
     })
     .join("\n")
+}
+
+/**
+ * Require a smaller context before resending a rejected request. The host
+ * requeues the prompt, unlike the SDK that retries the compacted history.
+ * Older hosts can supply only token estimates or message counts.
+ */
+export function compactReducedContext(
+  stats: Pick<
+    CompactStats,
+    "bytesSaved" | "tokensBefore" | "tokensAfter" | "messagesBefore" | "messagesAfter"
+  >,
+  retryText = "",
+): boolean {
+  if (stats.bytesSaved !== undefined) return stats.bytesSaved > Buffer.byteLength(retryText)
+  if (stats.tokensBefore !== undefined && stats.tokensAfter !== undefined) {
+    return stats.tokensAfter < stats.tokensBefore
+  }
+  return stats.messagesAfter < stats.messagesBefore
 }
 
 /**

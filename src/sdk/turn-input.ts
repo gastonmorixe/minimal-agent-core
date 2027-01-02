@@ -24,6 +24,12 @@ export class TurnInput {
 
   /** A retry can keep the previous input. Only settle blocks that left history or got an answer. */
   reconcile(messages: readonly Message[], answered = false): void {
+    // An answer closes the whole pending input, even with no receipts.
+    // This includes a completed empty turn, not an intermediate empty reply.
+    if (answered) {
+      this.blocks = []
+      this.ids = []
+    }
     if (!this.receipts.size) return
     for (const [block, settle] of this.receipts) {
       const retained = messages.some(
@@ -55,8 +61,12 @@ export class TurnInput {
     record: ContentBlock[],
     store: Pick<SessionPersistence, "appendUser" | "appendUserRollback"> | null | undefined,
   ): void {
-    this.blocks = []
-    this.ids = []
+    // A retry can extend an unanswered turn. Its rollback must cover both
+    // inputs, by block identity in memory and by record id on disk.
+    if (this.pending) {
+      this.blocks = []
+      this.ids = []
+    }
     if (store && record.length > 0 && this.pending && store.appendUserRollback) {
       store.appendUserRollback(this.pending)
       this.pending = null

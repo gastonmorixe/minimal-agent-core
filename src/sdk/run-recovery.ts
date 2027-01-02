@@ -11,6 +11,7 @@
  * @module sdk/run-recovery
  */
 
+import { type CompactStats, compactReducedContext } from "../agent/context-compact.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
 import { emptyReplyWait, noteRecoveryFailed, waitBeforeRetry } from "../llm/transport/retry.ts"
 import {
@@ -38,7 +39,7 @@ export interface RetryStatus {
 /** What the steps need from the core. */
 export interface RecoveryHost {
   emitStatus(status: RetryStatus): void
-  compact(opts: { reason: "exceeded" }): Promise<unknown>
+  compact(opts: { reason: "exceeded" }): Promise<CompactStats>
   policy: RetryPolicyOptions
   /** The core's diagnostics handle (S20). */
   diagnostics: Diagnostics
@@ -60,8 +61,10 @@ export async function recover(
       return true
     case "compact":
       try {
-        await host.compact({ reason: "exceeded" })
-        return true
+        const stats = await host.compact({ reason: "exceeded" })
+        // A provider can reject the message count alone. The SDK retries
+        // in place once per round, without appending another user prompt.
+        return stats.messagesAfter < stats.messagesBefore || compactReducedContext(stats)
       } catch (err) {
         noteRecoveryFailed(host.diagnostics, action, error.cause, err)
         return false

@@ -157,7 +157,13 @@ describe("the hooks and the recovery still run", () => {
     const reasons: unknown[] = []
     t.core.compact = async (opts) => {
       reasons.push(opts?.reason)
-      return { kind: "local" } as Awaited<ReturnType<AgentCore["compact"]>>
+      return {
+        reason: "exceeded",
+        kind: "local",
+        messagesBefore: 10,
+        messagesAfter: 7,
+        bytesSaved: 1000,
+      }
     }
     expect((await t.run()).outcome).toBe("truncated")
     expect(reasons).toEqual(["exceeded"])

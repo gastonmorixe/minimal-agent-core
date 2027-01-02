@@ -39,14 +39,40 @@ describe("recovery + AgentCore compact integration", () => {
     else process.env.MINIMAL_AGENT_AUTO_COMPACT = prev
   })
 
-  it("auto-compact on exceeded yields retry text from core history", async () => {
+  it("counts inline media removed by an overflow compact, including tool images", async () => {
+    const image = {
+      type: "image" as const,
+      source: { type: "base64" as const, media_type: "image/png", data: "x".repeat(5000) },
+    }
+    const core = minimalCore([
+      { role: "user", content: [image, { type: "document", source: image.source }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [image] }] },
+      { role: "assistant", content: "answer" },
+      { role: "user", content: "pending" },
+    ])
+    const stats = await core.compact({ reason: "exceeded", mode: "tail", keepTail: 1 })
+    expect(stats.bytesSaved).toBeGreaterThan(14000)
+  })
+
+  it("stops if a local checkpoint only adds to the retained history", async () => {
+    process.env.MINIMAL_AGENT_AUTO_COMPACT = "1"
+    const core = minimalCore([{ role: "user", content: "pending" }])
+    const original = core.compact.bind(core)
+    core.compact = async (opts) => original({ ...opts, preferRemote: false })
+    const result = await tryRecoverContextExceeded(core, "context_length_exceeded")
+    expect(result.shouldRetry).toBe(false)
+    expect(result.retryText).toBeNull()
+  })
+
+  it("retries if a smaller checkpoint replaces a large message at the same count", async () => {
     process.env.MINIMAL_AGENT_AUTO_COMPACT = "1"
     const core = minimalCore([
+      { role: "user", content: "older work".repeat(1024) },
       { role: "assistant", content: "prior work" },
       { role: "user", content: "finish the remaining files" },
     ])
     const original = core.compact.bind(core)
-    core.compact = async (opts) => original({ ...opts, preferRemote: false })
+    core.compact = async (opts) => original({ ...opts, preferRemote: false, keepTail: 2 })
 
     const r = await tryRecoverContextExceeded(
       core,

@@ -55,6 +55,7 @@ import {
 import { CoreError } from "../errors/core-error.ts"
 import { LifecycleDeniedError } from "../errors/lifecycle.ts"
 import type { CanonicalRequest } from "../llm/canonical-request.ts"
+import { historyPayloadBytes } from "../llm/context-budget.ts"
 import { errorResultText } from "../llm/error-result-text.ts"
 import type { ContentBlock, Message } from "../llm/messages.ts"
 import { findModel, findModelForProvider, resolveProvider } from "../llm/model-registry.ts"
@@ -395,6 +396,10 @@ function finish(
     const appended = drift.kind === "appended" ? drift.appended : []
     const committed = appended.length > 0 ? [...candidate, ...appended] : candidate
     stats.messagesAfter = committed.length
+    if (stats.reason === "exceeded") {
+      // A shorter message list can still carry the same oversized payload.
+      stats.bytesSaved = historyPayloadBytes(snapshot) - historyPayloadBytes(committed)
+    }
     if (input.appendCompact && (stats.messagesAfter > 0 || stats.messagesBefore > 0)) {
       input.appendCompact({
         reason: stats.reason,

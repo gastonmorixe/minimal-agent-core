@@ -341,6 +341,28 @@ describe("AgentCore.run unbounded retry (S16)", () => {
     expect(wait && "resetAt" in wait ? wait.resetAt : undefined).toBeUndefined()
   })
 
+  it("pauses without a resend when overflow compaction leaves context unchanged", async () => {
+    const clock = fakeClock()
+    const sendFn = flaky(1, () =>
+      Object.assign(new Error("prompt too long"), {
+        errorClass: "recoverable",
+        recovery: "compact",
+      }),
+    )
+    const { agent } = core(sendFn, clock)
+    agent.replaceMessages([{ role: "user", content: "go" }])
+    const compact = agent.compact.bind(agent)
+    agent.compact = (opts) => compact({ ...opts, mode: "tail", keepTail: 1 })
+    await agent.compact({ reason: "manual" })
+    const before = agent.history()
+    const result = await drain(agent.run(""))
+    expect(agent.history()).toEqual(before)
+    expect(sendFn.calls()).toBe(1)
+    expect(clock.sleeps).toEqual([])
+    expect(result.outcome).toBe("waiting")
+    expect(result.error).toMatchObject({ message: "prompt too long" })
+  })
+
   it("compacts on a context overflow, then retries", async () => {
     const clock = fakeClock()
     const sendFn = flaky(1, () =>
@@ -350,10 +372,12 @@ describe("AgentCore.run unbounded retry (S16)", () => {
       }),
     )
     const { agent } = core(sendFn, clock)
+    agent.replaceMessages([{ role: "assistant", content: "old history".repeat(500) }])
+    const compact = agent.compact.bind(agent)
     let compacts = 0
-    agent.compact = async () => {
+    agent.compact = (opts) => {
       compacts++
-      return { kind: "local" } as Awaited<ReturnType<AgentCore["compact"]>>
+      return compact({ ...opts, mode: "tail", keepTail: 1 })
     }
     const result = await drain(agent.run("go"))
     expect(result.outcome).toBe("completed")

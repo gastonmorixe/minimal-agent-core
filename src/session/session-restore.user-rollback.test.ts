@@ -521,6 +521,196 @@ describe("user_rollback and draft supersede", () => {
     expect(textBlocksOf(loaded.messages[0])).toEqual(["checkpoint summary"])
   })
 
+  it("restores RAM history after two exceeded checkpoints, rollback and a good turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-ur-exceeded-"))
+    const sid = "ur-exceeded"
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store.appendUser([{ type: "text", text: "old" }])
+    store.appendAssistant([{ type: "text", text: "answer" }], "end_turn")
+    let fail = true
+    const agent = await buildTestCore({
+      auth: AUTH,
+      store,
+      initialMessages: loadSession(sid, dir).messages,
+      syntheticTextProviders: [{ kinds: ["compact.tail_checkpoint"], text: () => "checkpoint" }],
+      sendFn: (opts) => (fail ? makeFailing400SendFn()(opts) : makeOkSendFn()()),
+    })
+    expect((await drainRun(agent.run("failed"))).outcome).toBe("waiting")
+    await agent.compact({ mode: "tail", reason: "exceeded", keepTail: 2 })
+    await agent.compact({ mode: "tail", reason: "exceeded", keepTail: 2 })
+    expect(agent.rollbackPendingTurn()).toBe(true)
+    fail = false
+    await drainRun(agent.run("next"))
+    const loaded = loadSession(sid, dir)
+    expect(loaded.records.filter((r) => r.kind === "compact")).toHaveLength(2)
+    expect(loaded.pendingDraft).toBeNull()
+    expect(textBlocksOf(agent.history().at(-2))).toEqual(["next"])
+    expect(loaded.messages).toEqual(agent.history())
+  })
+
+  it("rolls back both the retained attachment and a failed host retry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-overflow-retry-"))
+    const sid = "ur-retry"
+    const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+    store.appendUser([{ type: "text", text: "old".repeat(1000) }])
+    store.appendAssistant([{ type: "text", text: "answer" }], "end_turn")
+    let runs = 0
+    const agent = await buildTestCore({
+      auth: AUTH,
+      store,
+      initialMessages: loadSession(sid, dir).messages,
+      syntheticTextProviders: [{ kinds: ["compact.tail_checkpoint"], text: () => "checkpoint" }],
+      turnAttachments: [
+        {
+          toAttachment: () =>
+            runs
+              ? null
+              : {
+                  type: "text",
+                  text: "mail".repeat(10000),
+                  sideband: { kind: "intercom-inbox" },
+                },
+        },
+      ],
+      sendFn: (opts) => (++runs <= 2 ? makeFailing400SendFn()(opts) : makeOkSendFn()()),
+    })
+    expect((await drainRun(agent.run("go"))).outcome).toBe("waiting")
+    await agent.compact({ reason: "exceeded", mode: "tail", keepTail: 2 })
+    expect((await drainRun(agent.run("go"))).outcome).toBe("waiting")
+    expect(agent.rollbackPendingTurn()).toBe(true)
+    await drainRun(agent.run("next"))
+    const restored = loadSession(sid, dir)
+    expect(restored.pendingDraft).toBeNull()
+    expect(textBlocksOf(restored.messages.at(-2)).map((t) => t.length)).toEqual([4])
+    expect(restored.messages).toEqual(agent.history())
+  })
+
+  for (const compact of [false, true]) {
+    it(`keeps tool results after a failed host retry (compact: ${compact})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ma-retry-tool-"))
+      const sid = "retry-tool"
+      const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+      store.appendUser([{ type: "text", text: "start" }])
+      store.appendAssistant([{ type: "tool_use", id: "t", name: "Read", input: {} }], "tool_use")
+      store.appendToolResult({ type: "tool_result", tool_use_id: "t", content: "file" })
+      let runs = 0
+      const agent = await buildTestCore({
+        auth: AUTH,
+        store,
+        initialMessages: loadSession(sid, dir).messages,
+        syntheticTextProviders: [{ kinds: ["compact.tail_checkpoint"], text: () => "checkpoint" }],
+        sendFn: (opts) => (++runs <= 2 ? makeFailing400SendFn()(opts) : makeOkSendFn()()),
+      })
+      await drainRun(agent.run("first"))
+      if (compact) await agent.compact({ reason: "exceeded", mode: "tail", keepTail: 2 })
+      await drainRun(agent.run("retry"))
+      expect(agent.rollbackPendingTurn()).toBe(true)
+      await drainRun(agent.run("next"))
+      const restored = loadSession(sid, dir)
+      expect(textBlocksOf(agent.history().at(-2))).toEqual(["next"])
+      expect(restored.messages.at(-2)?.content).toContainEqual(
+        expect.objectContaining({ type: "tool_result" }),
+      )
+      expect(restored.messages).toEqual(agent.history())
+    })
+  }
+
+  for (const afterTool of [false, true]) {
+    it(`keeps pending delivery through an empty reply and failed continuation (tool: ${afterTool})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ma-ur-empty-"))
+      const sid = "retry-empty"
+      const store = SessionStore.open({ ...BASE_OPEN_OPTS, sid, dir })
+      store.appendUser([{ type: "text", text: "start" }])
+      if (afterTool) {
+        store.appendAssistant([{ type: "tool_use", id: "t", name: "Read", input: {} }], "tool_use")
+        store.appendToolResult({ type: "tool_result", tool_use_id: "t", content: "file" })
+      } else store.appendAssistant([{ type: "text", text: "prior" }], "end_turn")
+      let sends = 0
+      const outcomes: string[] = []
+      const agent = await buildTestCore({
+        auth: AUTH,
+        store,
+        initialMessages: loadSession(sid, dir).messages,
+        syntheticTextProviders: [
+          { kinds: ["continue.reply_empty", "assistant.placeholder"], text: (kind) => kind },
+        ],
+        turnAttachments: [
+          {
+            toAttachment: () =>
+              sends
+                ? null
+                : { type: "text", text: "pending notice", sideband: { kind: "intercom-inbox" } },
+            onDelivery: (_, outcome) => outcomes.push(outcome),
+          },
+        ],
+        async *sendFn(opts) {
+          sends++
+          if (sends === 1) return { blocks: [], text: "", stopReason: "end_turn" }
+          if (sends === 2) throw make400Error()
+          expect(JSON.stringify(opts.messages).split("pending notice")).toHaveLength(2)
+          return yield* makeOkSendFn()()
+        },
+      })
+      expect((await drainRun(agent.run("question"))).outcome).toBe("waiting")
+      expect(agent.rollbackPendingTurn()).toBe(true)
+      expect(outcomes).toEqual([])
+      await drainRun(agent.run("next"))
+      expect(outcomes).toEqual(["answered"])
+      expect(loadSession(sid, dir).messages).toEqual(agent.history())
+    })
+  }
+
+  it("limits exceeded rollback to the matching retained user id and draft", () => {
+    const content: ContentBlock[] = [{ type: "text", text: "failed" }]
+    const compact: Extract<SessionRecord, { kind: "compact" }> = {
+      kind: "compact",
+      ts: TS,
+      compactKind: "local",
+      reason: "exceeded",
+      messagesBefore: 2,
+      messagesAfter: 2,
+      meta: { kind: "local", retained: 1, at: TS },
+      replacementMessages: [
+        { role: "user", content: "summary" },
+        { role: "user", content },
+      ],
+    }
+    const records: SessionRecord[] = [
+      { kind: "user", ts: TS, id: "old", content },
+      { kind: "user", ts: TS, id: "failed", content },
+      compact,
+    ]
+    const rollback: SessionRecord = {
+      kind: "user_rollback",
+      ts: TS,
+      reason: "turn_error",
+      ids: ["old"],
+    }
+    const retained = foldRecordsForModel(records)
+    expect(foldRecordsForModel([...records, rollback])).toEqual(retained)
+    expect(
+      foldRecordsForModel([
+        ...records,
+        { kind: "user_rollback", ts: TS, reason: "draft_replaced" },
+      ]),
+    ).toEqual(retained.slice(0, 1))
+    for (const change of [
+      { reason: "manual" as const },
+      { compactKind: "remote" as const },
+      {
+        replacementMessages: [
+          compact.replacementMessages[0],
+          { role: "user" as const, content: "different" },
+        ],
+      },
+    ]) {
+      const changed = [...records, { ...compact, ...change }]
+      expect(foldRecordsForModel([...changed, { ...rollback, ids: ["failed"] }])).toEqual(
+        foldRecordsForModel(changed),
+      )
+    }
+  })
+
   it("7. a rollback after a compact never removes compact history", () => {
     // The failed text left RAM before the compact, so the compact row does not
     // hold it. A rollback armed before the compact must change nothing in it.

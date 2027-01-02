@@ -71,8 +71,14 @@ export type QueueItem = {
   submittedAt?: string
   /** Only a validated schedule can retain explicit command intent across restarts. */
   kind?: "command"
-  /** Diagnostic source only. It does not identify a schedule. */
+  /** Prevent a recovered prompt from triggering another recovery after a crash. */
+  source?: "recovery" | "inject"
+  /** Original editor text when the retry uses a different model-facing string. */
+  retryDraft?: string
+  /** Scope for ordinary injection keys. It does not identify a schedule. */
   injectSource?: string
+  /** Ordinary injection key within injectSource. */
+  coalesceKey?: string
   /** Keep this prompt out of a running turn. */
   ownTurn?: boolean
   /** Pending recurring prompt in the session that owns this file. */
@@ -113,8 +119,24 @@ function copySchedule(value: unknown): QueueItem["schedule"] {
 
 function injectionFields(item: Record<string, unknown>): Partial<QueueItem> {
   const schedule = copySchedule(item.schedule)
+  const { injectSource, coalesceKey } = item
   return {
-    ...(typeof item.injectSource === "string" ? { injectSource: item.injectSource } : {}),
+    ...(item.source === "recovery" || item.source === "inject" ? { source: item.source } : {}),
+    ...(item.source === "recovery" &&
+    !schedule &&
+    injectSource === undefined &&
+    typeof item.retryDraft === "string"
+      ? { retryDraft: item.retryDraft }
+      : {}),
+    ...(typeof injectSource === "string" ? { injectSource } : {}),
+    ...(item.schedule === undefined &&
+    typeof injectSource === "string" &&
+    injectSource.trim() &&
+    typeof coalesceKey === "string" &&
+    coalesceKey.length <= 128 &&
+    coalesceKey.trim()
+      ? { coalesceKey }
+      : {}),
     ...(typeof item.ownTurn === "boolean" ? { ownTurn: item.ownTurn } : {}),
     ...(schedule ? { schedule } : {}),
     ...(schedule && item.kind === "command" ? { kind: "command" } : {}),
@@ -243,7 +265,7 @@ export class QueueStore {
    * The actual disk write runs off the event loop via Bun.write +
    * `rename`, both of which are non-blocking.
    */
-  save(queue: readonly QueueItem[]): void {
+  save(queue: readonly (Omit<QueueItem, "source"> & { source?: string })[]): void {
     // Defensive copy so the caller can mutate their array (push/shift/
     // splice) without racing the in-flight write.
     this.latestPending = queue.map((q) => ({

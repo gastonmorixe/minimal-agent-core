@@ -108,4 +108,18 @@ test("generic plugin emit cannot cancel", () => {
   emit("prompt.inject", input)
   Object.assign(input, { text: "changed", schedule: forged })
   expect(events).toEqual([["prompt.inject", plain]])
+
+  const keyed = { ...plain, coalesceKey: "\u{10000}".repeat(64) }
+  emit("prompt.inject", keyed)
+  for (const coalesceKey of ["  ", 42, `${keyed.coalesceKey}x`]) {
+    emit("prompt.inject", { ...plain, coalesceKey })
+  }
+  emit("prompt.inject", { text: "ok", coalesceKey: "key" })
+  emit("prompt.inject", { text: "ok", source: " ", coalesceKey: "key" })
+  expect(events.slice(1)).toEqual(
+    [keyed, plain, plain, plain, { text: "ok" }, { text: "ok", source: " " }].map((payload) => [
+      "prompt.inject",
+      payload,
+    ]),
+  )
 })

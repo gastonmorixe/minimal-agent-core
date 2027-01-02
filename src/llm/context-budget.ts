@@ -171,8 +171,25 @@ export function utf8ByteLength(text: string): number {
   return Buffer.byteLength(text, "utf8")
 }
 
+/**
+ * Compare history payloads for overflow recovery, not token budgeting.
+ * Count inline media and lengths of references, including nested tool output.
+ * Do not stringify a complete history or allocate a decoded media buffer.
+ */
+export function historyPayloadBytes(messages: readonly Message[]): number {
+  let bytes = 0
+  const add = (text: string): void => {
+    bytes += utf8ByteLength(text)
+  }
+  for (const message of messages) {
+    if (typeof message.content === "string") add(message.content)
+    else for (const block of message.content) addBlock(block, add, true)
+  }
+  return bytes
+}
+
 /** Pass the text of one content block to `add`. */
-function addBlock(block: ContentBlock, add: (text: string) => void): void {
+function addBlock(block: ContentBlock, add: (text: string) => void, media = false): void {
   switch (block.type) {
     case "text":
       add(block.text)
@@ -188,12 +205,19 @@ function addBlock(block: ContentBlock, add: (text: string) => void): void {
       return
     case "tool_result":
       if (typeof block.content === "string") add(block.content)
-      else for (const b of block.content) addBlock(b, add)
+      else for (const b of block.content) addBlock(b, add, media)
       return
+    case "image":
+    case "document": {
+      if (!media) return
+      const source = block.source
+      if (source.type === "url") add(source.url)
+      else if (source.type === "file") add(source.file_id)
+      else add(source.data)
+      return
+    }
     default:
-      // image / document / redacted_thinking: opaque or media payloads.
-      // We don't size base64 bytes here (the clamp's margin absorbs the
-      // slop); count nothing rather than guess wildly.
+      // Opaque redacted thinking has no visible text.
       return
   }
 }

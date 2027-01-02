@@ -13,6 +13,7 @@
  */
 
 import { readFileSync } from "node:fs"
+import { isDeepStrictEqual } from "node:util"
 
 import { isRuntimeAttachmentText } from "../agent/runtime-attachments.ts"
 import type { StructuredData } from "../bus/diagnostic-bus.ts"
@@ -293,6 +294,45 @@ function recordToolNames(content: unknown, toolNames: Map<string, string>): void
   }
 }
 
+/**
+ * Keep a rollback target only when an overflow checkpoint retained the
+ * exact pending turn. Live append can join adjacent user records into one
+ * message. Never make a checkpoint, tool result or older turn a target.
+ */
+function retainedPrompt(
+  rec: Extract<SessionRecord, { kind: "compact" }>,
+  messages: Message[],
+  ids: Map<string, number>,
+  previous: { id: string; index: number } | undefined,
+): { id: string; index: number } | undefined {
+  if (rec.reason !== "exceeded" || rec.compactKind !== "local" || !rec.meta) return undefined
+  const index = rec.replacementMessages.length - 1
+  const last = rec.replacementMessages[index]
+  if (index < 1 || index !== rec.meta.retained || last?.role !== "user") return undefined
+  if (!Array.isArray(last.content)) return undefined
+  let id = previous?.index === messages.length - 1 ? previous.id : undefined
+  for (const [key, i] of ids) if (i === messages.length - 1) id = key
+  if (!id) return undefined
+  // A tool result precedes the pending blocks in live history. The rollback
+  // below keeps that prefix. Do not remove any other preceding content.
+  const prefix = last.content.findIndex((b) => b?.type !== "tool_result")
+  if (prefix < 0) return undefined
+  let offset = last.content.length
+  for (let i = messages.length - 1; offset > prefix && i >= 0; i--) {
+    const m = messages[i]
+    if (m.role !== "user" || checkpointMessages.has(m) || !Array.isArray(m.content))
+      return undefined
+    const blocks = m.content
+    const start = offset - blocks.length
+    if (start < 0 || (start < prefix && start !== 0)) return undefined
+    for (const [j, block] of blocks.entries()) {
+      if (!isDeepStrictEqual(block, last.content[start + j])) return undefined
+    }
+    offset = start
+  }
+  return offset <= prefix ? { id, index } : undefined
+}
+
 function foldRecordsInternal(
   records: SessionRecord[],
   opts: {
@@ -324,8 +364,8 @@ function foldRecordsInternal(
   // truncation point in O(1). Entries pointing past the current end of
   // `messages` are pruned on rewind.
   const userIdToIndex = new Map<string, number>()
-  // Messages below this index come from the last applied compact. The failed
-  // text left RAM before that compact, so a `user_rollback` never goes below.
+  // Keep rewind and rollback separate. A retained prompt is never a rewind target.
+  let retained: ReturnType<typeof retainedPrompt>
   let compactFloor = 0
 
   // Which compact records to honor: all but the last `skipLastCompacts`.
@@ -372,6 +412,7 @@ function foldRecordsInternal(
         if (ord >= applyThroughOrdinal) continue
         // Replace model history with the checkpoint replacement + clear
         // user id map (pre-compact ids are no longer in messages).
+        retained = retainedPrompt(rec, messages, userIdToIndex, retained)
         messages.length = 0
         userIdToIndex.clear()
         for (const m of rec.replacementMessages) {
@@ -480,9 +521,14 @@ function foldRecordsInternal(
       }
       case "user_rollback": {
         // A draft took all trailing user text. A failed turn names its records.
-        // A compact clears the ids, so nothing below it goes.
+        // Only a proven pending prompt can cross the compact boundary.
         const all = rec.reason === "draft_replaced"
         const own = new Set(rec.ids?.map((id) => userIdToIndex.get(id)))
+        if (retained && (all || rec.ids?.includes(retained.id))) {
+          own.add(retained.index)
+          compactFloor = retained.index
+          retained = undefined
+        }
         const tail = messages[messages.length - 1]
         if (
           all &&

@@ -15,17 +15,25 @@ import {
   parseContextLengthExceededError,
 } from "../llm/model-error.ts"
 
-import { type CompactRequestOpts, extractPendingUserText } from "./context-compact.ts"
+import {
+  type CompactRequestOpts,
+  type CompactStats,
+  compactReducedContext,
+  extractPendingUserText,
+} from "./context-compact.ts"
 
 /** Minimal agent surface the recovery path needs. */
 export interface CompactableAgent {
   getModel?(): string
   rollbackPendingTurn?(): boolean
-  compact?(opts?: CompactRequestOpts): Promise<{
-    kind: "remote" | "local"
-    messagesBefore: number
-    messagesAfter: number
-  }>
+  compact?(
+    opts?: CompactRequestOpts,
+  ): Promise<
+    Pick<
+      CompactStats,
+      "kind" | "messagesBefore" | "messagesAfter" | "bytesSaved" | "tokensBefore" | "tokensAfter"
+    >
+  >
   history?(): Message[]
   /** Messages array when history() is absent (agents that expose only `messages`). */
   messages?: Message[]
@@ -122,7 +130,7 @@ export async function tryRecoverContextExceeded(
         messagesAfter: stats.messagesAfter,
       },
     ]
-    if (pending) {
+    if (pending && compactReducedContext(stats, pending)) {
       notices.push({ kind: "retrying_failed_turn" })
       return { shouldRetry: true, retryText: pending, notices }
     }

@@ -487,7 +487,9 @@ export const CHANNELS = [
   },
   /**
    * Plugin → host request to enqueue a prompt as if the user had submitted it.
-   * Payload `PromptInjectPayload`. Recurring prompts carry a top-level
+   * Payload `PromptInjectPayload`. Ordinary prompts can set `ownTurn` and
+   * a `coalesceKey` scoped to a nonblank `source`. The host ignores blank
+   * keys and keys longer than 128 UTF-16 units. Recurring prompts carry a top-level
    * `sessionId` and a nested `schedule`. Never infer ownership from `source`.
    * The REPL listens and routes the text through
    * the same queue/persist/wake/fan-out path as a real submit, so an injected

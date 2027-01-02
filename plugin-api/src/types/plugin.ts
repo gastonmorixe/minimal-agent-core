@@ -361,6 +361,10 @@ export interface ScheduleCancelPayload {
 export interface PromptInjectPayload {
   text: string
   source?: string
+  /** Keep this prompt out of a running turn. */
+  ownTurn?: boolean
+  /** Ordinary prompts only. Requires a nonblank source and a nonblank key of at most 128 UTF-16 units. */
+  coalesceKey?: string
   sessionId?: string
   schedule?: {
     id: string
