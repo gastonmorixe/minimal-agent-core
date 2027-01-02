@@ -338,6 +338,7 @@ is not saved.
 | `agent.*` / `turn.didEnd` / `turn.aborted` | broadcast-async | Session/Stop | Yes (host) |
 | `cwd.didChange` | broadcast-async | CwdChanged | Yes |
 | `instructions.didLoad` | broadcast-async | InstructionsLoaded | Yes |
+| `history.didRewind` | broadcast-async | None | Yes, when the host sets a rewind handler (see below) |
 | `editor.*` | sync/async | — | Yes (Tier 3) |
 | `work.didChange` / `wait.didChange` / `background.didChange` | broadcast-async | None | Not by core. The host and plugins emit them (see below) |
 
@@ -446,6 +447,41 @@ emits `compact` after a compaction commits. Its `cwd` comes from the host
 `AgentCoreConfig.sessionFacts` (the CLI gives `process.cwd()`). It is `""`
 when the host sets no `sessionFacts` or the function gives no `cwd`.
 `clear` is reserved: nothing emits it yet.
+
+### `history.didRewind`
+
+Permission `hooks:history.didRewind`. Payload `HistoryDidRewindPayload`:
+`{ sid, kind, targetUserId?, cutTs, removedChatId, removedToolUseIds, restoredToolUseIds }`.
+It fires one time after a rewind or an undo, when the new session file is on
+the disk and the host step has run. It is `broadcast-async`, so a listener
+only observes: it cannot stop or change the act. A refused act emits nothing.
+
+- `sid` is the session that changed.
+- `kind` is `rewind` or `undo`. A rewind removes a prompt and all after it. An
+  undo makes a removed chat active again.
+- `targetUserId` is the id of the first removed prompt. It is absent for an
+  undo.
+- `cutTs` is the place of the cut in chat time, not the time of the act. For a
+  rewind, it is the timestamp of the first removed prompt. For an undo, it is
+  the timestamp of the first record after the last rewind or undo, or the time
+  of the act when there is none.
+- `removedChatId` is the id of the saved copy of the chat before the act.
+- `removedToolUseIds` are the tool calls that are no longer in the active chat.
+- `restoredToolUseIds` are the tool calls that an undo put back.
+
+A plugin with background work can use the tool call ids to mark work that a
+removed chat started. The act does not stop that work, and it does not change
+files on the disk.
+
+**Who causes it:** `rewind` and `restoreRemovedChat` of the `sessions:write`
+capability. Core emits the event, but only in a host that called
+`PluginLoader.setRewindHandler`. With no handler, both methods give the code
+`handler_unavailable` and change nothing. The CLI sets the handler in the
+interactive REPL, and only with `MINIMAL_AGENT_REWIND_UX=1`. The default is
+off. The old `commitHistoryEdit` does not emit this event.
+
+The type is in [`src/plugins/hooks/channels.ts`](../src/plugins/hooks/channels.ts).
+`plugin-api` does not export it, so a plugin declares the fields that it reads.
 
 ### `work.didChange`, `wait.didChange`, `background.didChange`
 

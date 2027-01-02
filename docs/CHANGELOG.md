@@ -23,6 +23,10 @@ latest-unreleased:
     type: fix
     status: unreleased
     detail: "When a normal reply ends without an answer, the turn can send one extra request with a new user message. This sends the full context again. Core does not retry after tool calls or an earlier answer. An unresolved empty reply emits reply_empty with afterTools and keeps the completed outcome."
+  - id: "2027-01-01-rewind-undo"
+    type: feat
+    status: unreleased
+    detail: "A host can go back to an earlier prompt of a session and undo that. The feature is off by default: the CLI turns it on only with MINIMAL_AGENT_REWIND_UX=1. Core has no switch of its own. It refuses each act with handler_unavailable until the host calls PluginLoader.setRewindHandler. The capability sessions:write has four new methods. rewind removes a prompt and all after it, and saves a full copy of the chat first. restoreRemovedChat makes a removed chat active again, and saves the active chat first. removedChat gives the newest removed chat or null, and removedChats gives all of them, newest first. An act is refused with the code changed when the session file is not as the caller saw it. Core deletes no saved copy automatically. The new hook channel history.didRewind tells plugins which tool calls an act removed or put back (docs/hooks.md). SessionStore.open has two new options, both false by default. With staleCheck, a write after another process replaced the session file throws an error with the code rewound_elsewhere. With rewindSweep, an open cleans up what a crashed rewind left. Three changes apply also with the switch off. Each new user record can have the optional field origin, which tells who wrote the text. The queue file keeps the source of each row. The short id of a session is no longer ambiguous because of its saved copies: a copy matches only a target that contains -backup- or ends with -backup. Known limits: files on the disk never go back. staleCheck needs a file system with stable inode numbers. No test covers two processes that take one stale lock in the same instant."
   - id: "2027-01-01-websocket-transport"
     type: feat
     status: unreleased
