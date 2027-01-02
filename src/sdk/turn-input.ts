@@ -15,6 +15,30 @@ import type { SessionPersistence, UserRollback } from "./ports.ts"
 
 /** Tracks what one turn added, and the rollback that waits for the next prompt. */
 export class TurnInput {
+  /** Receipts stay in memory. After restart the producer can replay an unconfirmed batch. */
+  private readonly receipts = new Map<ContentBlock, (outcome: "answered" | "discarded") => void>()
+
+  track(block: ContentBlock, settle: (outcome: "answered" | "discarded") => void): void {
+    this.receipts.set(block, settle)
+  }
+
+  /** A retry can keep the previous input. Only settle blocks that left history or got an answer. */
+  reconcile(messages: readonly Message[], answered = false): void {
+    if (!this.receipts.size) return
+    for (const [block, settle] of this.receipts) {
+      const retained = messages.some(
+        (m) => m.role === "user" && Array.isArray(m.content) && m.content.includes(block),
+      )
+      if (retained && !answered) continue
+      this.receipts.delete(block)
+      try {
+        settle(retained ? "answered" : "discarded")
+      } catch {
+        // A producer must not change the turn result or stop later receipts.
+      }
+    }
+  }
+
   /** The added blocks, by identity. */
   private blocks: ContentBlock[] = []
   /** The ids of the `user` records. Empty with no session store. */
@@ -55,13 +79,18 @@ export class TurnInput {
    * The model answered. A draft that still waits (a `/continue` wrote no
    * prompt) is then not at the end of the session file, so nothing replaces it.
    */
-  answered(): void {
+  answered(messages: readonly Message[], answer: readonly ContentBlock[]): void {
+    const delivered = answer.some(
+      (b) => b.type === "tool_use" || (b.type === "text" && b.text.trim() !== ""),
+    )
+    this.reconcile(messages, delivered)
     if (this.pending?.reason === "draft_replaced") this.pending = null
   }
 
   /** Remove the failed turn from `messages`. Returns whether anything changed. */
   undo(messages: Message[], aborted: boolean): boolean {
     const changed = rollbackPendingTurn(messages, this.blocks)
+    this.reconcile(messages)
     if (changed && this.pending?.reason !== "draft_replaced") {
       // A rollback that still waits was not written: keep its ids too.
       const ids = [...(this.pending?.ids ?? []), ...this.ids]

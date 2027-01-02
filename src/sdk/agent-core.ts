@@ -69,8 +69,10 @@ import { CompactJob } from "./compact-job.ts"
 import {
   cappedNotice,
   continuingNotice,
+  EmptyReplyGuard,
   noteContinuationStop,
   planContinuation,
+  recordPlaceholder,
   requireNotRunText,
 } from "./continuation.ts"
 import {
@@ -471,6 +473,7 @@ export class AgentCore {
     delete this.cacheSend.keepFromAssistantIndex
     this.messages.length = 0
     for (const m of next) this.messages.push(m)
+    this.turnInput.reconcile(this.messages)
   }
 
   /**
@@ -542,8 +545,7 @@ export class AgentCore {
    */
   private emit(event: AgentEvent): void {
     const sink = this.eventSink
-    if (!sink) return
-    if (!this.kindFilter.accepts(event.type)) return
+    if (!sink || !this.kindFilter.accepts(event.type)) return
     this.idleBeat?.noteEvent(event)
     this.sinkGuard.call(() => sink.emit(event))
   }
@@ -638,8 +640,8 @@ export class AgentCore {
    * host supplies no session persistence, or persistence has no round
    * checkpoint method.
    */
-  private checkpointRound(round: number, streaks: Streaks = TURN_START.streaks): void {
-    this.checkpoint = { round, streaks }
+  private checkpointRound(checkpoint: RoundCheckpoint): void {
+    this.checkpoint = checkpoint
     this.sessionPersistence?.appendRoundCheckpoint?.(this.checkpoint)
   }
 
@@ -750,16 +752,15 @@ export class AgentCore {
     this.idleBeat = beat
     try {
       const result = yield* this.compactJob.scopeTurn(turn, this.runTurn(userText, opts))
+      if (result.outcome === "completed") this.turnInput.reconcile(this.messages, true)
       this.emit({ type: "run_finished", outcome: result.outcome })
       return result
     } catch (err) {
       // A wrap-up request (not a user abort): one final short turn.
       const { req } = this.wrapUp
       if (isWrapUpAbort(opts?.signal) && req) {
-        const { syntheticText: text, diagnostics, lifecycle, sideband, turnInput } = this
-        const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) =>
-          this.emit(e),
-        )
+        const { syntheticText: text, diagnostics, lifecycle, sideband, turnInput, messages } = this
+        const record = responseRecordDeps(messages, this.sessionPersistence, (e) => this.emit(e))
         const [send, tools] = [this.sendAttempt.bind(this), this.toolCallHost()]
         // The tool host clock (the retry clock) is the wall clock of `deadlineAt`.
         // The retry clock also sleeps a short Retry-After of the final request.
@@ -784,13 +785,14 @@ export class AgentCore {
       this.targetChange.running = false
       this.targetChange.settle(this.messages)
       this.compactJob.leaveTurn(turn)
+      this.turnInput.reconcile(this.messages)
       this.runOutputSchema = undefined
       this.runTemp.value = undefined
       this.strict.end()
       // Decision 31: a user abort clears the round checkpoint, so a resume
       // never continues a turn the user cancelled. A crash keeps it.
       aborted ||= Boolean(opts?.signal?.aborted)
-      if (aborted && this.checkpoint.round > 0) this.checkpointRound(0)
+      if (aborted && this.checkpoint.round > 0) this.checkpointRound(TURN_START)
       this.turnFacts.end()
     }
   }
@@ -817,9 +819,7 @@ export class AgentCore {
     const onThinkingDelta = sendOpts.onThinkingDelta
     // Surface a semantic {@link TurnNotice} as a `notice` event only. The
     // host renders it (the CLI styles it, `--json` prints it as data).
-    const emitNotice = (notice: TurnNotice): void => {
-      this.emit({ type: "notice", notice })
-    }
+    const emitNotice = (notice: TurnNotice): void => this.emit({ type: "notice", notice })
 
     // The host's optional ports (S17). A per-run `askUser` wins over the
     // built port for this one run.
@@ -891,6 +891,11 @@ export class AgentCore {
     let pausedOn: ClassifiedError | undefined
     let keepCheckpoint = false
     let lastResponse: StreamedResponse = EMPTY_RESPONSE
+    const empty = new EmptyReplyGuard(
+      _runSource === undefined && (sendOpts.requestType ?? "conversation") === "conversation",
+      resuming ? this.checkpoint : TURN_START,
+      this.messages,
+    )
     // turn.willStop halts this turn honored (a new gate per turn resets it).
     const { lifecycle, maxStopHookHalts: cap, sessionFacts: facts, syntheticText: synth } = this
     const stopGate = new TurnStopGate(lifecycle, cap, facts, synth, this.diagnostics, this.sideband)
@@ -1008,7 +1013,7 @@ export class AgentCore {
       lastResponse = dropTruncatedCalls(response)
       const record = responseRecordDeps(this.messages, this.sessionPersistence, (e) => this.emit(e))
       recordModelResponse(record, lastResponse, rounds)
-      this.turnInput.answered()
+      this.turnInput.answered(this.messages, lastResponse.blocks)
       const toolBlocks = lastResponse.blocks.filter((b): b is ToolUseBlock => b.type === "tool_use")
 
       // Provider stop notices (refusal, content filter): surface them, or the
@@ -1017,6 +1022,7 @@ export class AgentCore {
       if (stopNotice) emitNotice(stopNotice)
 
       const loopState = { aborted: Boolean(signal?.aborted), streaks, recoveriesTried }
+      empty.observe(lastResponse, toolBlocks.length)
       const read = responseFacts(lastResponse, toolBlocks.length)
       const next = decideNext(loopState, { kind: "response", response: read })
       const decision = requireNotRunText(synth, next, !lastResponse.blocks.length)
@@ -1034,7 +1040,7 @@ export class AgentCore {
           const pendingMode = this.modeProvider?.consumePendingAttachment?.() ?? null
           if (pendingMode != null && !signal?.aborted) {
             this.appendUserContent([pendingMode])
-            this.checkpointRound(rounds, streaks)
+            this.checkpointRound({ round: rounds, streaks, emptyReply: empty.snapshot() })
             continue rounds
           }
           // turn.willStop: a halt continues the turn with a note (capped). A
@@ -1045,20 +1051,17 @@ export class AgentCore {
           if (stop.kind === "continue") {
             this.emit(turnCompletedEvent(rounds, lastResponse))
             this.appendUserContent(stop.content)
-            this.checkpointRound(rounds, streaks)
+            this.checkpointRound({ round: rounds, streaks, emptyReply: empty.snapshot() })
             continue rounds
           }
-          if (stop.kind === "capped") {
-            emitNotice({ kind: "stop_hook_capped", severity: "warn", cap: stop.cap })
-          }
-          // Row 15: say why the turn ends here.
-          if (decision.row === 15) {
-            const { notRunReason: reason, attempts } = decision
-            emitNotice({ kind: "tool_calls_not_run_stopped", severity: "warn", reason, attempts })
-          }
-          // Natural exit: the model returned no tool calls. The turn settled,
-          // so emit turn_completed with the final stop reason + usage.
+          const plan = empty.finish(synth, lastResponse, emitNotice, decision, stop, !!stopNotice)
           this.emit(turnCompletedEvent(rounds, lastResponse))
+          if (plan) {
+            recordPlaceholder(this, lastResponse, plan.placeholder)
+            this.appendUserContent(plan.nudge)
+            this.checkpointRound({ round: rounds, streaks, emptyReply: empty.snapshot() })
+            continue rounds
+          }
           break rounds
         }
         case "continue": {
@@ -1076,16 +1079,9 @@ export class AgentCore {
           // Row 14: the reply is complete, so its round settles here.
           if (decision.row === 14) this.emit(turnCompletedEvent(rounds, lastResponse))
           emitNotice(continuingNotice(decision, lastResponse))
-          if (plan.placeholder) {
-            this.messages.push({ role: "assistant", content: plan.placeholder })
-            this.sessionPersistence?.appendAssistant(
-              plan.placeholder,
-              lastResponse.stopReason,
-              lastResponse.usage,
-            )
-          }
+          recordPlaceholder(this, lastResponse, plan.placeholder)
           this.appendUserContent(plan.nudge)
-          this.checkpointRound(rounds, streaks)
+          this.checkpointRound({ round: rounds, streaks, emptyReply: empty.snapshot() })
           continue rounds
         }
         case "run_tools":
@@ -1141,7 +1137,7 @@ export class AgentCore {
       // on purpose: turn content provider blocks and `batchContext` (see
       // `buildRoundUserContent`). Checkpoint now, so a crash right after
       // this point resumes at the next round.
-      this.checkpointRound(rounds, streaks)
+      this.checkpointRound({ round: rounds, streaks, emptyReply: empty.snapshot() })
       // D3: the same call failed 4 times. Stop (row 12) after the checkpoint
       // above, and keep it, so `resume` continues with these results.
       const halt = await repeatBreakerStop(this.toolExecutor, { streaks, recoveriesTried }, host)
@@ -1151,7 +1147,7 @@ export class AgentCore {
 
     // S50 resume safety: a settled turn (not paused) clears any round checkpoint.
     const settled = !pausedOn && outcome !== "waiting" && !keepCheckpoint
-    if (settled && this.checkpoint.round > 0) this.checkpointRound(0)
+    if (settled && this.checkpoint.round > 0) this.checkpointRound(TURN_START)
     const state = { outcome, pausedOn, lastResponse, aborted: Boolean(signal?.aborted) }
     return settleTurn((e: AgentEvent) => this.emit(e), lifecycle, state)
   }

@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "bun:test"
 
 import type { SyntheticTextProvider } from "../../plugin-api/src/types/synthetic-text.ts"
+import { SessionPersistenceAdapter } from "../adapters/session-persistence-adapter.ts"
 import type { AuthResult } from "../auth/auth.ts"
 import type { Message } from "../llm/messages.ts"
 import type { StreamedResponse } from "../llm/transport/types.ts"
@@ -71,7 +72,7 @@ function setup(replies: StreamedResponse[], over: Partial<AgentCoreConfig> = {})
     syntheticTextProviders: [TEXT],
     ...over,
   })
-  const run = async (text: string, opts?: { resume: boolean }) => {
+  const run = async (text: string, opts?: { resume?: boolean; source?: string }) => {
     const gen = core.run(text, opts)
     let step = await gen.next()
     while (!step.done) step = await gen.next()
@@ -81,6 +82,208 @@ function setup(replies: StreamedResponse[], over: Partial<AgentCoreConfig> = {})
   const completed = () => events.filter((e) => e.type === "turn_completed").length
   return { core, run, requests, notices, completed }
 }
+
+describe("empty final reply", () => {
+  const empty: StreamedResponse = { blocks: [], text: "", stopReason: "end_turn" }
+  const recovery: SyntheticTextProvider = {
+    kinds: ["continue.reply_empty", "assistant.placeholder", "continue.max_tokens"],
+    text: (kind) => kind,
+  }
+  const config = { syntheticTextProviders: [recovery] }
+  const warning = { kind: "reply_empty", severity: "warn", afterTools: false } as const
+
+  it("bills at most one extra request per user turn and changes the body", async () => {
+    const t = setup([empty], config)
+    for (const count of [2, 4]) {
+      expect((await t.run("go")).outcome).toBe("completed")
+      expect(t.requests).toHaveLength(count)
+      expect(
+        t.requests
+          .at(-1)
+          ?.slice(-2)
+          .map((m) => m.role),
+      ).toEqual(["assistant", "user"])
+      expect(JSON.stringify(t.requests.at(-1)?.at(-1))).toContain("continue.reply_empty")
+    }
+    expect(t.notices()).toEqual([warning, warning])
+  })
+
+  it("recovers blank and reasoning replies without a warning", async () => {
+    const thinking: StreamedResponse = {
+      ...empty,
+      blocks: [{ type: "thinking", thinking: "check", signature: "s" }],
+      stopReason: "stop_sequence",
+    }
+    for (const reply of [plain(" \n"), thinking]) {
+      const t = setup([reply, plain()], config)
+      expect((await t.run("go")).text).toBe("ok")
+      expect(t.requests).toHaveLength(2)
+      expect(t.notices()).toEqual([])
+    }
+  })
+
+  it("does not repeat work after tool progress text", async () => {
+    const call = goodCall("a")
+    call.blocks.unshift({ type: "text", text: "Checking" })
+    const t = setup([call, empty], config)
+    await t.run("go")
+    expect(t.requests).toHaveLength(2)
+    expect(t.notices()).toEqual([{ ...warning, severity: "info", afterTools: true }])
+  })
+
+  it("skips injected turns, refusals and earlier answers", async () => {
+    const injected = setup([empty], config)
+    await injected.run("go", { source: "schedule" })
+    expect(injected.requests).toHaveLength(1)
+    expect(injected.notices()).toEqual([])
+    const denied = setup([{ ...empty, stopReason: "refusal" }], config)
+    await denied.run("go")
+    expect(denied.requests).toHaveLength(1)
+    expect(denied.notices()).not.toContainEqual(warning)
+    const prior = setup([{ ...plain(), stopReason: "max_tokens" }, empty], config)
+    await prior.run("go")
+    expect(prior.requests).toHaveLength(2)
+    expect(prior.notices()).not.toContainEqual(warning)
+  })
+
+  it("does not retry an empty reply with an excluded tool refusal", async () => {
+    for (const reason of ["left_in_reasoning", "text_behind_call", "cut_off_in_thinking"]) {
+      const t = setup([{ ...refused(reason), ...empty }], config)
+      await t.run("go")
+      expect(t.requests).toHaveLength(1)
+      expect(t.notices()).toEqual([])
+    }
+  })
+
+  function stopOnce(): LifecyclePort {
+    let halts = 0
+    return {
+      beforeTurnStop: async (payload) =>
+        halts++ === 0 ? denyDecision("go on") : allowDecision(payload),
+    }
+  }
+
+  it("keeps a complete answer across a Stop hook and a tool round", async () => {
+    const t = setup([plain(), goodCall("a"), empty], { ...config, lifecycle: stopOnce() })
+    await t.run("go")
+    expect(t.requests).toHaveLength(3)
+    expect(t.notices()).toEqual([])
+  })
+
+  async function resumeEmpty(
+    replies: StreamedResponse[],
+    writer: "runtime" | "adapter" | "legacy" = "runtime",
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "ma-empty-"))
+    try {
+      const store = SessionStore.open({
+        sid: "empty",
+        model: "test-model",
+        cwd: dir,
+        systemHash: "h",
+        toolsHash: "h",
+        agentVersion: "test",
+        dir,
+      })
+      let index = 0
+      const live = setup([], {
+        ...config,
+        lifecycle: stopOnce(),
+        sessionPersistence:
+          writer === "adapter"
+            ? new SessionPersistenceAdapter(store)
+            : new SessionStorePersistence(store),
+        sendFn: async function* () {
+          const reply = replies[index++]
+          if (!reply) throw new Error("crash")
+          return reply
+        } as never,
+      })
+      await live.run("go").catch(() => {})
+      expect(index).toBe(replies.length + 1)
+      if (writer === "legacy") {
+        store.appendUser([{ type: "text", text: "check", sideband: { kind: "policy" } }])
+        store.appendRoundCheckpoint({ round: 1, maxTokensStreak: 0, interruptedStreak: 0 })
+      }
+      const loaded = loadSession("empty", dir)
+      const checkpoint = lastTurnRoundCheckpoint(loaded.records)
+      expect(checkpoint?.round).toBe(replies.length)
+      const resumed = setup([empty], {
+        ...config,
+        initialMessages: loaded.messages,
+        initialCheckpoint: checkpoint!,
+      })
+      await resumed.run("", { resume: true })
+      expect(resumed.requests).toHaveLength(1)
+      return resumed.notices()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it("restores a complete answer after a Stop hook with or without tools", async () => {
+    expect(await resumeEmpty([plain()], "adapter")).toEqual([])
+    expect(await resumeEmpty([plain(), goodCall("a")])).toEqual([])
+  })
+
+  it("restores provisional text until a tool runs", async () => {
+    const partial = { ...plain(), stopReason: "max_tokens" } as const
+    expect(await resumeEmpty([partial])).toEqual([])
+    expect(await resumeEmpty([partial, goodCall("a")])).toEqual([
+      { ...warning, severity: "info", afterTools: true },
+    ])
+  })
+
+  it("does not infer an answer from a legacy tool preamble and policy note", async () => {
+    const call = goodCall("a")
+    call.blocks.unshift({ type: "text", text: "Checking" })
+    expect(await resumeEmpty([call], "legacy")).toEqual([
+      { ...warning, severity: "info", afterTools: true },
+    ])
+  })
+
+  it("discards provisional text when a tool follows", async () => {
+    const t = setup([{ ...plain(), stopReason: "max_tokens" }, goodCall("a"), empty], config)
+    await t.run("go")
+    expect(t.requests).toHaveLength(3)
+    expect(t.notices().at(-1)).toEqual({ ...warning, severity: "info", afterTools: true })
+  })
+
+  it("keeps both notices when the Stop hook reaches its cap", async () => {
+    const t = setup([empty], {
+      ...config,
+      maxStopHookHalts: 0,
+      lifecycle: { beforeTurnStop: async () => denyDecision("check") },
+    })
+    await t.run("go")
+    expect(t.requests).toHaveLength(1)
+    expect(t.notices().map((n) => n.kind)).toEqual(["stop_hook_capped", "reply_empty"])
+  })
+
+  for (const afterTools of [false, true]) {
+    it(`detects a resumed empty reply without a new nudge, afterTools=${afterTools}`, async () => {
+      const live = setup([afterTools ? goodCall("a") : empty, plain()], config)
+      await live.run("go")
+      const resumed = setup([empty], {
+        ...config,
+        initialMessages: live.requests[1]!,
+        initialCheckpoint: { round: 1, streaks: { maxTokens: 0, interrupted: 0 } },
+      })
+      await resumed.run("", { resume: true })
+      expect(resumed.requests).toHaveLength(1)
+      expect(resumed.notices()).toEqual([
+        { ...warning, afterTools, severity: afterTools ? "info" : "warn" },
+      ])
+    })
+  }
+
+  it("warns without replay when recovery text is missing", async () => {
+    const t = setup([empty])
+    await t.run("go")
+    expect(t.requests).toHaveLength(1)
+    expect(t.notices()).toEqual([warning])
+  })
+})
 
 const CONTINUING = {
   kind: "tool_calls_not_run_continuing",
@@ -185,7 +388,11 @@ describe("AgentCore: the server refused each tool call of a reply", () => {
       await live.run("go").catch(() => {})
       const loaded = loadSession("nr", dir)
       const checkpoint = lastTurnRoundCheckpoint(loaded.records)
-      expect(checkpoint).toEqual({ round: 1, streaks: { maxTokens: 0, interrupted: 0, notRun: 1 } })
+      expect(checkpoint).toEqual({
+        round: 1,
+        streaks: { maxTokens: 0, interrupted: 0, notRun: 1 },
+        emptyReply: { answer: "none", afterTools: false },
+      })
       const t = setup([refused()], {
         initialMessages: loaded.messages,
         ...(checkpoint ? { initialCheckpoint: checkpoint } : {}),

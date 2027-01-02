@@ -316,6 +316,7 @@ export interface CompactionFailedNotice {
  * surfaces. Narrow on `kind`.
  */
 export type TurnNotice =
+  | { kind: "reply_empty"; severity: "warn" | "info"; afterTools: boolean }
   | StopNotice
   | { kind: "output_budget_reduced"; severity: "warn"; modelMax: number; maxTokens: number }
   | { kind: "max_tokens_tool_rejected"; severity: "warn"; maxTokens?: number }

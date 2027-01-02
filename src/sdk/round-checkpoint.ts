@@ -21,6 +21,8 @@ export interface RoundCheckpoint {
   round: number
   /** The D20 continuation streaks after that round. */
   streaks: Streaks
+  /** Main reply state. Older checkpoints have no answer evidence. */
+  emptyReply?: { answer: "none" | "provisional" | "complete"; afterTools: boolean }
 }
 
 /** A checkpoint as the session log keeps it. */

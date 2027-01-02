@@ -63,7 +63,10 @@ async function wireTurnAttachments(fakes: {
   clearTurnAttachmentFactories()
   const { tasksAttachment, turnAttachments = [] } = fakes
   turnAttachments.forEach((producer, i) => {
-    registerTurnAttachmentFactory(`plugin-${i}/attachment`, () => producer)
+    registerTurnAttachmentFactory(`plugin-${i}/attachment`, (ctx) => {
+      expect(ctx.deliveryReceipts).toBe(true)
+      return producer
+    })
   })
   if (tasksAttachment) {
     registerTurnAttachmentFactory("tasks/tasks_snapshot", () => tasksAttachment, { order: 20 })
@@ -86,6 +89,156 @@ function makeTextSendFn(records: Array<Record<string, unknown>>) {
 }
 
 describe("AgentCore.run — generic turnAttachments", () => {
+  for (const outcome of ["answered", "discarded"]) {
+    it(`isolates a throwing producer on ${outcome}`, async () => {
+      const calls: string[] = []
+      const producers = ["bad", "good"].map((name) => ({
+        toAttachment: () => ({ type: "text" as const, text: name }),
+        onDelivery(_block: ContentBlock, result: string) {
+          calls.push(`${name}:${result}`)
+          if (name === "bad") throw new Error("receipt failed")
+        },
+      }))
+      const agent = await buildTestCore({
+        auth,
+        model: "test",
+        async *sendFn(opts) {
+          if (outcome === "discarded") throw new Error("send failed")
+          return yield* makeTextSendFn([])(opts)
+        },
+        ...(await wireTurnAttachments({ turnAttachments: producers })),
+      })
+      async function run() {
+        const turn = agent.run("hi")
+        for (;;) {
+          const step = await turn.next()
+          if (step.done) return step.value.text
+        }
+      }
+      if (outcome === "discarded") {
+        await expect(run()).rejects.toThrow("send failed")
+        expect(agent.rollbackPendingTurn()).toBe(true)
+      } else {
+        expect(await run()).toBe("ok")
+      }
+      expect(calls).toEqual([`bad:${outcome}`, `good:${outcome}`])
+    })
+  }
+
+  it("confirms a later batch even if the retained batch callback throws", async () => {
+    const batches = ["batch-A", "batch-B"]
+    const calls: string[] = []
+    const producer = {
+      toAttachment: () => ({ type: "text" as const, text: batches.shift() ?? "" }),
+      onDelivery(block: ContentBlock, result: string) {
+        if (block.type !== "text") return
+        calls.push(`${block.text}:${result}`)
+        if (block.text === "batch-A") throw new Error("receipt failed")
+      },
+    }
+    const agent = await buildTestCore({
+      auth,
+      model: "test",
+      async *sendFn(opts) {
+        if (batches.length) throw new Error("send failed")
+        expect(JSON.stringify(opts.messages).match(/batch-[AB]/g)).toEqual(["batch-A", "batch-B"])
+        return yield* makeTextSendFn([])(opts)
+      },
+      ...(await wireTurnAttachments({ turnAttachments: [producer] })),
+    })
+    async function run() {
+      for await (const _ of agent.run("hi")) {
+        // Drain the turn.
+      }
+    }
+    await expect(run()).rejects.toThrow("send failed")
+    expect(calls).toEqual([])
+    await run()
+    expect(calls).toEqual(["batch-A:answered", "batch-B:answered"])
+  })
+
+  it("keeps a receipt through retry and releases it on rollback or history replacement", async () => {
+    const block: ContentBlock = { type: "text", text: "pending" }
+    const outcomes: string[] = []
+    let pending = false
+    const producer = {
+      toAttachment() {
+        if (pending) return null
+        pending = true
+        return block
+      },
+      onDelivery(original: ContentBlock, outcome: string) {
+        expect(original).toBe(block)
+        pending = false
+        outcomes.push(outcome)
+      },
+    }
+    let fail = true
+    const agent = await buildTestCore({
+      auth,
+      model: "test",
+      async *sendFn(opts) {
+        if (fail) throw new Error("failed send")
+        expect(JSON.stringify(opts.messages).match(/pending/g)).toHaveLength(1)
+        return yield* makeTextSendFn([])(opts)
+      },
+      ...(await wireTurnAttachments({ turnAttachments: [producer] })),
+    })
+    async function run() {
+      for await (const _ of agent.run("hi")) {
+        // Drain the turn.
+      }
+    }
+    await expect(run()).rejects.toThrow("failed send")
+    expect(outcomes).toEqual([])
+    agent.rollbackPendingTurn()
+    expect(outcomes).toEqual(["discarded"])
+    await expect(run()).rejects.toThrow("failed send")
+    await agent.compact({ mode: "tail", keepTail: 0 })
+    expect(outcomes).toEqual(["discarded", "discarded"])
+    agent.replaceMessages([])
+    await expect(run()).rejects.toThrow("failed send")
+    fail = false
+    await run()
+    expect(outcomes).toEqual(["discarded", "discarded", "answered"])
+  })
+
+  it("settles a completed empty turn and confirms the next batch at the first tool call", async () => {
+    const outcomes: string[] = []
+    const producer = {
+      toAttachment: () => ({ type: "text" as const, text: "batch" }),
+      onDelivery: (_block: ContentBlock, outcome: string) => outcomes.push(outcome),
+    }
+    let round = 0
+    const agent = await buildTestCore({
+      auth,
+      model: "test",
+      async *sendFn(opts) {
+        round++
+        if (round === 1) return { blocks: [], text: "", stopReason: "end_turn" } as StreamedResponse
+        if (round === 2) {
+          expect(outcomes).toEqual(["answered"])
+          return {
+            blocks: [{ type: "tool_use", name: "missing", input: {}, id: "a" }],
+            text: "",
+            stopReason: "tool_use",
+          } as StreamedResponse
+        }
+        expect(outcomes).toEqual(["answered", "answered"])
+        return yield* makeTextSendFn([])(opts)
+      },
+      ...(await wireTurnAttachments({ turnAttachments: [producer] })),
+    })
+    for await (const _ of agent.run("hi")) {
+      // Drain the empty response.
+    }
+    expect(outcomes).toEqual(["answered"])
+    for await (const _ of agent.run("again")) {
+      // Drain the tool round.
+    }
+    expect(outcomes).toEqual(["answered", "answered"])
+  })
+
   it("injects producers after tasks, before user text, in order", async () => {
     const records: Array<Record<string, unknown>> = []
     const sendFn = makeTextSendFn(records)

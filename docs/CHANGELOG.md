@@ -7,6 +7,14 @@ created-at: "2026-05-01T00:00:00-0400"
 updated-at: "2027-01-01T16:30:53-05:00"
 format: "Keep a Changelog (pragmatic, date-stamped)"
 latest-unreleased:
+  - id: "2027-01-01-attachment-delivery"
+    type: fix
+    status: unreleased
+    detail: "Turn attachment factories receive deliveryReceipts: true. Optional onDelivery confirms the original batch on text, a tool call or successful completion with an empty reply. A retained retry keeps the receipt pending. Rollback or compaction that drops the block releases it for replay. A crash after session append but before confirmation can duplicate a batch on restart. Details: docs/changes/2027-01-01-attachment-delivery.md."
+  - id: "2027-01-01-reply-empty"
+    type: fix
+    status: unreleased
+    detail: "When a normal reply ends without an answer, the turn can send one extra request with a new user message. This sends the full context again. Core does not retry after tool calls or an earlier answer. An unresolved empty reply emits reply_empty with afterTools and keeps the completed outcome."
   - id: "2027-01-01-websocket-transport"
     type: feat
     status: unreleased

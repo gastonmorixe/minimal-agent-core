@@ -381,10 +381,7 @@ export interface SessionPersistence {
    * `resume` option set, so the turn continues at the next round instead
    * of replaying it.
    */
-  appendRoundCheckpoint?(checkpoint: {
-    round: number
-    streaks: import("./stop-policy.ts").Streaks
-  }): void
+  appendRoundCheckpoint?(checkpoint: import("./round-checkpoint.ts").RoundCheckpoint): void
   /**
    * Append a target-switch record (optional on older adapters): the live
    * credential/provider/model/effort after a change. With
@@ -431,7 +428,9 @@ export interface PromptContributor {
    */
   afterInstructionsBlocks?(): ContentBlock[]
   /** Blocks prepended to each user turn (e.g. mode-change, tasks, short-term memory). */
-  turnAttachments?(): ContentBlock[]
+  turnAttachments?(
+    track?: (block: ContentBlock, settle: (outcome: "answered" | "discarded") => void) => void,
+  ): ContentBlock[]
   /** Save-echo blocks collected after a turn completes. */
   saveEchoes?(): ContentBlock[]
   /**

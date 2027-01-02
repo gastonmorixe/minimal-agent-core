@@ -315,6 +315,8 @@ export interface RoundCheckpointRecord {
   interruptedStreak: number
   /** `Streaks.notRun`: continuations after refused tool calls. Absent: 0. */
   notRunCount?: number
+  /** Main reply state, absent in older logs. */
+  emptyReply?: { answer: "none" | "provisional" | "complete"; afterTools: boolean }
 }
 
 /**

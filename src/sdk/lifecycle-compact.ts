@@ -88,6 +88,7 @@ export interface CompactWithLifecycleInput {
 /** The public side of the core that a compaction reads. */
 export interface CompactCore {
   readonly messages: Message[]
+  readonly turnInput?: { reconcile(messages: readonly Message[]): void }
   readonly diagnostics: Diagnostics
   readonly syntheticText: NonNullable<AgentCoreConfig["syntheticTextResolver"]>
   readonly sideband: NonNullable<AgentCoreConfig["sideband"]>
@@ -199,6 +200,7 @@ export async function compactCoreHistory(
     }
     throw error
   })
+  core.turnInput?.reconcile(core.messages)
   // With no summary (a tail, a stub) the pause ends, but not the limit of one try.
   // A remote summary also sets `summaryText`.
   const old = !stats.summaryText && queuedFailures.get(core)

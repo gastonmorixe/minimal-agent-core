@@ -710,6 +710,9 @@ describe("SDK port boundaries scanner", () => {
     // of TurnEndPayload. No forbidden boundary is crossed.
     // +1 (Read delivery): sdk/read-delivery.ts type-imports `ToolExecContext`
     // and `ToolExecResult` from ./ports.ts. No forbidden boundary is crossed.
-    expect(typeOnlySdkImportCount(result)).toBe(190)
+    // +2 (empty reply recovery): sdk/continuation.ts imports only types from
+    // llm/transport/types (StreamedResponse) and ./ports (SessionPersistence).
+    // +1: sdk/continuation.ts reads the RoundCheckpoint type for resume.
+    expect(typeOnlySdkImportCount(result)).toBe(193)
   })
 })

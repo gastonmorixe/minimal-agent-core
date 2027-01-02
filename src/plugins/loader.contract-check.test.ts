@@ -134,8 +134,9 @@ describe("TEXT_CONTRACTS", () => {
       "text.tools",
       "prompts.template",
     ])
-    expect(REQUIRED_SYNTHETIC_KINDS).toHaveLength(77)
-    expect(TEXT_CONTRACTS).toHaveLength(81)
+    expect(REQUIRED_SYNTHETIC_KINDS).toHaveLength(78)
+    expect(REQUIRED_SYNTHETIC_KINDS).toContain("continue.reply_empty")
+    expect(TEXT_CONTRACTS).toHaveLength(82)
     // Optional until the text plugin owns it: with no text the turn stops.
     expect(UNREQUIRED_SYNTHETIC_KINDS).toEqual(["runtime.output_runaway"])
     // 15e.1a: the 2 tool_result kinds with a new call site are required.

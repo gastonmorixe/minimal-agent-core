@@ -106,6 +106,7 @@ export class SessionPersistenceAdapter implements SessionPersistence {
   ): void {
     this.store.appendRoundCheckpoint({
       round: checkpoint.round,
+      ...(checkpoint.emptyReply && { emptyReply: checkpoint.emptyReply }),
       maxTokensStreak: checkpoint.streaks.maxTokens,
       interruptedStreak: checkpoint.streaks.interrupted,
       ...(checkpoint.streaks.notRun ? { notRunCount: checkpoint.streaks.notRun } : {}),

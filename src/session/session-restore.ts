@@ -1006,9 +1006,11 @@ export function firstUserPromptSnippet(records: SessionRecord[], maxLen = 60): s
  * `run("")`, to continue it at the next round. A new message instead starts
  * a new turn, and that turn clears the checkpoint when it settles.
  */
-export function lastTurnRoundCheckpoint(
-  records: SessionRecord[],
-): { round: number; streaks: { maxTokens: number; interrupted: number; notRun?: number } } | null {
+export function lastTurnRoundCheckpoint(records: SessionRecord[]): {
+  round: number
+  streaks: { maxTokens: number; interrupted: number; notRun?: number }
+  emptyReply?: NonNullable<Extract<SessionRecord, { kind: "round_checkpoint" }>["emptyReply"]>
+} | null {
   let lastUserAt = -1
   for (let i = 0; i < records.length; i++) {
     if (records[i].kind === "user") lastUserAt = i
@@ -1023,6 +1025,7 @@ export function lastTurnRoundCheckpoint(
   if (!latest || latest.round <= 0) return null
   return {
     round: latest.round,
+    ...(latest.emptyReply && { emptyReply: latest.emptyReply }),
     streaks: {
       maxTokens: latest.maxTokensStreak,
       interrupted: latest.interruptedStreak,

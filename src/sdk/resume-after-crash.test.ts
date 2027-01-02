@@ -22,7 +22,7 @@ import type { StreamedResponse, TransportFn } from "../llm/transport/types.ts"
 import { AgentCore, type TurnResult } from "./agent-core.ts"
 import type { AgentEvent } from "./events.ts"
 import type { AgentCoreConfig, SessionPersistence } from "./ports.ts"
-import type { Streaks } from "./stop-policy.ts"
+import type { RoundCheckpoint } from "./round-checkpoint.ts"
 
 const AUTH: AuthResult = { type: "api-key", token: "test-token" }
 
@@ -34,7 +34,7 @@ const AUTH: AuthResult = { type: "api-key", token: "test-token" }
  */
 class FakeSessionPersistence implements SessionPersistence {
   readonly records: Array<{ kind: string; [k: string]: unknown }> = []
-  lastCheckpoint: { round: number; streaks: Streaks } | undefined
+  lastCheckpoint: RoundCheckpoint | undefined
 
   appendUser(content: string | ContentBlock[]): string {
     const id = `u${this.records.length}`
@@ -51,7 +51,7 @@ class FakeSessionPersistence implements SessionPersistence {
     this.records.push({ kind: "note", text })
   }
   appendRewind(): void {}
-  appendRoundCheckpoint(checkpoint: { round: number; streaks: Streaks }): void {
+  appendRoundCheckpoint(checkpoint: RoundCheckpoint): void {
     this.lastCheckpoint = checkpoint
     this.records.push({ kind: "round_checkpoint", ...checkpoint })
   }
@@ -123,6 +123,7 @@ describe("AgentCore round checkpoints and resume-after-crash (S50)", () => {
     // Round 2 checkpointed before the crash; round 3 never got the chance.
     expect(persistence.lastCheckpoint).toEqual({
       round: 2,
+      emptyReply: { afterTools: true, answer: "none" },
       streaks: { maxTokens: 0, interrupted: 0 },
     })
     const turnStarted = eventsBeforeCrash.filter((e) => e.type === "turn_started")

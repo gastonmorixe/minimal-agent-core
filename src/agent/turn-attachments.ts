@@ -59,6 +59,8 @@ import type { SidebandApi } from "../sideband/types.ts"
  */
 export interface TurnAttachmentProducer {
   toAttachment(): ContentBlock | null
+  /** Do not offer pending items again. The original block identifies the batch, even on retry. */
+  onDelivery?(block: ContentBlock, outcome: "answered" | "discarded"): void
 }
 
 /**
@@ -82,6 +84,8 @@ export interface TurnContentDrain {
  * the session-history host-types idiom) and must not assume more.
  */
 export interface TurnAttachmentContext {
+  /** This host reports the outcome of each attachment via onDelivery. */
+  readonly deliveryReceipts?: true
   /** The live session id, or `null` when no session is plumbed through. */
   sessionId: string | null
   /**
@@ -195,7 +199,11 @@ export async function instantiateTurnAttachments(
   // Each factory gets a sideband API (design step 5). The factory registry
   // keeps no plugin capabilities, so each factory gets the plugin view with
   // no display read scope (`sidebandForPlugin` with no capabilities).
-  ctx = { ...ctx, sideband: sidebandForPlugin(ctx.sideband ?? NO_SIDEBAND, undefined) }
+  ctx = {
+    ...ctx,
+    deliveryReceipts: true,
+    sideband: sidebandForPlugin(ctx.sideband ?? NO_SIDEBAND, undefined),
+  }
   const ordered = Array.from(factories.values()).sort((a, b) => a.order - b.order || a.seq - b.seq)
   for (const f of ordered) {
     let instance: unknown

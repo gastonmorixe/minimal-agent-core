@@ -20,8 +20,11 @@ import {
 } from "../agent/synthetic-texts.ts"
 import type { TurnNotice } from "../agent/turn-notice.ts"
 import type { Diagnostics } from "../diagnostics/hub.ts"
-import type { ContentBlock } from "../llm/messages.ts"
+import type { ContentBlock, Message } from "../llm/messages.ts"
+import type { StreamedResponse } from "../llm/transport/types.ts"
 
+import type { SessionPersistence } from "./ports.ts"
+import type { RoundCheckpoint } from "./round-checkpoint.ts"
 import {
   MAX_INTERRUPTED_TURN_CONTINUATIONS,
   MAX_NOT_RUN_CONTINUATIONS,
@@ -63,6 +66,100 @@ export type ContinuationPlan =
 function textContent(text: string, kind?: string): ContentBlock[] | null {
   if (!text) return null
   return [kind === undefined ? { type: "text", text } : { type: "text", text, sideband: { kind } }]
+}
+
+/** Keep assistant and user roles separate when a reply had no blocks. */
+export function recordPlaceholder(
+  host: { messages: Message[]; sessionPersistence: SessionPersistence | null },
+  reply: StreamedResponse,
+  content: ContentBlock[] | null,
+): void {
+  if (!content) return
+  host.messages.push({ role: "assistant", content })
+  host.sessionPersistence?.appendAssistant(content, reply.stopReason, reply.usage)
+}
+
+/** Track only main rounds. A resume cannot safely claim another paid continuation. */
+export class EmptyReplyGuard {
+  private afterTools = false
+  private answer: NonNullable<RoundCheckpoint["emptyReply"]>["answer"] = "none"
+  private tried = false
+
+  constructor(
+    private readonly enabled: boolean,
+    checkpoint: RoundCheckpoint,
+    history: readonly Message[],
+  ) {
+    if (!checkpoint.round) return
+    this.tried = true
+    if (checkpoint.emptyReply) {
+      this.answer = checkpoint.emptyReply.answer
+      this.afterTools = checkpoint.emptyReply.afterTools
+      return
+    }
+    // Legacy checkpoints: only tool results are reliable. Ignore policy notes.
+    let remaining = checkpoint.round
+    for (let i = history.length - 1; i >= 0 && remaining > 0; i--) {
+      const message = history[i]
+      if (message?.role !== "user") continue
+      remaining--
+      if (Array.isArray(message.content) && message.content.some((b) => b.type === "tool_result")) {
+        this.afterTools = true
+        break
+      }
+    }
+  }
+
+  snapshot(): NonNullable<RoundCheckpoint["emptyReply"]> {
+    return { answer: this.answer, afterTools: this.afterTools }
+  }
+
+  observe(reply: StreamedResponse, tools: number): void {
+    if (tools) {
+      this.afterTools = true
+      if (this.answer === "provisional") this.answer = "none"
+    } else if (
+      reply.stopDetails?.type !== "tool_calls_not_run" &&
+      (reply.text.trim() || reply.blocks.some((b) => b.type === "text" && b.text.trim()))
+    ) {
+      if (reply.stopReason === "end_turn" || reply.stopReason === "stop_sequence") {
+        this.answer = "complete"
+      } else if (this.answer === "none") {
+        this.answer = "provisional"
+      }
+    }
+  }
+
+  finish(
+    resolver: SyntheticTextResolver,
+    reply: StreamedResponse,
+    emit: (notice: TurnNotice) => void,
+    decision: Extract<StopDecision, { kind: "stop" }>,
+    stop: { kind: "capped"; cap: number } | { kind: "end" },
+    stopNotice: boolean,
+  ): Extract<ContinuationPlan, { kind: "continue" }> | null {
+    if (stop.kind === "capped") {
+      emit({ kind: "stop_hook_capped", severity: "warn", cap: stop.cap })
+    }
+    if (decision.row === 15) {
+      const { notRunReason: reason, attempts } = decision
+      emit({ kind: "tool_calls_not_run_stopped", severity: "warn", reason, attempts })
+    }
+    if (decision.row !== 13 || stopNotice || !this.enabled || this.answer !== "none") return null
+    if (reply.stopDetails?.type === "tool_calls_not_run") return null
+    if (reply.stopReason !== "end_turn" && reply.stopReason !== "stop_sequence") return null
+    const { afterTools } = this
+    if (!afterTools && !this.tried && stop.kind !== "capped") {
+      this.tried = true
+      const nudge = textContent(resolver.resolve("continue.reply_empty", {}).trim())
+      const placeholder = reply.blocks.length ? null : textContent(placeholderText(resolver).trim())
+      if (nudge && (reply.blocks.length || placeholder)) {
+        return { kind: "continue", nudge, placeholder }
+      }
+    }
+    emit({ kind: "reply_empty", severity: afterTools ? "info" : "warn", afterTools })
+    return null
+  }
 }
 
 /** The user nudge of one continue reason, or `null` when its text is empty. */

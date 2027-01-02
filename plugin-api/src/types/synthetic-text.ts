@@ -181,6 +181,7 @@ export const SYNTHETIC_KINDS = [
   "continue.max_tokens",
   "continue.stream_interrupted",
   "continue.tool_calls_not_run",
+  "continue.reply_empty",
   "assistant.placeholder",
   "runtime.turn_aborted",
   "runtime.session_resumed",

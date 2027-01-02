@@ -369,7 +369,7 @@ export async function* runWrapUpTurn(
     if (!answer) return { ...EMPTY_RESPONSE, outcome: "truncated" }
     const response = dropTruncatedCalls(answer)
     recordModelResponse(host.record, response, round)
-    host.turnInput?.answered()
+    host.turnInput?.answered(messages, response.blocks)
     const allowed = new Set((tools ?? []).map((t) => t.name))
     const calls = response.blocks.filter(
       (b): b is ToolUseBlock => b.type === "tool_use" && allowed.has(b.name),

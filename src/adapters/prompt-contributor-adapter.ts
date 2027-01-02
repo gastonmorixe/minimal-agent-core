@@ -44,6 +44,7 @@ import type { PromptContributor } from "../sdk/ports.ts"
 /** A per-turn attachment producer (null-on-empty). Matches the legacy shape. */
 export interface TurnAttachmentProducer {
   toAttachment(): ContentBlock | null
+  onDelivery?(block: ContentBlock, outcome: "answered" | "discarded"): void
 }
 
 /** The save-echo collector: drains buffered memory-saved blocks. */
@@ -155,11 +156,15 @@ export class PromptContributorAdapter implements PromptContributor {
    * AgentCore prepends these to the FIRST user turn of the run (memory,
    * tasks, fleet digest, …), matching the legacy attachment order.
    */
-  turnAttachments(): ContentBlock[] {
+  turnAttachments(
+    track?: Parameters<NonNullable<PromptContributor["turnAttachments"]>>[0],
+  ): ContentBlock[] {
     const out: ContentBlock[] = []
     for (const p of this.turnAttachmentProducers) {
       const block = p.toAttachment()
-      if (block) out.push(block)
+      if (!block) continue
+      if (p.onDelivery) track?.(block, (outcome) => p.onDelivery?.(block, outcome))
+      out.push(block)
     }
     return out
   }

@@ -267,6 +267,7 @@ export async function buildInitialUserContent(
   opts: {
     userText: string
     orphanRepair: ToolResultBlock[]
+    turnInput?: Pick<import("./turn-input.ts").TurnInput, "track">
     turnMarker: "aborted" | "resumed" | null
     session?: SessionContextTake
     turnContext?: readonly HookContextEntry[] | undefined
@@ -287,7 +288,14 @@ export async function buildInitialUserContent(
   if (modeAttach) content.push(modeAttach)
   const sb = deps.sideband ?? NO_SIDEBAND
   for (const contributor of deps.promptContributors) {
-    for (const b of contributor.turnAttachments?.() ?? []) content.push(markAttachmentBlock(b, sb))
+    // Marking can copy a block. Track the copy that actually goes into history.
+    const marked = new Map<ContentBlock, ContentBlock>()
+    const blocks = contributor.turnAttachments?.((block, settle) => {
+      const copy = markAttachmentBlock(block, sb)
+      marked.set(block, copy)
+      opts.turnInput?.track(copy, settle)
+    })
+    for (const b of blocks ?? []) content.push(marked.get(b) ?? markAttachmentBlock(b, sb))
   }
   for (const contributor of deps.promptContributors) {
     for (const e of contributor.saveEchoes?.() ?? []) content.push(markAttachmentBlock(e, sb))
