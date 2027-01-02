@@ -323,12 +323,12 @@ export type SidPrefixMatch =
  *   the caller's downstream lookup can produce a specific "no such session"
  *   error).
  * - A saved copy (`backup: true`, id `<sid>-backup-NN`) matches only a target
- *   that contains `-backup-`. So the short id of a session stays good after a
+ *   that contains `-backup-` or ends with `-backup`. So the short id of a session stays good after a
  *   rewind, and the id of a session never resolves to one of its copies.
  */
 export function matchSidPrefix(target: string, records: readonly IndexRecord[]): SidPrefixMatch {
   const needle = target.toLowerCase()
-  const wantsCopy = needle.includes("-backup-")
+  const wantsCopy = needle.includes("-backup-") || needle.endsWith("-backup")
   const matches = records.filter(
     (e) => (wantsCopy || !e.backup) && e.sid.toLowerCase().startsWith(needle),
   )

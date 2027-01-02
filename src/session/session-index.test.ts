@@ -113,6 +113,13 @@ describe("matchSidPrefix", () => {
       expect(matchSidPrefix(prefix, all)).toEqual({ kind: "ambiguous", prefix, matches: copies })
     })
 
+    test("a target that stops at `-backup` finds the copies too", () => {
+      const prefix = `${primary.sid}-backup`
+      const first = { kind: "resolved", sid: `${primary.sid}-backup-01` } as const
+      expect(matchSidPrefix(prefix, [primary, copy("01")])).toEqual(first)
+      expect(matchSidPrefix(prefix, all)).toEqual({ kind: "ambiguous", prefix, matches: copies })
+    })
+
     test("2 sessions with one prefix stay ambiguous, and no copy is in the matches", () => {
       const other = rec("0a1b2c3d-9999-4222-8333-444455556666")
       expect(matchSidPrefix("0a1b2c3d", [...all, other])).toEqual({
